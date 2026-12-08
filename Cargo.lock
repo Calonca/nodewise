@@ -313,6 +313,7 @@ dependencies = [
  "nodewise-contract",
  "nodewise-core",
  "nodewise-sessions",
+ "nodewise-view",
  "png",
  "protobuf",
  "rquickjs",
@@ -357,6 +358,15 @@ dependencies = [
 name = "nodewise-sessions"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nodewise-view"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "serde",
  "serde_json",
 ]

@@ -469,6 +469,65 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
     true
 }
 
+/// The exact links of some nodes (who uses them and what they use), from the running server as the
+/// files are now, waited for at most `limit` (asked on a thread: a change never waits on it).
+pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>, limit: Duration) -> Asked {
+    if ids.is_empty() || nodewise_core::db::read_only() || !is_ready(project) {
+        return Asked::Not;
+    }
+    // The names each node's code mentions: what it may use.
+    let mut words: BTreeSet<String> = BTreeSet::new();
+    for n in db.nodes.iter().filter(|n| ids.contains(&n.id)) {
+        let Ok(src) = std::fs::read_to_string(project.root.join(&n.file)) else { return Asked::Not };
+        let Some(body) = src.get(n.span.start_byte..n.span.end_byte.min(src.len())) else { return Asked::Not };
+        words.extend(body.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string));
+    }
+    let targets: Vec<usize> = db
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| !matches!(n.kind, Kind::Manifest | Kind::BuildScript))
+        .filter(|(_, n)| ids.contains(&n.id) || words.contains(n.name.rsplit('.').next().unwrap_or(&n.name)))
+        .map(|(i, _)| i)
+        .collect();
+    if targets.len() > 200 {
+        return Asked::Not;
+    }
+    let queries: Vec<(String, usize, usize)> = targets.iter().map(|&i| (db.nodes[i].file.clone(), db.nodes[i].name_at.0, db.nodes[i].name_at.1)).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = project.clone();
+    std::thread::spawn(move || {
+        let r = rpc(&p, &Req::BatchReferences { queries }, 120).ok().and_then(|d| serde_json::from_value::<Vec<Vec<(String, usize, usize)>>>(d).ok());
+        let _ = tx.send(r);
+    });
+    let refs = match rx.recv_timeout(limit) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Asked::Not,
+        Err(_) => return Asked::Late,
+    };
+    let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, n) in db.nodes.iter().enumerate() {
+        by_file.entry(n.file.as_str()).or_default().push(i);
+    }
+    let mut out = BTreeSet::new();
+    for (&t, occs) in targets.iter().zip(&refs) {
+        let to = &db.nodes[t];
+        let kind = match to.kind {
+            Kind::Function | Kind::Method | Kind::Component | Kind::Test => LinkKind::Calls,
+            _ => LinkKind::Uses,
+        };
+        for (file, at, _) in occs {
+            let Some(here) = by_file.get(file.as_str()) else { continue };
+            let from = here.iter().map(|&i| &db.nodes[i]).filter(|n| n.span.start_byte <= *at && *at < n.span.end_byte).min_by_key(|n| n.span.end_byte - n.span.start_byte);
+            let Some(from) = from else { continue };
+            if from.id != to.id && (ids.contains(&from.id) || ids.contains(&to.id)) {
+                out.insert(Link { from: from.id.clone(), to: to.id.clone(), kind });
+            }
+        }
+    }
+    Asked::Links(out)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Daemon server process (`nodewise daemon --run`).
 
@@ -1316,3 +1375,11 @@ fn handle_client(
     }
 }
 
+/// What asking the server for some nodes' links gave.
+pub enum Asked {
+    Links(BTreeSet<Link>),
+    /// No answer within the limit (it may still be reading the changed files).
+    Late,
+    /// Not ready, or too many names to ask about.
+    Not,
+}

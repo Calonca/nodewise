@@ -3342,7 +3342,13 @@ pub fn verdict(project: &Project, files: &[String]) -> Result<()> {
         let line = format!("check: {} file problem(s)", problems.len());
         let mut text = problems;
         text.push(line.clone());
-        crate::record::say(crate::record::Verdict { line, message: Some(text.join("\n")) });
+        crate::record::say(nodewise_view::record::Verdict {
+            status: "failed".into(),
+            line,
+            message: Some(text.join("\n")),
+            nodes: changed.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        });
         crate::timing::exit(2);
     }
 }

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nodewise web</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<header id="top">
+  <span class="brand">nodewise</span>
+  <nav>
+    <a id="nav-live" href="#/live">Live</a>
+    <a id="nav-project" href="#/project">Project</a>
+  </nav>
+  <select id="project" aria-label="Project"></select>
+  <label id="tempswitch" class="switch" title="Projects under the system's temporary folders: scratch copies made for tests"><input type="checkbox" id="temporary"> <span id="templabel">temporary</span></label>
+  <span class="spacer"></span>
+  <span id="conn">connecting</span>
+</header>
+<main id="main"></main>
+<script type="module" src="/ui/app.js"></script>
+</body>
+</html>

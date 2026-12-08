@@ -24,6 +24,23 @@ pub fn part_total(name: &str) -> Duration {
     PARTS.lock().unwrap().iter().filter(|(n, _)| *n == name).map(|(_, d)| *d).sum()
 }
 
+/// The parts so far (for the time of one step: the parts after it less these).
+pub fn snapshot() -> Vec<(&'static str, Duration)> {
+    PARTS.lock().unwrap().clone()
+}
+
+/// The parts added since `before`, in order, in ms: `[("index", 12.0), ...]`.
+pub fn since(before: &[(&'static str, Duration)]) -> Vec<(String, f64)> {
+    let now = snapshot();
+    now.iter()
+        .filter_map(|(n, d)| {
+            let was = before.iter().find(|(m, _)| m == n).map(|(_, d)| *d).unwrap_or_default();
+            let ms = d.saturating_sub(was).as_secs_f64() * 1000.0;
+            (ms >= 0.05).then(|| (n.to_string(), (ms * 10.0).round() / 10.0))
+        })
+        .collect()
+}
+
 /// What the parts open now have spent in parts inside them (one entry per open part).
 static OPEN: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
 
