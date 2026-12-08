@@ -45,6 +45,7 @@ mod showing;
 mod standin;
 mod view;
 mod uicheck;
+mod web;
 mod work;
 use nodewise_core::worktree;
 
@@ -240,6 +241,9 @@ enum Command {
     /// JavaScript: ask the TypeScript server for the links and keep its answer (run in the background).
     #[command(hide = true)]
     TsLinks,
+    /// A change's record: the exact links rust-analyzer gives once it answers (run in the background).
+    #[command(hide = true)]
+    RecordLinks { id: String },
     /// JavaScript: the copies of a node several mods hold, and how the differing ones differ.
     Copies {
         /// A name; none: every copy that differs from its shared node.
@@ -657,7 +661,15 @@ fn verdict(files: &[String]) -> Result<()> {
     }
     apidoc::add_hints(&p, &mut results);
     // The verdict as one value: what it checked, printed and recorded the same.
-    let value = |_status: &str, line: String, message: Option<String>| record::Verdict { line, message };
+    let value = |status: &str, line: String, message: Option<String>| nodewise_view::record::Verdict {
+        status: status.into(),
+        line,
+        message,
+        checks: record::check_runs(&results),
+        nodes: scope.nodes.clone(),
+        reused: scope.reused,
+        ..Default::default()
+    };
     let bad = results.iter().filter(|r| r.status != check::Status::Passed).count();
     // A large crate whose checks were slow to build: said on the change, once per session.
     let large = notes::large_crates(&p, &db);
@@ -1285,6 +1297,10 @@ fn run(cli: Cli) -> Result<()> {
             let p = project(&cli)?;
             crate::ecma::ts_answer(&p)?;
         }
+        Command::RecordLinks { id } => {
+            let p = Project::find(cli.project.as_deref())?;
+            crate::record::fill_links(&p, id)?;
+        }
         Command::Copies { name } => {
             let p = project(&cli)?;
             print!("{}", crate::ecma::copies_text(&p, name.as_deref())?);
@@ -1409,7 +1425,7 @@ fn run(cli: Cli) -> Result<()> {
                 println!("program: {} ({:.1} s)", rel.display(), ms / 1000.0);
             }
         }
-        Command::Web { .. } => anyhow::bail!("`nodewise web` needs the web viewer crate, which this build does not include yet"),
+        Command::Web { port, host, show } => web::run(host.as_deref(), *port, show.clone())?,
         Command::Links => {
             let p = project(&cli)?;
             let db = index::open(&p)?;

@@ -313,6 +313,7 @@ dependencies = [
  "nodewise-contract",
  "nodewise-core",
  "nodewise-sessions",
+ "nodewise-view",
  "png",
  "protobuf",
  "rquickjs",

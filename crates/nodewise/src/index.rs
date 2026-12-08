@@ -125,6 +125,16 @@ pub fn scip_file(project: &Project) -> PathBuf {
     project.state_dir().join("scip.json")
 }
 
+/// How old the language server's last answer is (`3 min`), if there is one.
+pub fn links_age(project: &Project) -> Option<String> {
+    let secs = std::fs::metadata(scip_file(project)).ok()?.modified().ok()?.elapsed().ok()?.as_secs();
+    Some(match secs {
+        s if s < 120 => format!("{s} s"),
+        s if s < 7200 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    })
+}
+
 /// Starts the language server in the background (`nodewise index --background-scip`), unless a run is
 /// going: its links come in at the next command that opens the database.
 pub fn refresh_links_later(project: &Project) {

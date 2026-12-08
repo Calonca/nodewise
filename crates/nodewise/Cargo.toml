@@ -26,3 +26,4 @@ rquickjs = "0.15"
 libc = "0.2"
 tree-sitter-javascript = { version = "0.25" }
 nodewise-core = { path = "../nodewise-core" }
+nodewise-view = { path = "../nodewise-view" }
