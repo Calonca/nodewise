@@ -1,0 +1,13 @@
+# Rules for nodewise: limits, layout and what is left out.
+exclude = ["target", ".nodewise"]
+
+# The prose agents read: every `nodewise <command>` and `nodewise.<op>(` named there must exist.
+[prose]
+paths = ["crates/nodewise-core/help"]
+
+# The program this project makes: `nodewise promote` keeps a build in .nodewise/released/ once it passes
+# the whole check, run by itself.
+[program]
+package = "nodewise"
+bin = "nodewise"
+commands = "commands"

@@ -1,8 +1,9 @@
 # JavaScript: a project of mods
 
-A project whose nodewise.toml has a `[js]` table keeps JavaScript modules: every folder with a
-`mod.json` is a mod (a plugin a host app loads), and its `.js` files are modules. `nodewise setup`
-on a folder of mods writes nodewise.toml and the hooks, and says how many nodes the mods share.
+A project whose nodewise.toml has `[ui] kind = "mods"` (or a `[js] shared` folder) keeps JavaScript
+modules: every folder with a `mod.json` is a mod (a plugin a host app loads), and its `.js` files are
+modules. `nodewise setup --ui mods` on a folder of mods writes nodewise.toml and the hooks, and says
+how many nodes the mods share.
 
 ## Nodes
 
@@ -22,7 +23,7 @@ on a folder of mods writes nodewise.toml and the hooks, and says how many nodes 
 - JSON, Python and shell files are not nodes.
 - `nodewise nodes`, `find`, `show`, `callers`, `callees`, `context`, `search` work as for Rust.
   `nodewise show tally::main` gives a module's imports and nodes. There are no contracts: the verdict
-  is the mods' check.
+  is that the changed files parse.
 
 ## Code several mods hold is one node
 
@@ -77,27 +78,6 @@ The same scripts as for Rust (`nodewise run file.js`, `nodewise run -e`, the pla
 last change script (refused when its files changed since). The read hook blocks `git diff` and
 `git show` on code; it lets `git status` and searches of docs through.
 
-The verdict: every changed file parses, then the host app's check on each mod holding a changed
-file, in a private sandbox (its own home, a private Xvfb). Under a second. It proves the mods
-load and draw once; it does not know what the change was meant to do: read the change's lines
-(`changed:`, `nodewise diff`) and take a picture.
-
-## Pictures
-
-- `nodewise picture <mod> [--size 480x360] [--props '{"k": 1}']`: one mod alone in the window.
-- `nodewise picture --layout layouts/look.json [--size 1200x800]`: a whole look.
-- `--do '<command> [<JSON args>]'` (repeat, in order) runs host app commands before the shot:
-  `--do 'workspace.new {"name": "demo"}'` opens a workspace, so the parts that show only with one
-  (title bar, tab rows) appear. The host app's command list names them. `--theme <name>`
-  draws with a theme (a preset or `themes/<name>.json`); a lone mod is on the default theme.
-- `--do` also takes what a user does, mixed with commands in the same order: `click X Y [right]`,
-  `move X Y`, `scroll DY`, `key K` (`enter`, `escape`, `tab`, `up`, `ctrl+s`, `a`), `type <text>`,
-  `wait <ms>`. X and Y are pixels in the window; xdotool drives the app's Xvfb, so the picture shows
-  what a click or a key did: `nodewise picture counter --do 'click 100 40' --do 'type 12' --do 'key
-  enter'`. Each step adds about 0.2 s.
-- `--settle <ms>` (600): how long the app draws first; a widget that updates later needs more.
-
-Each runs a private copy of the host app (own HOME and app home, private Xvfb, own session) that
-nodewise stops and removes after the picture. It prints the picture's path and what the app's
-status and log report: a mod that failed to load or threw while drawing, a step that failed, and
-a picture of one flat colour (nothing drawn).
+The verdict: every changed JavaScript file parses and every changed JSON file (`mod.json`, a
+layout) reads. It does not load the mods in their host app, and it does not know what the change
+was meant to do: read the change's lines (`changed:`, `nodewise diff`).

@@ -1,0 +1,28 @@
+[package]
+name = "nodewise"
+description = "nodewise: a codebase as a database of nodes with contracts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nodewise-sessions = { path = "../nodewise-sessions" }
+nodewise-contract = { path = "../nodewise-contract" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+scip = "0.5"
+protobuf = "3"
+blake3 = "1"
+toml = "0.8"
+toml_edit = "0.22"
+png = "0.17"
+walkdir = "2"
+rquickjs = "0.15"
+libc = "0.2"
+tree-sitter-javascript = { version = "0.25" }
+nodewise-core = { path = "../nodewise-core" }

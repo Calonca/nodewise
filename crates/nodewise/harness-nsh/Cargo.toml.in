@@ -1,0 +1,38 @@
+# Written by nodewise (`[ui] kind = "nsh"`): the UI harness for this project's app. Do not edit; nodewise
+# writes it again when it changes. Its own workspace, with the project's lock file and profiles.
+[package]
+name = "nodewise-harness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+name = "nodewise_harness"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nodewise-harness"
+path = "src/main.rs"
+
+# Draws pictures with the real GTK platform, in a private headless weston the harness starts.
+[[bin]]
+name = "nodewise-painter"
+path = "src/bin/painter.rs"
+required-features = ["paint"]
+
+[features]
+default = []
+paint = ["dep:nsh-platform-linux"]
+
+[dependencies]
+app = { package = "__APP_PACKAGE__", path = "__APP_PATH__", default-features = false }
+nsh-core = { version = "__NSH__", default-features = false }
+nsh-engine = { version = "__NSH__", default-features = false }
+nsh-testing = { version = "__NSH__", default-features = false }
+serde_json = "1"
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "__NSH__", default-features = false, optional = true }
