@@ -37,29 +37,31 @@ contract convert_line
   example convert_line("hello")     = error(bad_line)
 ```
 
-`convert` does not exist yet. The system builds a stand-in from its contract:
+`convert` does not exist yet: its body is only `todo!()`. The system builds a stand-in from its
+contract:
 
 - For an input that matches an example, it returns that example's output.
-- For any other input, it returns a value of the right shape that obeys the rules
-  (`convert(5, m, m)` returns 5).
-- It refuses a call the contract does not allow, so a parent that passes a wrong argument fails now.
+- For any other input, it stops with a message naming the missing example and the call that adds
+  it (`nodewise.example_add("convert", "convert(5, m, cm) = <value>")`). It never makes up an answer.
 
 So one agent writes and tests `convert_line` against the stand-in, while another writes the real
 `convert` and is checked against the same examples and rules. Both were held to one text, so they fit.
 
 ## UI example
 
+The history panel of the calculator in `examples/calculator/` (`calc_app::history::history`):
+
 ```
-contract mode_menu
-  in     modes: list<text>, current: text
-  emits  mode_chosen(text)
-  rule    current in modes
-  example shows button(current)
-  example on click(button)       shows list(modes)
-  example on click(item("Converter")) emits mode_chosen("Converter")
+contract history
+  size    260 x fill
+  example shows text("History"), text("Results appear here. Press one to use it again.")
+  example state new() |> edit("2+3") |> evaluate shows list(1), item("2+3 = 5")
+  example state new() |> edit("2+3") |> evaluate |> edit("7") on click(item("2+3 = 5")) then line = "2+3"
 ```
 
-A UI contract covers structure and events. How it looks is checked with pictures, not with the contract.
+Each example builds a state (`new()`, then the state's methods), and says what the component shows
+or what an event does to the state. A UI contract covers structure and events. How it looks is
+checked with pictures, not with the contract.
 
 ## Rewriting in another language
 

@@ -12,7 +12,7 @@ out=$(realpath -m "$1"); shift
 # What tools/desktop.sh builds.
 bin="${CARGO_TARGET_DIR:-$root/target}/fast/calc"
 [ -x "$bin" ] || { echo "build it first: tools/desktop.sh" >&2; exit 1; }
-XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 socket=calc-test-$$
 shots="$root/target/headless-shot-$$"
 size=760x540

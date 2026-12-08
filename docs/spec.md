@@ -64,7 +64,7 @@ fits together, and review of contracts and pictures instead of code.
   with a stand-in inside is provisional.
 - The system supports languages, not UI frameworks. A framework is reached through a harness: one
   long-lived program with four messages (render, picture, event, stop). nodewise ships one for
-  [Native Shell](https://nsh.dev) apps (`nodewise setup --ui nsh`).
+  [Native Shell](https://nsh.dev) apps (`nodewise setup --ui nsh --app <crate> --state <Type>`).
 
 ## Changing code
 

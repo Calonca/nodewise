@@ -24,7 +24,8 @@ test_wrapper.calc-app = "let __rt = nsh_core::element::Runtime::default(); let _
 # One target folder for every build nodewise starts (checks, debug and isolate copies, the harness)
 # and for the worktrees of this project: dependencies are built once. Relative paths are taken in
 # the repository's main checkout. The checks use the harness's profile, so they share its
-# dependencies too. GTK 4's development files come from the system (pkg-config).
+# dependencies too. GTK 4's development files are the system's (pkg-config), or on Fedora without
+# them a copy nodewise unpacks once per machine.
 target = "target"
 profile = "fast"
 

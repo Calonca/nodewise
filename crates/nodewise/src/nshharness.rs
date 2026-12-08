@@ -304,6 +304,6 @@ pub fn setup(root: &std::path::Path, app: &str, state: &str, view: Option<&str>,
         std::fs::write(&lib, format!("{}{MODULE}", if src.ends_with('\n') { src.clone() } else { format!("{src}\n") }))?;
         done.push(format!("added the `nodewise_components` module to {}", lib.display()));
     }
-    done.push("the harness is written and built by the first UI check or `nodewise picture` (headless; the GTK headers are unpacked once per machine, into ~/.cache/nodewise/gtk-dev)".into());
+    done.push("the harness is written and built by the first UI check or `nodewise picture` (headless; it needs GTK 4's development files: the system's, found by pkg-config, or on Fedora unpacked once per machine into ~/.cache/nodewise/gtk-dev)".into());
     Ok(done)
 }

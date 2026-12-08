@@ -1,8 +1,20 @@
-# Written by nodewise: GTK 4's development files, unpacked once per machine into nodewise's cache folder
-# (`NODEWISE_GTK_DIR`; nothing is installed), and the variables a build that links GTK needs. Sourced by build.sh and window.sh.
+# Written by nodewise: GTK 4's development files and the variables a build that links GTK needs.
+# Sourced by build.sh and window.sh. The system's own (libgtk-4-dev on Debian and Ubuntu, gtk4-devel
+# on Fedora, found by pkg-config) are used as they are; without them, on Fedora, they are unpacked
+# once per machine into nodewise's cache folder (`NODEWISE_GTK_DIR`; nothing is installed).
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 SHARED="${NODEWISE_SHARED_DIR:-$CARGO_TARGET_DIR}"
 G="${NODEWISE_GTK_DIR:-$SHARED/gtk-dev}"
+# A copy already unpacked stays in use: every build of a project must link the same GTK files.
+if ! [ -f "$G/complete-2" ]; then
+  if pkg-config --exists gtk4 graphene-gobject-1.0 2>/dev/null; then
+    return 0
+  fi
+  if ! command -v dnf >/dev/null 2>&1; then
+    echo "nodewise: GTK 4's development files are missing (pkg-config finds no gtk4): install libgtk-4-dev (Debian, Ubuntu) or gtk4-devel (Fedora)" >&2
+    exit 1
+  fi
+fi
 mkdir -p "$(dirname "$G")"
 # One unpacking at a time: two projects may build at once.
 exec 8>"$G.lock"

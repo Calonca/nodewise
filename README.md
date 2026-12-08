@@ -128,9 +128,11 @@ tools/desktop.sh                    # builds target/fast/calc (needs GTK 4's dev
 target/fast/calc                    # opens the window
 ```
 
-The desktop build needs GTK 4's development files: `libgtk-4-dev` on Debian and Ubuntu,
-`gtk4-devel` on Fedora. `tools/headless.sh out.png` runs the built app in a headless weston and
-saves a screenshot.
+The UI checks (they build nodewise's harness and its GTK 4 painter) and the desktop build need GTK
+4's development files, found by pkg-config: `libgtk-4-dev` on Debian and Ubuntu, `gtk4-devel` on
+Fedora. On Fedora without them, nodewise unpacks them once per machine for its harness (with
+`dnf download`, into `~/.cache/nodewise/gtk-dev`; nothing is installed). `tools/headless.sh out.png`
+runs the built app in a headless weston and saves a screenshot.
 
 ## Documentation
 

@@ -36,6 +36,9 @@ out     <type>                        output; `none` (or no line) for none
 type    <Name> = <type>               a named type, declared once in the project
 calls   <name>, ...                   nodes it uses (optional, checked against the database)
 example <expr> = <value>              exact; `≈` (or `~=`) for numbers within 1e-9 relative
+recorded <expr> = <value>             what the code does today, not what it should (written by
+                                      `nodewise adopt`); checked like an example until it is
+                                      reviewed and made an `example`, or the code is fixed
 gen     <var>: <generator>, ...       how a rule's variables are generated (default: from their type);
                                       `gen a, b: number(0..9)` gives two variables the same generator
 rule    <expr> <cmp> <expr> [when <cond>]
@@ -113,9 +116,11 @@ example on click(item("Converter")) emits mode_chosen("Converter")
 - An element is a kind and its visible label: `button("7")`, `text("= 5")`, `input("2+3")`,
   `row`, `list(3)` (a list of three items). No positions, no colours.
 - `state <expr>` builds the state the component is rendered with; without it, the default state.
-- An event: `click(<elem>)`, `type(<elem>, "text")`, `key("escape")`.
+- An event: `click(<elem>)`, `type(<elem>, "text")`, `focus(<elem>)`, `key("escape")`. Several
+  events run in order: `on click(button("2")), click(button("+"))`.
 - An outcome: `shows <elem>, ...`, `hides <elem>`, `emits <event>(<value>)`, or `then <field> = <value>`
-  (a field of the state after the event).
+  (a field of the state after the event). A `recorded` UI example may name no outcome: its
+  approved picture is what it records.
 
 ## Not in the language
 
