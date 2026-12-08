@@ -1,0 +1,112 @@
+# nodewise: spec
+
+## What it is
+
+A toolchain that keeps a codebase as a database of nodes and lets coding agents change the code only
+through it. Each node has a contract. Contracts give tests, stand-ins for code not written yet, and a
+narrow set of tests to rerun after a change. The aim is fewer tool calls per task, parallel work that
+fits together, and review of contracts and pictures instead of code.
+
+## Nodes and the database
+
+- A node is a function, a type or a UI component. Files and modules are groupings only.
+- The database is the source of truth while the system is active. The committed files are how it is
+  written to disk, and the database can always be rebuilt from them in full. The database file
+  (in `.nodewise/`) is not committed.
+- The code is committed and the repository stays a normal one. There is no source format of our own.
+- The graph is read with tree-sitter for each node's shape and body fingerprint, and with the language
+  server for links across files.
+
+## Contracts
+
+- One small language of our own, the same text for every host language and for UI
+  ([the contract language](contract-language.md), [what a contract is](contract-example.md)).
+- A contract sits in a marked comment block directly above its node, or beside the code in
+  `.nodewise/contracts.json` when the project keeps them there.
+- Four parts: shape, examples, rules, errors (for UI: events sent). It proves nothing; its examples and
+  rules are run against the real code.
+- Types: number, text, bool, list, map, option, record, enum, error, and named types declared once.
+- A rule is one equation or comparison, true for every value of its variables, with an optional `when`.
+  Anything that needs more is a hand-written test.
+
+```
+// contract convert
+//   in   value: number, from: unit, to: unit
+//   out  number | error(unknown_unit, wrong_kind)
+//   example convert(1, km, m)  = 1000
+//   example convert(1, km, kg) = error(wrong_kind)
+//   rule    convert(x, u, u) = x
+```
+
+## Tests
+
+- Generated from contracts by a fixed program: one test per example, one property test per rule. Not
+  committed.
+- Hand-written tests stay allowed and are committed, for what a contract cannot express.
+- After a change: if only a body changed, that node's own checks run. If its contract changed, every
+  caller runs too. A full run (`nodewise check --all --fresh`) happens before a merge.
+
+## Stand-ins
+
+- A node that is not written yet is replaced by a stand-in built from its contract, so its callers can be
+  written and tested first. This is what lets several agents work in parallel.
+- A stand-in answers its examples exactly. For any other input it stops and names the missing example.
+  The model adds that example through a toolchain command, never by editing code.
+
+## UI
+
+- Validated in five layers: a state object with a logic contract; the element tree for structure;
+  project-wide layout rules; approved pictures for looks; a stand-in component.
+- A UI example names a state, what it shows and what an event does. Elements are named by kind and
+  visible label. No positions, no colours. A `size` line states the space the component takes.
+- A stand-in component is generic, takes the declared size, draws the elements its examples name and
+  sends the declared events. The real component's size is checked against the `size` line. A picture
+  with a stand-in inside is provisional.
+- The system supports languages, not UI frameworks. A framework is reached through a harness: one
+  long-lived program with four messages (render, picture, event, stop). nodewise ships one for
+  [Native Shell](https://nsh.dev) apps (`nodewise setup --ui nsh`).
+
+## Changing code
+
+- While the system is active, agents are blocked from plain edit tools on source files (a hook that
+  `nodewise setup` installs). A person's hand edit is noticed and re-read into the database.
+- The toolchain is a command-line program. `nodewise run` takes a change as plain text of steps or as
+  a JavaScript snippet that calls its operations as typed functions (`nodewise api` prints them), so
+  several dependent steps are one call with one verdict. Plain commands stay for people and single
+  actions.
+- `rewrite(name)` regenerates a node, also into another language, checked by the same contract.
+
+## Debugging and performance
+
+- On demand: the model names a node; the toolchain wraps it (timing, inputs and outputs, contract checks)
+  and rebuilds (`nodewise debug`, `nodewise time`), or tests it alone with its calls replaced by
+  stand-ins (`nodewise isolate`).
+- A wrapper is written into a separate generated copy of the code, never into the working files.
+- Every harness start, render, test and rebuild is timed against a limit in the rules file. Over the
+  limit is a failed check named `slow`. Typical limits: 50 ms logic test, 200 ms render, 2 s harness
+  start.
+- Fast rebuilds, in this order: isolated builds generated by the toolchain (one component plus
+  stand-ins), the project's own fast build profile, hot swapping where the framework offers it.
+
+## Rules and exceptions
+
+- Project-wide conventions, limits and excluded folders live in one committed TOML file,
+  `nodewise.toml`.
+- A single exception is an annotation on the node. It carries a reason, a fingerprint of the nodes it
+  concerns (a change reopens the question once), and a check that it is still needed.
+
+## The view
+
+- Each change leaves a record in the project's `.nodewise/records/`: the script, its operations with
+  their results, the nodes and links it changed, a diff per file, the verdict, the checks and the time.
+- `nodewise web` serves a read-only viewer of those records, live, and of each project's model: its
+  modules, what uses what, and each node with the changes that touched it.
+- For review, changed nodes come in three groups (contracts changed, bodies changed, callers affected),
+  each with its contract diff, checks, callers, callees and body diff. Normal merge requests stay.
+
+## Sessions
+
+- `nodewise sessions` reads the session files the coding agent already saves: per task, the number of
+  calls, failed calls, repeated work, tokens and time. A lesson goes first into the toolchain (a
+  clearer command, a better error); what cannot be fixed there goes into the skill
+  (`crates/nodewise/skill/SKILL.md`) and the help topics (`nodewise help`).
