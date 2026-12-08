@@ -1,0 +1,72 @@
+# Rules for nodewise: limits, layout and what is left out.
+exclude = ["target", ".nodewise", "tools", "pictures"]
+
+[ui]
+# A Native Shell app: nodewise provides the UI harness (written to .nodewise/harness, built by nodewise).
+kind = "nsh"
+pictures = "pictures"
+# What `nodewise picture` shows by default: the app's root view.
+app = "calc_app::calculator"
+
+[rust]
+# A contract reads a field held in a signal through this (the value, without subscribing).
+readers = { Signal = "{}.get_untracked()", ReadSignal = "{}.get_untracked()" }
+# And how generated code makes one from a value (a stand-in that builds a struct of signals).
+makers = { Signal = "nsh_core::prelude::signal({})" }
+# And how it sets one (a stand-in of a method that changes its state): the field, then the value.
+writers = { Signal = "{}.set({})" }
+# The checks need no window: build calc-app without its GTK feature.
+no_default_features = ["calc-app"]
+# Signals need a reactive runtime: every generated test of calc-app runs in a root of a fresh one.
+test_wrapper.calc-app = "let __rt = nsh_core::element::Runtime::default(); let __entered = __rt.enter(); let (__owner, _) = nsh_core::element::create_root(|| { {} }); __owner.dispose();"
+
+[build]
+# One target folder for every build nodewise starts (checks, debug and isolate copies, the harness)
+# and for the worktrees of this project: dependencies are built once. Relative paths are taken in
+# the repository's main checkout. The checks use the harness's profile, so they share its
+# dependencies too. GTK 4's development files are the system's (pkg-config), or on Fedora without
+# them a copy nodewise unpacks once per machine.
+target = "target"
+profile = "fast"
+
+[limits]
+logic_test_ms = 50
+render_ms = 200
+harness_start_ms = 2000
+# A warm rebuild after a one-line body change, measured: checks 0.3-0.7 s, the harness 1.2 s.
+# Twice the slowest; a cold build (dependencies into the shared target folder) is not held to it.
+rebuild_ms = 2500
+
+[layout]
+# A key or a history row must be big enough to hit with a finger (the app's window is 760 x 540).
+min_button = 44
+no_overlap = true
+inside_parent = true
+
+[ui.stage]
+# The box a component renders in: the app's window, and a key's own box in it (a fifth of the
+# keypad's width less the gaps, a seventh of its height).
+window = [760, 540]
+sizes = { "calc_app::keypad::key" = [85, 51] }
+# Laid out in a row, as their parents lay them out (the history beside the keypad, a key in a row).
+row = ["calc_app::history::history", "calc_app::keypad::key"]
+
+[ui.registry]
+# nodewise lists every component of calc_app the harness can call (.nodewise/components.rs); calc-app's
+# build script puts the list in as `nodewise_components`, so a new component needs no line in a
+# registry kept by hand.
+krate = "calc_app"
+args = "calc: crate::Calculator"
+
+# The values the harness gives a component's parameters, by type: a key shows the digit 7; a row
+# shows the history's newest entry.
+[ui.registry.values]
+Calculator = "calc"
+"&'static str" = '"7"'
+Key = 'crate::Key::Insert("7")'
+Face = "crate::look::Face::Digit"
+"ReadSignal<Entry>" = "nsh_core::prelude::signal(calc.history.get_untracked().first().cloned().unwrap_or(crate::Entry { id: 0, expression: String::new(), result: String::new() })).read_only()"
+
+# The window binds the keyboard around the calculator.
+[ui.registry.around]
+"calc_app::calculator" = "crate::keypad::bind_keyboard(calc)"

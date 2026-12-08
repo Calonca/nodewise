@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Written by nodewise: builds the UI harness and its painter (the GTK 4 stage that draws pictures) and
 # copies them to .nodewise/bin/. nodewise runs it from the project's root with the build folders and flags of
-# nodewise.toml's [build]. GTK 4's development files are unpacked once into the shared target folder
-# (nothing is installed), so the painter links on a machine that has only the GTK runtime.
+# nodewise.toml's [build]. GTK 4's development files are the system's, or (on Fedora, without them)
+# unpacked once per machine (gtk.sh; nothing is installed), so the painter links on a machine that has
+# only the GTK runtime.
 set -euo pipefail
 . "$(dirname "$0")/gtk.sh"
 mkdir -p .nodewise/bin

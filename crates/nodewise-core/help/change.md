@@ -51,7 +51,7 @@ too (`nodewise.show`, `nodewise.find`, `nodewise.callers`, `nodewise.nodes`...),
   `nodewise show crates/app/build.rs`): a profile or `[workspace.package]` line is changed with
   `nodewise.body_replace("Cargo.toml", old, new)`. `nodewise.file_set(path, text)` makes or replaces
   a Cargo.toml, a `build.rs` or a program root (`src/main.rs`, `src/bin/<name>.rs`) whole.
-- One piece of any node's code (or a doc/non-code file like `nodewise.toml` or `../skill/help/flow.md`):
+- One piece of any node's code (or a doc/non-code file like `nodewise.toml` or `crates/nodewise-core/help/flow.md`):
   `nodewise.body_replace(node, old, new, {nth, near, all})` (white space loose; pass `nth=K`,
   `near=LINE`, or `all=true` if `old` repeats; leave the text after `== with` empty to delete
   lines); the whole body: `nodewise.body_set`. Across many callers or a module in one step:
