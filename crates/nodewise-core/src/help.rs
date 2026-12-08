@@ -10,7 +10,7 @@ pub const TOPICS: [(&str, &str, &str); 11] = [
     ("app", "an app from an empty folder, a feature in three calls, adopt", include_str!("../help/app.md")),
     ("parallel", "agents in worktrees, merging, the target folder", include_str!("../help/parallel.md")),
     ("debug", "debug, time, isolate, slow on purpose", include_str!("../help/debug.md")),
-    ("js", "JavaScript: a project of mods, shared modules, their verdict and pictures", include_str!("../help/js.md")),
+    ("js", "JavaScript: a project of mods, shared modules, their verdict", include_str!("../help/js.md")),
     ("notes", "notes after each change and the project's rules ([notes], [[rule]] in nodewise.toml)", include_str!("../help/notes.md")),
     ("split", "a large crate split in two: the plan, the change, undo", include_str!("../help/split.md")),
 ];
