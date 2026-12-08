@@ -1,5 +1,5 @@
 # Rules for nodewise: limits, layout and what is left out.
-exclude = ["target", ".nodewise"]
+exclude = ["target", ".nodewise", "examples"]
 
 # The prose agents read: every `nodewise <command>` and `nodewise.<op>(` named there must exist.
 [prose]

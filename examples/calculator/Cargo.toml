@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/calc-core", "crates/calc-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[profile.fast]
+inherits = "release"
+lto = false
+incremental = true
+codegen-units = 256
+
+# The workspace's own crates build with little optimisation (a body change rebuilds in about a
+# second); the dependencies keep the release level.
+[profile.fast.package.calc-core]
+opt-level = 1
+[profile.fast.package.calc-app]
+opt-level = 1
