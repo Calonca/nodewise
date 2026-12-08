@@ -1,0 +1,21 @@
+[package]
+name = "nodewise-core"
+description = "Core of nodewise: background, builddir, config, db, help, log, mcp, profile, registry, rust, rustgen, statecode, value, worktree."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nodewise-contract = { path = "../nodewise-contract" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+blake3 = "1"
+toml = "0.8"
+toml_edit = "0.22"
+png = "0.17"
+walkdir = "2"
+libc = "0.2"
