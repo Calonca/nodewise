@@ -29,6 +29,8 @@ mod checking;
 mod cratecmd;
 mod edit;
 mod exceptions;
+mod exports;
+mod format;
 mod hook;
 use nodewise_core::db;
 mod index;
@@ -281,7 +283,7 @@ enum Command {
     Time { node: String },
     /// Run a node's checks with everything it calls replaced by stand-ins from their contracts.
     Isolate { node: String },
-    /// The project's shared target folder and build environment, as `export` lines: for a cargo
+    /// This checkout's build folder and build environment, as `export` lines: for a cargo
     /// run of your own, `eval "$(nodewise target)"` first, so it shares the dependencies.
     Target,
     /// Run the checks generated from contracts. No node: what changed since the last check (a body
@@ -505,7 +507,7 @@ fn after_script(changes: &[edit::Change]) -> Result<()> {
         let (root, no_check) = AFTER_CHANGE.get().cloned().unwrap_or((None, true));
         // The verdict at once, as always; with NODEWISE_DEFER_CHECK=1 (a trial, off unless set), a change
         // starts its check in the background and returns, and `nodewise check` gives the verdict.
-        let defer = std::env::var("NODEWISE_DEFER_CHECK").is_ok_and(|v| v == "1");
+        let defer = std::env::var("NODEWISE_DEFER_CHECK").is_ok_and(|v| v == "1") && !background::off();
         if !defer || edit::SPEC.load(std::sync::atomic::Ordering::Relaxed) {
             verdict(&files)?;
             // Passed (a failed verdict exits): the program the agent builds next, in the background.
@@ -567,6 +569,10 @@ fn verdict(files: &[String]) -> Result<()> {
         // compiled here, so a verdict never passes code the program build skipped.
         let compiled = timing::part("compile rest", || checking::compile_unbuilt(&p, &db, files, &r));
         r.extend(compiled);
+        // (A check of everything has run them; code that does not compile has none to run.)
+        if !run_all && !r.iter().any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str())) {
+            r.extend(checking::integration_tests(&p, &db, Some(files)));
+        }
         r
     };
     print_orphans(&db);
@@ -812,7 +818,10 @@ fn project(cli: &Cli) -> Result<Project> {
     // The first command in a project whose dependencies were never built starts that build.
     if !matches!(cli.command, Command::Warm { .. } | Command::Daemon { .. }) {
         warm::start_if_cold(&p);
-        warm::checks_if_cold(&p);
+        // Not for a command that runs checks itself: it would only stop them, or run them twice.
+        if !matches!(cli.command, Command::Check { .. } | Command::Run { .. } | Command::Spec(_) | Command::Promote { .. }) {
+            warm::checks_if_cold(&p);
+        }
         lsp::ensure_running(&p);
     }
     Ok(p)
@@ -1386,7 +1395,10 @@ fn run(cli: Cli) -> Result<()> {
             let (scope, results) = checking::check_scoped_with(&p, &db, nodes, *all || *approve && nodes.is_empty(), *approve, *fresh)?;
             // The files changed since the last verdict: a crate no check built is compiled.
             let pending = if nodes.is_empty() { background::pending(&p) } else { vec![] };
-            let compiled = if pending.is_empty() { vec![] } else { checking::compile_unbuilt(&p, &db, &pending, &results) };
+            let mut compiled = if pending.is_empty() { vec![] } else { checking::compile_unbuilt(&p, &db, &pending, &results) };
+            if !pending.is_empty() && !*all {
+                compiled.extend(checking::integration_tests(&p, &db, Some(&pending)));
+            }
             if !bg {
                 background::clear_pending(&p);
             }
@@ -1519,6 +1531,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Warm { run: true, .. } => warm::run(&project(&cli)?)?,
         Command::Warm { .. } => match warm::start(&project(&cli)?)? {
             Some(l) => println!("{l}"),
+            None if background::off() => println!("nothing started: NODEWISE_NO_BACKGROUND is set (`nodewise warm --run` builds here and now)"),
             None => println!("{}", warm::status(&project(&cli)?)),
         },
         Command::Daemon { status: true, .. } => println!("{}", lsp::status(&project(&cli)?)),

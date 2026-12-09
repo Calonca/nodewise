@@ -98,15 +98,13 @@ impl Default for Queue {
     }
 }
 
-/// How nodewise builds: one target folder shared by every build of the project (the check, debug and
-/// isolate copies, the harness, and the agents' worktrees of the same project), so dependencies
-/// are built once and a body change rebuilds only its crate.
+/// How nodewise builds: where, and with which profile and flags.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Build {
-    /// The target folder: absolute, or relative to the project in the repository's main checkout
-    /// (so a worktree's builds land in the main checkout's folder). `NODEWISE_TARGET_DIR` overrides it.
-    pub target: String,
+    /// The folder every build goes in: absolute, or relative to this checkout's nodewise.toml (each
+    /// worktree then has its own). `NODEWISE_TARGET_DIR` overrides it. None: `.nodewise/`.
+    pub target: Option<String>,
     /// The cargo profile of the generated checks (`cargo test --profile <it>`). The same profile as
     /// the harness's build shares its dependencies. Default: cargo's test profile.
     pub profile: Option<String>,
@@ -123,7 +121,7 @@ pub struct Build {
 
 impl Default for Build {
     fn default() -> Self {
-        Build { target: "target".into(), profile: None, rustflags: vec![], env: Default::default(), keep_gb: 6.0 }
+        Build { target: None, profile: None, rustflags: vec![], env: Default::default(), keep_gb: 6.0 }
     }
 }
 
@@ -144,6 +142,9 @@ pub struct Checks {
     pub rule_cases: u32,
     /// Seed of the value generator, so a failing case can be run again.
     pub seed: u64,
+    /// Run the integration tests (`tests/`) of the crates a change reaches, as part of its verdict, and
+    /// all of them in `nodewise check --all`.
+    pub integration_tests: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,7 +294,7 @@ impl Default for Limits {
 
 impl Default for Checks {
     fn default() -> Self {
-        Checks { rule_cases: 100, seed: 7 }
+        Checks { rule_cases: 100, seed: 7, integration_tests: false }
     }
 }
 
@@ -413,9 +414,34 @@ impl Project {
         self.root.join(".nodewise")
     }
 
-    /// Where this project's build output goes: its `.nodewise`, or, for a project on a filesystem held in
-    /// memory, a folder on disk under `~/.cache/nodewise/disk/` (said once).
+    /// The build folder asked for, by `NODEWISE_TARGET_DIR` or `[build] target`. One inside the project
+    /// is, or is in, a folder named `target`: what reads the project's files leaves those out.
+    fn chosen_target(&self) -> Option<PathBuf> {
+        let set = std::env::var("NODEWISE_TARGET_DIR").ok().filter(|t| !t.is_empty()).or_else(|| self.rules.build.target.clone().filter(|t| !t.is_empty()))?;
+        let t = self.root.join(set);
+        if !self.root_holds(&t) {
+            // Made first: the name of a folder that is not there cannot be resolved.
+            let _ = std::fs::create_dir_all(&t);
+            return Some(short_name(&t));
+        }
+        let named = t.strip_prefix(&self.root).is_ok_and(|r| r.components().any(|c| c.as_os_str() == "target"));
+        Some(if named { t } else { t.join("target") })
+    }
+
+    /// Where this checkout's builds go: the folder asked for (`[build] target`), else its `.nodewise`,
+    /// or, for a project on a filesystem held in memory, a folder on disk under
+    /// `~/.cache/nodewise/disk/` (said once).
     pub fn build_home(&self) -> PathBuf {
+        if let Some(t) = self.chosen_target() {
+            let home = t.join("nodewise");
+            if self.root_holds(&t) {
+                return home;
+            }
+            // Other checkouts may use the same folder: each has its own in it, as two that share
+            // one can link each other's code (`crate::builddir`).
+            let name = self.root.file_name().unwrap_or_default().to_string_lossy();
+            return home.join(format!("{name}-{}", &crate::db::hash_hex(self.root.to_string_lossy().as_bytes())[..8]));
+        }
         if !Self::in_memory(&self.root) {
             return self.state_dir();
         }
@@ -448,27 +474,26 @@ pub fn in_memory(path: &Path) -> bool {
         .is_some_and(|(_, kind)| kind == "tmpfs" || kind == "ramfs")
 }
 
-    /// The shared target folder (see [`Build`]).
+    /// The target folder: what nodewise keeps by content (test programs, the harness), and `{target}` in
+    /// the flags (see [`Build`]).
     pub fn target_dir(&self) -> PathBuf {
-        if let Ok(t) = std::env::var("NODEWISE_TARGET_DIR") {
-            if !t.is_empty() {
-                return PathBuf::from(t);
-            }
-        }
-        let t = Path::new(&self.rules.build.target);
-        if t.is_absolute() {
-            return short_name(t);
+        if let Some(t) = self.chosen_target() {
+            return t;
         }
         // In memory: on disk instead.
         if Self::in_memory(&self.root) {
             return self.build_home().join("shared-target");
         }
-        self.main_checkout_root().join(t)
+        self.root.join("target")
     }
 
-    /// Where this project's builds are shared: the same project in the nearest checkout that
-    /// holds this one (a `.wt/<name>` worktree inside it), else in the repository's main
-    /// checkout, else this folder.
+    /// Whether a path is inside the project, with no `..` out of it.
+    fn root_holds(&self, p: &Path) -> bool {
+        p.strip_prefix(&self.root).is_ok_and(|r| !r.components().any(|c| c == std::path::Component::ParentDir))
+    }
+
+    /// The same project in the nearest checkout that holds this one (a `.wt/<name>` worktree inside
+    /// it), else in the repository's main checkout, else this folder.
     pub fn main_checkout_root(&self) -> PathBuf {
         let git = |args: &[&str]| -> Option<String> {
             let out = std::process::Command::new("git").args(args).current_dir(&self.root).output().ok()?;
@@ -517,6 +542,14 @@ pub fn in_memory(path: &Path) -> bool {
             // units that link GTK are the same units everywhere (`crate::builddir::machine`).
             ("NODEWISE_GTK_DIR".to_string(), self.gtk_dir().to_string_lossy().to_string()),
         ];
+        // The checks need no debugger, and its data is the greater part of what they build.
+        if ["check", "warm"].contains(&name) {
+            let profile = match self.rules.build.profile.as_deref() {
+                None | Some("dev") | Some("test") => "DEV".to_string(),
+                Some(p) => p.to_uppercase().replace('-', "_"),
+            };
+            env.push((format!("CARGO_PROFILE_{profile}_DEBUG"), "0".into()));
+        }
         if !self.rules.build.rustflags.is_empty() {
             env.push(("RUSTFLAGS".into(), self.rules.build.rustflags.iter().map(|f| sub(f)).collect::<Vec<_>>().join(" ")));
         }

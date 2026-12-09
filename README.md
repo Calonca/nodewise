@@ -77,6 +77,34 @@ The script is applied in full or not at all, then the checks it reaches run and 
 printed. `nodewise api` lists every operation a script can call, and `nodewise undo` puts back the
 files the last script wrote.
 
+nodewise builds dependencies, runs the first checks and asks rust-analyzer for exact links in the
+background, so later commands answer sooner. Set `NODEWISE_NO_BACKGROUND=1` and it starts nothing in
+the background: every command does only its own work.
+
+nodewise builds in the project's `.nodewise/`, so each git worktree has its own builds. To put them
+elsewhere, name a folder in `nodewise.toml`, or in the variable `NODEWISE_TARGET_DIR`, which wins:
+
+```toml
+[build]
+target = "target"           # in this checkout, beside cargo's own: target/nodewise/
+# target = "/data/builds"   # one folder for every checkout; each gets its own inside it
+```
+
+A relative path is taken from the folder of `nodewise.toml`; one that does not lead to a folder named
+`target` gets one inside it.
+
+## Integration tests
+
+A crate's integration tests (`tests/`) are nodes of the module `<crate>::tests::<file>`: shown, edited,
+and counted as users of what they call. nodewise does not run them unless `nodewise.toml` says so:
+
+```toml
+[checks]
+integration_tests = true   # false when left out
+```
+
+Then a change also runs those of the crates it reaches, and `nodewise check --all` runs all of them.
+
 ## Watching changes: `nodewise web`
 
 Each change script leaves a record in the project's `.nodewise/records/`: the script, its operations

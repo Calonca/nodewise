@@ -106,6 +106,9 @@ fn find(project: &Project, module: &str, make: bool, public: bool) -> Result<(St
             bail!("no crate `{}`; the crates are {}", parts[0], names.join(", "))
         }
     };
+    if let Some(found) = integration_test(project, &krate.dir, &parts, make)? {
+        return Ok(found);
+    }
     let src = if krate.dir.is_empty() { "src".to_string() } else { format!("{}/src", krate.dir) };
     let root = if krate.bin { format!("{src}/main.rs") } else { format!("{src}/lib.rs") };
     let mut file = root;
@@ -143,6 +146,25 @@ fn find(project: &Project, module: &str, make: bool, public: bool) -> Result<(St
         file = child;
     }
     Ok((file, made))
+}
+
+/// The file of `calc_core::tests::it`, an integration test of the crate in `dir` (`tests/it.rs`, or a
+/// module of one); made when it is new, beside others. None for a module of the crate.
+fn integration_test(project: &Project, dir: &str, parts: &[String], make: bool) -> Result<Option<(String, Vec<String>)>> {
+    let in_crate = |p: &str| if dir.is_empty() { p.to_string() } else { format!("{dir}/{p}") };
+    if parts.len() < 3 || parts[1] != "tests" || ["src/tests.rs", "src/tests/mod.rs"].iter().any(|p| project.root.join(in_crate(p)).is_file()) {
+        return Ok(None);
+    }
+    let path = in_crate(&format!("tests/{}", parts[2..].join("/")));
+    let files = [format!("{path}.rs"), format!("{path}/main.rs"), format!("{path}/mod.rs")];
+    if let Some(f) = files.iter().find(|f| project.root.join(f).is_file()) {
+        return Ok(Some((f.clone(), vec![])));
+    }
+    if !make || parts.len() > 3 || !project.root.join(in_crate("tests")).is_dir() {
+        return Ok(None);
+    }
+    crate::journal::write(project.root.join(&files[0]), "")?;
+    Ok(Some((files[0].clone(), vec![format!("the integration test {}", parts.join("::"))])))
 }
 
 /// `mod <name>;` in `parent`: after its last top-level `mod` line, else after its leading `//!`
@@ -188,6 +210,11 @@ pub fn of_file(project: &Project, file: &str) -> Option<String> {
                 return Some(name);
             }
             return Some(format!("{name}::{}", rest.replace('/', "::")));
+        }
+        let tests = if c.dir.is_empty() { "tests/".to_string() } else { format!("{}/tests/", c.dir) };
+        if let Some(rest) = file.strip_prefix(&tests) {
+            let rest = rest.trim_end_matches(".rs").trim_end_matches("/mod").trim_end_matches("/main");
+            return Some(format!("{name}::tests::{}", rest.replace('/', "::")));
         }
     }
     None

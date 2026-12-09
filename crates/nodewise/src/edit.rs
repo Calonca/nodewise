@@ -318,20 +318,23 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
 //   example matches_loose("x  =  1; x = 1;", "x = 1;") = [(0, 8), (9, 15)]
 //   example matches_loose("abc", "abd") = []
 //   example matches_loose("abc", "  ") = []
+//   example matches_loose("test_foo(1) + foo(2)", " foo(") = [(14, 18)]
+//   example matches_loose("a(b); a (b)", "a ") = [(6, 7)]
 /// Where `needle` is in `hay` (byte ranges), a run of white space in it matching any run in
-/// `hay`, and its own leading and trailing white space left out: code `nodewise show` printed
-/// dedented is found in the indented file.
+/// `hay`: code `nodewise show` printed dedented is found in the indented file. White space at its start
+/// or end must be there too (or `hay` starts or ends there); the range leaves it out.
 pub fn matches_loose(hay: &str, needle: &str) -> Vec<(usize, usize)> {
     let parts: Vec<&str> = needle.split_whitespace().collect();
     if parts.is_empty() {
         return vec![];
     }
+    let (lead, tail) = (needle.starts_with(char::is_whitespace), needle.ends_with(char::is_whitespace));
     let mut out = vec![];
     let mut from = 0;
     while let Some(k) = hay[from..].find(parts[0]) {
         let start = from + k;
         let mut at = start + parts[0].len();
-        let mut ok = true;
+        let mut ok = !lead || start == 0 || hay[..start].ends_with(char::is_whitespace);
         for p in &parts[1..] {
             let ws = hay[at..].len() - hay[at..].trim_start().len();
             if ws == 0 || !hay[at + ws..].starts_with(p) {
@@ -340,6 +343,7 @@ pub fn matches_loose(hay: &str, needle: &str) -> Vec<(usize, usize)> {
             }
             at += ws + p.len();
         }
+        ok = ok && (!tail || at == hay.len() || hay[at..].starts_with(char::is_whitespace));
         if ok {
             out.push((start, at));
             from = at;
@@ -491,6 +495,15 @@ fn apply_replace(src: &str, s0: usize, e0: usize, old: &str, new: &str, opts: &R
     let count = ranges.len();
     let first = ranges[0].0;
     let mut out = src.to_string();
+    // White space the old text starts or ends with and the new one does not goes with the match; a
+    // line's indentation and its end stay.
+    let edges = |out: &str, a: usize, b: usize| {
+        let gone = |f: fn(&str) -> bool| f(old) && !f(new);
+        let before = out[..a].trim_end_matches([' ', '\t']);
+        let a = if gone(|t| t.starts_with(char::is_whitespace)) && !before.is_empty() && !before.ends_with('\n') { before.len() } else { a };
+        let b = if gone(|t| t.ends_with(char::is_whitespace)) { out.len() - out[b..].trim_start_matches([' ', '\t']).len() } else { b };
+        (a, b)
+    };
     for (a, b) in ranges.into_iter().rev() {
         if new.trim().is_empty() {
             // Deleting whole line(s): consume leading indent and trailing newline cleanly.
@@ -499,11 +512,13 @@ fn apply_replace(src: &str, s0: usize, e0: usize, old: &str, new: &str, opts: &R
             if out[ls..a].trim().is_empty() && out[b..le].trim().is_empty() {
                 out.replace_range(ls..le, "");
             } else {
+                let (a, b) = edges(&out, a, b);
                 out.replace_range(a..b, "");
             }
         } else {
             let indent = indent_of(&out, a);
             let text = place_lines(new, old, &out[a..b], &indent);
+            let (a, b) = edges(&out, a, b);
             out.replace_range(a..b, &text);
         }
     }
@@ -616,9 +631,12 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
     let mut files: Vec<String> = vec![];
     let mut scopes: std::collections::BTreeMap<String, Vec<(usize, usize)>> = Default::default();
     let mut doc_targets: Vec<(String, std::path::PathBuf)> = vec![];
+    // Where the text is looked for, for the error when it is nowhere.
+    let mut searched: Vec<String> = vec![];
     for raw in targets {
         for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if part == "all" {
+                searched.extend(db.files.iter().map(|f| f.path.clone()));
                 for f in &db.files {
                     let len = read(project, &f.path).map(|s| s.len()).unwrap_or(0);
                     scopes.insert(f.path.clone(), vec![(0, len)]);
@@ -629,13 +647,16 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
                 let n = db.resolve(callee)?;
                 for l in db.callers(&n.id) {
                     if let Some(c) = db.node(&l.from) {
+                        searched.push(c.id.clone());
                         scopes.entry(c.file.clone()).or_default().push((c.span.start_byte, c.span.end_byte));
                     }
                 }
             } else if let Ok(n) = db.resolve(part) {
+                searched.push(n.id.clone());
                 scopes.entry(n.file.clone()).or_default().push((n.span.start_byte, n.span.end_byte));
             } else if let Some(f) = crate::ecma::module_file(project, part).or_else(|| crate::modules::file_of(project, part).ok()) {
                 let len = read(project, &f).map(|s| s.len()).unwrap_or(0);
+                searched.push(format!("{part} ({f})"));
                 scopes.insert(f, vec![(0, len)]);
             } else if let Some(f) = {
                 let of: Vec<&nodewise_core::db::FileInfo> = db.files.iter().filter(|f| f.path == part || f.path.ends_with(&format!("/{part}"))).collect();
@@ -645,6 +666,7 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
                 of.first().copied()
             } {
                 let len = read(project, &f.path).map(|s| s.len()).unwrap_or(0);
+                searched.push(f.path.clone());
                 scopes.insert(f.path.clone(), vec![(0, len)]);
             } else if let Some(doc) = crate::query::resolve_doc_file(project, part) {
                 doc_targets.push(doc);
@@ -652,6 +674,7 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
                 // A node whose file an earlier step of the script left unparsable (so it has no
                 // nodes now): its text is looked for in the whole file, which must parse by the end.
                 let len = read(project, &f).map(|s| s.len()).unwrap_or(0);
+                searched.push(f.clone());
                 scopes.insert(f, vec![(0, len)]);
             } else {
                 bail!("`{part}` is not a node, module, file, doc, `callers:<node>`, `docs`, or `all`");
@@ -690,6 +713,7 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
             total_places += file_places;
         }
     }
+    searched.extend(doc_targets.iter().map(|(rel, _)| rel.clone()));
     for (rel, abs) in doc_targets {
         let Ok(src) = std::fs::read_to_string(&abs) else { continue };
         if matches_loose(&src, old).is_empty() {
@@ -709,7 +733,16 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
         if let Some(note) = crate::remove::gone_with_arm(old) {
             return Ok(Change { op: "replace_in".into(), node: targets.join(","), files: vec![], note });
         }
-        bail!("the text was not found in any of the target nodes/modules");
+        let mut seen = BTreeSet::new();
+        searched.retain(|s| seen.insert(s.clone()));
+        bail!(
+            "the text was not found in {}",
+            match searched.as_slice() {
+                [] => format!("`{}`, which names no code (nothing calls it, or there are no docs)", targets.join(",")),
+                all if all.len() <= 5 => all.join(", "),
+                all => format!("any of the {} places searched: {} and {} more", all.len(), all[..5].join(", "), all.len() - 5),
+            }
+        );
     }
     Ok(Change {
         op: "replace_in".into(),
@@ -2280,6 +2313,18 @@ mod tests {
 
     /// A module named by its path is made with its crate, its parents and their `mod` lines; given
     /// again with no body it keeps the body; a failed change leaves every file as it was.
+    #[test]
+    fn white_space_at_the_ends_of_the_search_text_counts() {
+        let all = ReplaceOpts { all: true, ..Default::default() };
+        let put = |src: &str, old: &str, new: &str| apply_replace(src, 0, src.len(), old, new, &all, "f").map(|r| r.0);
+        assert_eq!(put("test_foo(1) + foo(2)", " foo(", " bar(").unwrap(), "test_foo(1) + bar(2)");
+        assert!(put("test_foo(1)", " foo(", " bar(").is_err());
+        assert_eq!(put("x.len() + 1;", " + 1", "").unwrap(), "x.len();");
+        assert_eq!(put("a = foo (b)", "foo ", "bar").unwrap(), "a = bar(b)");
+        // A line's indentation is white space before it, and stays.
+        assert_eq!(put("{\n    foo(1);\n}", "  foo(1);", "bar(1);").unwrap(), "{\n    bar(1);\n}");
+    }
+
     #[test]
     fn a_node_added_to_a_new_module_makes_it_and_a_failure_undoes_everything() {
         let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());

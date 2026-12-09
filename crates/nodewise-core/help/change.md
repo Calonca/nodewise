@@ -17,6 +17,12 @@ fn pad(s: &str, w: usize) -> String { format!("{s:>w$}") }
 pad("1", 3) = "  1"
 ```
 
+A crate's integration tests are modules too (`calc_core::tests::it` is `tests/it.rs`). They run with the
+change's checks when nodewise.toml has `[checks] integration_tests = true`.
+
+The Rust files a script wrote are formatted when it ends, by `rustfmt` with the project's own
+`rustfmt.toml` and edition (none when `rustfmt` is not installed).
+
 The old text of `body_replace` may be copied from the file or from `nodewise show --body` and the new
 text written at any indentation: it lands at the file's. The same steps can be a JavaScript file
 (`nodewise.body_replace(node, old, new)`), which can also read, loop and decide.
@@ -52,7 +58,8 @@ too (`nodewise.show`, `nodewise.find`, `nodewise.callers`, `nodewise.nodes`...),
   `nodewise.body_replace("Cargo.toml", old, new)`. `nodewise.file_set(path, text)` makes or replaces
   a Cargo.toml, a `build.rs` or a program root (`src/main.rs`, `src/bin/<name>.rs`) whole.
 - One piece of any node's code (or a doc/non-code file like `nodewise.toml` or `crates/nodewise-core/help/flow.md`):
-  `nodewise.body_replace(node, old, new, {nth, near, all})` (white space loose; pass `nth=K`,
+  `nodewise.body_replace(node, old, new, {nth, near, all})` (white space loose, but a space the old text
+  starts or ends with must be there: ` foo(` is not in `test_foo(`; pass `nth=K`,
   `near=LINE`, or `all=true` if `old` repeats; leave the text after `== with` empty to delete
   lines); the whole body: `nodewise.body_set`. Across many callers or a module in one step:
   `nodewise.replace_in("callers:<node>" | "<module>" | "all" | ["a", "b"], old, new)`.

@@ -7,7 +7,7 @@
 set -euo pipefail
 . "$(dirname "$0")/gtk.sh"
 mkdir -p .nodewise/bin
-cargo build --manifest-path .nodewise/harness/Cargo.toml --profile "${NODEWISE_PROFILE:-dev}" --features paint --bins \
+cargo build --manifest-path .nodewise/harness/Cargo.toml --profile "${NODEWISE_PROFILE:-dev}" --features paint --bins --keep-going \
   --message-format=json-render-diagnostics "$@" |
   python3 -c '
 import json, shutil, sys

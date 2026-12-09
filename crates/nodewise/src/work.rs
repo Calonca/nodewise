@@ -97,6 +97,7 @@ pub fn prepare(project: &Project, name: &str, edits: &[Edit], extra: &BTreeMap<S
         let rel = entry.path().strip_prefix(&project.root)?.to_path_buf();
         let rel_s = rel.to_string_lossy().replace('\\', "/");
         let mut bytes = std::fs::read(entry.path())?;
+        let edited = by_file.contains_key(rel_s.as_str());
         if let Some(es) = by_file.get(rel_s.as_str()) {
             let mut src = String::from_utf8(bytes).with_context(|| format!("{rel_s} is not UTF-8"))?;
             let mut es: Vec<&&Edit> = es.iter().collect();
@@ -106,7 +107,11 @@ pub fn prepare(project: &Project, name: &str, edits: &[Edit], extra: &BTreeMap<S
             }
             bytes = src.into_bytes();
         }
-        write_if_changed(&dir.join(&rel), &bytes)?;
+        if edited {
+            write_if_changed(&dir.join(&rel), &bytes)?;
+        } else {
+            copy_if_changed(entry.path(), &dir.join(&rel), &bytes)?;
+        }
         files.insert(rel.clone(), blake3::hash(&bytes));
         // A file the code includes from outside the project (`include_str!("../../../../skill/x")`)
         // is put where the same path leads from the copy, so the copy builds.
@@ -178,6 +183,20 @@ fn normal(p: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Copies a file whose content is `bytes`: where the file system can, the two share their blocks.
+fn copy_if_changed(from: &Path, to: &Path, bytes: &[u8]) -> Result<()> {
+    if std::fs::read(to).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    if let Some(d) = to.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    // (A copy keeps the file's mode: a read-only one could not be written again.)
+    let _ = std::fs::remove_file(to);
+    std::fs::copy(from, to)?;
+    Ok(())
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {

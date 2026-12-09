@@ -39,7 +39,7 @@ fn pid_path(project: &Project) -> PathBuf {
 pub fn disabled() -> bool {
     cfg!(test)
         || std::env::var("NODEWISE_NO_DAEMON").is_ok_and(|v| v == "1" || v == "true" || v == "off")
-        || std::env::var("NODEWISE_NO_BACKGROUND").is_ok()
+        || nodewise_core::background::off()
 }
 
 /// Whether a live daemon is listening on the project's socket.
@@ -723,7 +723,7 @@ pub fn load(project: &Project, lang: &Lang) -> Option<Answer> {
 /// Starts a background answer when the last one is missing or older than `hashes` (the files
 /// now). Never waits; one run at a time; after a failure, none for an hour.
 pub fn refresh_later(project: &Project, lang: &Lang, ans: Option<&Answer>, hashes: &std::collections::BTreeMap<String, String>) {
-    if nodewise_core::db::read_only() || std::env::var("NODEWISE_NO_BACKGROUND").is_ok() || lang.answer_command.is_empty() || ans.is_some_and(|a| &a.hashes == hashes) {
+    if nodewise_core::db::read_only() || nodewise_core::background::off() || lang.answer_command.is_empty() || ans.is_some_and(|a| &a.hashes == hashes) {
         return;
     }
     let dir = project.state_dir();

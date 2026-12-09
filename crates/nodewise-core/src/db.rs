@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-pub const DB_VERSION: u32 = 3;
+pub const DB_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,9 +177,26 @@ pub struct Db {
     /// JavaScript: where the links come from and how old the server's answer is.
     #[serde(default)]
     pub links_note: String,
-    /// JavaScript: what the host calls (each mod's default-exported class, its `init`, its `render`).
+    /// What is used from outside the project's code. JavaScript: what the host calls (each mod's
+    /// default-exported class, its `init`, its `render`). Rust: a `#[global_allocator]`, and what a
+    /// library re-exports.
     #[serde(default)]
     pub roots: Vec<String>,
+    /// Rust: the re-exports (`pub use`, `pub(crate) use`).
+    #[serde(default)]
+    pub reexports: Vec<Reexport>,
+}
+
+/// A name a `use` with a visibility gives its module.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Reexport {
+    pub file: String,
+    /// `*` for a glob.
+    pub name: String,
+    /// Reachable from a library's root: part of its public interface.
+    pub public: bool,
+    /// The nodes it names; none when it names a module, another project's item or a glob.
+    pub to: Vec<String>,
 }
 
 impl Node {
@@ -266,11 +283,16 @@ impl Db {
         if by_name.len() == 1 {
             return Ok(by_name[0]);
         }
-        let by_suffix: Vec<&Node> = if by_name.is_empty() {
+        let mut by_suffix: Vec<&Node> = if by_name.is_empty() {
             self.nodes.iter().filter(|n| n.id.replace("::", ".").ends_with(&format!(".{q}"))).collect()
         } else {
             by_name
         };
+        // A test is often named as what it tests: the code is meant.
+        let is_test = |n: &Node| crate::rust::is_integration_test(&n.file, &n.module);
+        if by_suffix.iter().any(|n| !is_test(n)) {
+            by_suffix.retain(|n| !is_test(n));
+        }
         // Of several, the only one with a contract is meant (a re-export wrapper has none).
         let with_contract: Vec<&&Node> = by_suffix.iter().filter(|n| n.contract.is_some()).collect();
         if by_suffix.len() > 1 && with_contract.len() == 1 {

@@ -43,7 +43,7 @@ pub fn build(project: &Project) -> Result<PathBuf> {
         let err = format!("{}\n{stdout}", String::from_utf8_lossy(&out.stderr));
         let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
         let first = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(20));
-        bail!("the program does not build:\n{}", lines[first..].iter().take(25).copied().collect::<Vec<_>>().join("\n"));
+        bail!("the program does not build:\n{}", lines[first..].join("\n"));
     }
     crate::work::mark_warm(project, "window");
     let exes: Vec<&str> = stdout.lines().filter_map(|l| l.strip_prefix("nodewise: program ")).collect();

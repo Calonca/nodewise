@@ -102,13 +102,15 @@ fn words(text: &str) -> BTreeSet<String> {
 }
 
 /// `use` lines of `src` that name only things it no longer mentions, among `gone` (names the removed
-/// code mentioned): taken out, or the names taken out of a `{...}` group.
-fn drop_unused_uses(src: &str, gone: &BTreeSet<String>) -> String {
+/// code mentioned): taken out, or the names taken out of a `{...}` group. A re-export is for other
+/// modules: its names go only when they are in `exports` (`dead_exports`).
+fn drop_unused_uses(src: &str, gone: &BTreeSet<String>, exports: Option<&BTreeSet<String>>) -> String {
     let mut out = src.to_string();
     for (s, e, text) in use_lines(src).into_iter().rev() {
         // What the rest of the file names, its comments left out (a doc example is no use).
         let rest: String = format!("{}{}", &src[..s], &src[e..]).lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-        let used = |name: &str| words(&rest).contains(name);
+        let visible = text.starts_with("pub");
+        let used = |name: &str| if visible { !exports.is_some_and(|x| x.contains(name)) } else { words(&rest).contains(name) };
         let body = text.trim_end_matches(';');
         let new_line = if let Some((head, group)) = body.split_once('{') {
             let items: Vec<&str> = group.trim_end_matches('}').split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
@@ -144,13 +146,41 @@ fn drop_unused_uses(src: &str, gone: &BTreeSet<String>) -> String {
     out
 }
 
-/// Whether a file holds no item any more (only its doc, attributes, comments, `use` lines).
+/// The re-exports, by file, that the removal of `nodes` leaves with nothing to name, or that were
+/// private to their crate and that no other file of it names. Never one of a library's public interface
+/// while what it names is there.
+fn dead_exports(project: &Project, db: &Db, nodes: &BTreeSet<String>) -> BTreeMap<String, BTreeSet<String>> {
+    let mut texts: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in &db.reexports {
+        let gone = !r.to.is_empty() && r.to.iter().all(|id| nodes.contains(id));
+        let mut unnamed = || {
+            let krate = db.files.iter().find(|f| f.path == r.file).map_or("", |f| f.krate.as_str());
+            db.files.iter().filter(|f| f.krate == krate).for_each(|f| {
+                texts.entry(f.path.as_str()).or_insert_with(|| words(&read(project, &f.path).unwrap_or_default()));
+            });
+            // In its own file once: the `use` itself.
+            let own = read(project, &r.file).unwrap_or_default();
+            let once = own.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == r.name).count() <= 1;
+            once && !db.files.iter().any(|f| f.krate == krate && f.path != r.file && texts[f.path.as_str()].contains(&r.name))
+        };
+        if gone || (!r.public && unnamed()) {
+            out.entry(r.file.clone()).or_default().insert(r.name.clone());
+        }
+    }
+    out
+}
+
+/// Whether a file holds no item any more (only its doc, attributes, comments, plain `use` lines: a
+/// re-export is there for other modules).
 fn is_empty_module(src: &str) -> bool {
     let tree = nodewise_core::rust::parse(src);
     let root = tree.root_node();
     (0..root.named_child_count()).all(|i| {
-        let k = root.named_child(i).unwrap().kind();
-        matches!(k, "line_comment" | "block_comment" | "inner_attribute_item" | "use_declaration")
+        let n = root.named_child(i).unwrap();
+        let mut c = n.walk();
+        let visible = n.named_children(&mut c).any(|ch| ch.kind() == "visibility_modifier");
+        matches!(n.kind(), "line_comment" | "block_comment" | "inner_attribute_item") || (n.kind() == "use_declaration" && !visible)
     })
 }
 
@@ -158,12 +188,14 @@ fn is_empty_module(src: &str) -> bool {
 struct Plan {
     cuts: BTreeMap<String, Vec<(usize, usize)>>,
     gone_words: BTreeMap<String, BTreeSet<String>>,
+    /// Re-exports that go, by file (`dead_exports`).
+    dead_exports: BTreeMap<String, BTreeSet<String>>,
     removed: Vec<String>,
     pictures: Vec<std::path::PathBuf>,
 }
 
 fn plan(project: &Project, db: &Db, nodes: &BTreeSet<String>, members: &[Member]) -> Result<Plan> {
-    let mut p = Plan { cuts: Default::default(), gone_words: Default::default(), removed: vec![], pictures: vec![] };
+    let mut p = Plan { cuts: Default::default(), gone_words: Default::default(), dead_exports: Default::default(), removed: vec![], pictures: vec![] };
     let cut = |file: &str, s: usize, e: usize, src: &str, p: &mut Plan| {
         p.gone_words.entry(file.to_string()).or_default().extend(words(&src[s..e]));
         p.cuts.entry(file.to_string()).or_default().push((s, e));
@@ -248,7 +280,7 @@ fn apply(project: &Project, db: &Db, p: &Plan) -> Result<(Vec<String>, Vec<Strin
         let mut new = src.clone();
         if cuts.is_empty() {
             let gone = p.gone_words.get(file).cloned().unwrap_or_default();
-            let without = drop_unused_uses(&src, &gone);
+            let without = drop_unused_uses(&src, &gone, p.dead_exports.get(file));
             // Only a `use` line gone counts; blank lines alone leave the file as it was.
             let gone_uses = removed_uses(&src, &without);
             if !gone_uses.is_empty() {
@@ -277,7 +309,7 @@ fn apply(project: &Project, db: &Db, p: &Plan) -> Result<(Vec<String>, Vec<Strin
             new.replace_range(s..e, "");
         }
         let before = new.clone();
-        new = drop_unused_uses(&new, p.gone_words.get(file).unwrap_or(&BTreeSet::new()));
+        new = drop_unused_uses(&new, p.gone_words.get(file).unwrap_or(&BTreeSet::new()), p.dead_exports.get(file));
         let gone_uses = removed_uses(&before, &new);
         if !gone_uses.is_empty() {
             notes.push(format!("in {}: removed {}", crate::edit::module_name(project, file), gone_uses.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join(", ")));
@@ -363,6 +395,7 @@ struct DeferredTarget {
 struct DeferredRemoval {
     given_names: Vec<String>,
     removed_shorts: BTreeSet<String>,
+    dead_exports: BTreeMap<String, BTreeSet<String>>,
     file_hashes: BTreeMap<String, String>,
     targets: Vec<DeferredTarget>,
 }
@@ -458,7 +491,7 @@ pub fn deferred_remove_check(project: &Project) -> Result<()> {
                 continue;
             }
             let Ok(src) = read(project, &f.path) else { continue };
-            let without = drop_unused_uses(&src, &rem.removed_shorts);
+            let without = drop_unused_uses(&src, &rem.removed_shorts, rem.dead_exports.get(&f.path));
             if !removed_uses(&src, &without).is_empty() {
                 write_checked(project, &f.path, &without, "the use lines", 0)?;
                 cleaned = true;
@@ -886,7 +919,13 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
     } else {
         vec![]
     };
-    let p = plan(project, db, &nodes, &members)?;
+    let mut p = plan(project, db, &nodes, &members)?;
+    // (Not for a move: there a re-export's path follows the node.)
+    p.dead_exports = dead_exports(project, db, &nodes);
+    for r in db.reexports.iter().filter(|r| !r.to.is_empty() && r.to.iter().all(|id| nodes.contains(id))) {
+        p.gone_words.entry(r.file.clone()).or_default().insert(r.name.clone());
+        p.cuts.entry(r.file.clone()).or_default();
+    }
     // Contracts kept beside the code go with their nodes.
     if crate::store::sidecar(project) {
         crate::store::drop_ids(project, &nodes.iter().cloned().collect::<Vec<_>>())?;
@@ -922,6 +961,7 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
         DEFERRED_REMOVALS.lock().unwrap_or_else(|e| e.into_inner()).push(DeferredRemoval {
             given_names: names.to_vec(),
             removed_shorts,
+            dead_exports: p.dead_exports.clone(),
             file_hashes,
             targets: deferred_targets,
         });
@@ -1028,6 +1068,38 @@ fn replace_path_bounded(src: &str, old_path: &str, new_path: &str) -> String {
         }
     }
     out.push_str(&src[from..]);
+    out
+}
+
+/// The re-exports `names` of `src` (what they name is moving to module `to`): each on a line of its
+/// own, from there; taken out of the file it moves to (`to` is none).
+fn follow_reexports(src: &str, names: &BTreeSet<String>, to: Option<&str>) -> String {
+    let mut out = src.to_string();
+    for (s, e, text) in use_lines(src).into_iter().rev().filter(|u| u.2.starts_with("pub")) {
+        let Some((head, body)) = text.trim_end_matches(';').split_once("use ") else { continue };
+        let last = |item: &str| item.rsplit(" as ").next().unwrap_or(item).rsplit("::").next().unwrap_or(item).trim().to_string();
+        let (path, items): (&str, Vec<&str>) = match body.split_once('{') {
+            Some((path, group)) if !group.contains('{') => (path, group.trim_end().trim_end_matches('}').split(',').map(str::trim).filter(|i| !i.is_empty()).collect()),
+            Some(_) => continue,
+            None => {
+                let at = body.rfind("::").map_or(0, |i| i + 2);
+                (&body[..at], vec![&body[at..]])
+            }
+        };
+        let (moved, stay): (Vec<&str>, Vec<&str>) = items.iter().partition(|i| !i.contains("::") && names.contains(&last(i)));
+        if moved.is_empty() {
+            continue;
+        }
+        let mut new = match stay.as_slice() {
+            [] => String::new(),
+            [one] => format!("{head}use {path}{one};\n"),
+            many => format!("{head}use {path}{{{}}};\n", many.join(", ")),
+        };
+        for item in to.iter().flat_map(|to| moved.iter().map(move |i| (to, i))) {
+            new.push_str(&format!("{head}use {}::{};\n", item.0, item.1));
+        }
+        out.replace_range(s..e, &new);
+    }
     out
 }
 
@@ -1239,10 +1311,27 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
     // Clean any self-imports in the target file and rewrite paths in every file of the crate.
     let db3 = crate::index::open_after(project, "written by nodewise")?;
     let mut touched = vec![];
+    let new_home = if new_rel.is_empty() { "crate".to_string() } else { format!("crate::{new_rel}") };
     for f in db3.files.iter().filter(|f| f.krate == krate) {
         let fsrc = read(project, &f.path)?;
         let mut new = fsrc.clone();
-        if f.path == target_file {
+        // (From the database as it was before the move.)
+        let follow: BTreeSet<String> = db.reexports.iter().filter(|r| r.file == f.path && !r.to.is_empty() && r.to.iter().all(|id| moved_ids.contains(id))).map(|r| r.name.clone()).collect();
+        if !follow.is_empty() {
+            new = follow_reexports(&new, &follow, (f.path != target_file).then_some(new_home.as_str()));
+        }
+        if nodewise_core::rust::is_integration_test(&f.path, &f.module) && !target.starts_with(&format!("{krate}::tests::")) {
+            // A crate of its own: it names the code by the crate's name.
+            for (name, fm) in from_modules.iter().filter(|(_, fm)| !fm.starts_with(&format!("{krate}::tests::"))) {
+                let (old, home) = (format!("{fm}::{name}"), format!("{target}::{name}"));
+                for (s, e, ut) in use_lines(&new).into_iter().rev() {
+                    if let Some(without) = crate::edit::use_without(&ut, &old) {
+                        new.replace_range(s..e, &format!("{}\nuse {home};\n", without.trim_end()));
+                    }
+                }
+                new = replace_path_bounded(&new, &old, &home);
+            }
+        } else if f.path == target_file {
             new = strip_self_uses(&new, new_rel, &moved_names);
             for (name, fm) in &from_modules {
                 let old_rel = fm.split_once("::").map_or("", |(_, m)| m);
@@ -1337,6 +1426,15 @@ fn imported_names(u: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_re_export_stays_when_removed_code_only_named_it() {
+        let gone: BTreeSet<String> = ["Thing", "Other", "Gone"].map(String::from).into();
+        let src = "pub use inner::{Other, Thing};\npub use inner::Thing as Other;\nuse inner::Gone;\n\nfn f() {}\n";
+        assert_eq!(drop_unused_uses(src, &gone, None), "pub use inner::{Other, Thing};\npub use inner::Thing as Other;\n\nfn f() {}\n");
+        let dead: BTreeSet<String> = ["Thing".to_string()].into();
+        assert_eq!(drop_unused_uses("pub use inner::{Other, Thing};\n", &gone, Some(&dead)), "pub use inner::Other;\n");
+    }
     use crate::edit::{AddOptions, node_add};
     use crate::index;
 

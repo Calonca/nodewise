@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use serde_json::{Value, json};
 
+use nodewise_core::background::off;
 use nodewise_core::config::Project;
 use nodewise_core::config::machine_cache;
 
@@ -33,7 +34,7 @@ fn write(project: &Project, v: &Value) {
     let _ = std::fs::write(status_path(project), v.to_string());
 }
 
-fn alive(pid: u64) -> bool {
+pub(crate) fn alive(pid: u64) -> bool {
     // SAFETY: signal 0 only asks whether the process exists.
     pid > 0 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
 }
@@ -52,7 +53,7 @@ fn blocking(project: &Project) -> Option<Value> {
 
 /// Starts the background build unless one runs or ran. Returns the line to print, if it started.
 pub fn start(project: &Project) -> Result<Option<String>> {
-    if std::env::var_os(CHILD).is_some() || running(project).is_some() {
+    if std::env::var_os(CHILD).is_some() || off() || running(project).is_some() {
         return Ok(None);
     }
     let log = std::fs::File::create(project.state_dir().join("warm.log"))?;
@@ -75,6 +76,9 @@ pub fn start(project: &Project) -> Result<Option<String>> {
 /// For the first nodewise command in a project: starts the build when the dependencies were never
 /// built and none was started.
 pub fn start_if_cold(project: &Project) {
+    if std::env::var_os(CHILD).is_none() {
+        clear(project);
+    }
     if std::env::var_os(CHILD).is_some() || read(project).is_some() || project.root.components().any(|c| c.as_os_str() == ".nodewise") {
         return;
     }
@@ -95,9 +99,10 @@ pub fn start_if_cold(project: &Project) {
 /// The first command in a worktree where no check has run yet (a new worktree: the dependencies are
 /// shared, the project's own code is not built here) runs every check once in the background, so the
 /// first change rebuilds only what it touched and reuses the results of what it did not. Not for a
-/// project with a UI harness (its checks render). Its output goes to `.nodewise/warm-checks.log`.
+/// project with a UI harness (its checks render), nor while the dependency build runs: both at once
+/// would compile the same dependencies twice. Its output goes to `.nodewise/warm-checks.log`.
 pub fn checks_if_cold(project: &Project) {
-    if std::env::var_os(CHILD).is_some() || project.rules.ui.registry.is_some() {
+    if std::env::var_os(CHILD).is_some() || off() || running(project).is_some() || project.rules.ui.registry.is_some() {
         return;
     }
     let dir = project.state_dir();
@@ -105,7 +110,8 @@ pub fn checks_if_cold(project: &Project) {
     if started.exists() || dir.join("checks.json").exists() || crate::modules::crates(project).is_empty() {
         return;
     }
-    let Ok(log) = std::fs::File::create(&started) else { return };
+    // Made new: of two commands at once, one starts it.
+    let Ok(log) = std::fs::File::options().write(true).create_new(true).open(&started) else { return };
     let Ok(me) = std::env::current_exe() else { return };
     let mut c = std::process::Command::new(me);
     c.args(["--project", &project.root.to_string_lossy(), "check", "--all"])
@@ -160,7 +166,7 @@ pub fn yield_to_change(project: &Project) {
 /// to do (or waits on cargo's lock for the rest) instead of building it all a second time. The
 /// next change stops it.
 pub fn build_after_change(project: &Project) {
-    if std::env::var_os(CHILD).is_some() || std::env::var("NODEWISE_NO_BACKGROUND").is_ok() || crate::ecma::is_js(project) || !project.root.join("Cargo.toml").is_file() {
+    if std::env::var_os(CHILD).is_some() || off() || crate::ecma::is_js(project) || !project.root.join("Cargo.toml").is_file() {
         return;
     }
     let queue = crate::work::queue_of(project);
@@ -195,6 +201,18 @@ fn stop_group(pid: u64) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Removes what a background build that ended leaves: its copy of the project and its build folder.
+/// What it built for the checks is in the machine's folder of units (`nodewise_core::builddir`).
+fn clear(project: &Project) {
+    let build = nodewise_core::config::dir(project, "warm");
+    let copy = project.state_dir().join("warm");
+    if (!build.exists() && !copy.exists()) || running(project).is_some_and(|v| v["pid"] != std::process::id()) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(build);
+    let _ = std::fs::remove_dir_all(copy);
 }
 
 /// The background build itself (`nodewise warm --run`).
@@ -250,6 +268,7 @@ pub fn run(project: &Project) -> Result<()> {
         }
         Ok(())
     })();
+    clear(project);
     let took = now() - started;
     // The machine's last time: what the next project's commands expect to wait.
     if outcome.is_ok() {
@@ -338,4 +357,33 @@ pub fn too_long(project: &Project) -> Option<String> {
         v["phase"].as_str().unwrap_or(""),
         left + 60.0
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_background_starts_nothing() {
+        let root = std::env::temp_dir().join(format!("nodewise-no-background-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".nodewise")).unwrap();
+        std::fs::write(root.join("nodewise.toml"), "").unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"cold\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        let p = Project::open(&root).unwrap();
+        // SAFETY: the other tests only read it, and they start nothing either way.
+        unsafe { std::env::set_var("NODEWISE_NO_BACKGROUND", "1") };
+        start_if_cold(&p);
+        checks_if_cold(&p);
+        build_after_change(&p);
+        crate::index::refresh_links_later(&p);
+        assert!(start(&p).unwrap().is_none());
+        assert!(!nodewise_core::background::start(&p).unwrap());
+        // Each start leaves a file that names its process or holds its output.
+        let left: Vec<_> = std::fs::read_dir(root.join(".nodewise")).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != "build-on-disk").collect();
+        unsafe { std::env::remove_var("NODEWISE_NO_BACKGROUND") };
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(left.is_empty(), "started in the background: {left:?}");
+    }
 }

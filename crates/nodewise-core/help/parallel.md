@@ -13,8 +13,9 @@
   3. `nodewise view` shows what the merge changed.
   Then remove the worktree.
 
-One target folder per project, shared by every build nodewise starts and by every worktree of it. For a
-cargo run of your own, `eval "$(nodewise target)"` first; never give a worktree its own `target/`.
+Every build nodewise starts in a worktree stays in that worktree (`.nodewise/`, or the folder `[build]
+target` in nodewise.toml names); dependencies are copied from a cache of the machine. For a cargo run
+of your own, `eval "$(nodewise target)"` first.
 
 Every command that takes a second or more ends with one line on stderr of where its time went
 (`time: 9.5 s (build checks 7.6, paint 2.1, ...)`; `--json` has it as `time`).
