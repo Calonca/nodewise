@@ -569,6 +569,10 @@ fn verdict(files: &[String]) -> Result<()> {
         // compiled here, so a verdict never passes code the program build skipped.
         let compiled = timing::part("compile rest", || checking::compile_unbuilt(&p, &db, files, &r));
         r.extend(compiled);
+        // (A check of everything has run them; code that does not compile has none to run.)
+        if !run_all && !r.iter().any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str())) {
+            r.extend(checking::integration_tests(&p, &db, Some(files)));
+        }
         r
     };
     print_orphans(&db);
@@ -1391,7 +1395,10 @@ fn run(cli: Cli) -> Result<()> {
             let (scope, results) = checking::check_scoped_with(&p, &db, nodes, *all || *approve && nodes.is_empty(), *approve, *fresh)?;
             // The files changed since the last verdict: a crate no check built is compiled.
             let pending = if nodes.is_empty() { background::pending(&p) } else { vec![] };
-            let compiled = if pending.is_empty() { vec![] } else { checking::compile_unbuilt(&p, &db, &pending, &results) };
+            let mut compiled = if pending.is_empty() { vec![] } else { checking::compile_unbuilt(&p, &db, &pending, &results) };
+            if !pending.is_empty() && !*all {
+                compiled.extend(checking::integration_tests(&p, &db, Some(&pending)));
+            }
             if !bg {
                 background::clear_pending(&p);
             }

@@ -93,6 +93,18 @@ target = "target"           # in this checkout, beside cargo's own: target/nodew
 A relative path is taken from the folder of `nodewise.toml`; one that does not lead to a folder named
 `target` gets one inside it.
 
+## Integration tests
+
+A crate's integration tests (`tests/`) are nodes of the module `<crate>::tests::<file>`: shown, edited,
+and counted as users of what they call. nodewise does not run them unless `nodewise.toml` says so:
+
+```toml
+[checks]
+integration_tests = true   # false when left out
+```
+
+Then a change also runs those of the crates it reaches, and `nodewise check --all` runs all of them.
+
 ## Watching changes: `nodewise web`
 
 Each change script leaves a record in the project's `.nodewise/records/`: the script, its operations

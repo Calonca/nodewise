@@ -1190,7 +1190,7 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
             }
             text.push_str(RUNTIME);
             // The crate's traits in scope (as `_`), so a method of one is called as `x.m()`.
-            for t in db.nodes.iter().filter(|t| t.krate == _krate && t.kind == Kind::Type && t.signature.contains("trait ") && (t.public || t.module.is_empty())) {
+            for t in db.nodes.iter().filter(|t| t.krate == _krate && t.kind == Kind::Type && t.signature.contains("trait ") && (t.public || t.module.is_empty()) && !nodewise_core::rust::is_integration_test(&t.file, &t.module)) {
                 let path = if t.module.is_empty() { format!("crate::{}", t.name) } else { format!("crate::{}::{}", t.module, t.name) };
                 text.push_str(&format!("#[allow(unused_imports)]\nuse {path} as _;\n"));
             }

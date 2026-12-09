@@ -142,6 +142,9 @@ pub struct Checks {
     pub rule_cases: u32,
     /// Seed of the value generator, so a failing case can be run again.
     pub seed: u64,
+    /// Run the integration tests (`tests/`) of the crates a change reaches, as part of its verdict, and
+    /// all of them in `nodewise check --all`.
+    pub integration_tests: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,7 +294,7 @@ impl Default for Limits {
 
 impl Default for Checks {
     fn default() -> Self {
-        Checks { rule_cases: 100, seed: 7 }
+        Checks { rule_cases: 100, seed: 7, integration_tests: false }
     }
 }
 

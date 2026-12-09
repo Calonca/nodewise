@@ -156,6 +156,12 @@ struct Ctx<'a> {
     in_test: bool,
 }
 
+/// Whether a file belongs to a crate's integration tests: its `tests/` folder, the module `tests::<file>`
+/// (a `src/tests/` is part of the crate).
+pub fn is_integration_test(file: &str, module: &str) -> bool {
+    module.starts_with("tests::") && !file.contains("src/tests/") && (file.starts_with("tests/") || file.contains("/tests/"))
+}
+
 pub fn read_file(src: &str, file: &str, krate: &str, module: &str, rules: &Rules) -> FileRead {
     let tree = parse(src);
     let mut cx = Ctx {
@@ -167,13 +173,13 @@ pub fn read_file(src: &str, file: &str, krate: &str, module: &str, rules: &Rules
         // Not the text of a string (a test's source, a template).
         blocks: contract_blocks(src).into_iter().filter(|b| !in_string(tree.root_node(), b.span.start_byte)).collect(),
         out: FileRead { nodes: vec![], refs: vec![], imports: HashMap::new(), globs: vec![], orphans: vec![], roots: vec![], reexports: vec![], mods: vec![] },
-        // A file that is only for tests: its own `#![cfg(test)]`, read from the syntax tree (never
+        // A file that is only for tests: an integration test's, or by its own `#![cfg(test)]`, read from the syntax tree (never
         // the text in a string).
         in_test: {
             let root = tree.root_node();
             let mut c = root.walk();
             let found = root.named_children(&mut c).any(|n| n.kind() == "inner_attribute_item" && text(n, src).replace(' ', "") == "#![cfg(test)]");
-            found
+            found || is_integration_test(file, module)
         },
     };
     walk_items(&mut cx, tree.root_node(), None);

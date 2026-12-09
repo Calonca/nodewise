@@ -775,7 +775,9 @@ pub fn map(db: &Db, budget: usize) -> String {
         }
     }
     let count = |id: &str| callers.get(id).map_or(0, |s| s.len());
-    let nodes: Vec<&Node> = db.nodes.iter().filter(|n| !matches!(n.kind, Kind::Test | Kind::Manifest | Kind::BuildScript)).collect();
+    // A crate's integration tests too, not the tests among its code.
+    let test = |n: &Node| n.kind == Kind::Test && !nodewise_core::rust::is_integration_test(&n.file, &n.module);
+    let nodes: Vec<&Node> = db.nodes.iter().filter(|n| !matches!(n.kind, Kind::Manifest | Kind::BuildScript) && !test(n)).collect();
     let module_of = |n: &Node| if n.module.is_empty() { n.krate.clone() } else { format!("{}::{}", n.krate, n.module) };
     // A node is its name in the module's line (the module gives the rest of its id).
     let line = |n: &Node| format!("{}, ", n.name);

@@ -283,11 +283,16 @@ impl Db {
         if by_name.len() == 1 {
             return Ok(by_name[0]);
         }
-        let by_suffix: Vec<&Node> = if by_name.is_empty() {
+        let mut by_suffix: Vec<&Node> = if by_name.is_empty() {
             self.nodes.iter().filter(|n| n.id.replace("::", ".").ends_with(&format!(".{q}"))).collect()
         } else {
             by_name
         };
+        // A test is often named as what it tests: the code is meant.
+        let is_test = |n: &Node| crate::rust::is_integration_test(&n.file, &n.module);
+        if by_suffix.iter().any(|n| !is_test(n)) {
+            by_suffix.retain(|n| !is_test(n));
+        }
         // Of several, the only one with a contract is meant (a re-export wrapper has none).
         let with_contract: Vec<&&Node> = by_suffix.iter().filter(|n| n.contract.is_some()).collect();
         if by_suffix.len() > 1 && with_contract.len() == 1 {

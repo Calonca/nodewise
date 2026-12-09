@@ -1320,7 +1320,18 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
         if !follow.is_empty() {
             new = follow_reexports(&new, &follow, (f.path != target_file).then_some(new_home.as_str()));
         }
-        if f.path == target_file {
+        if nodewise_core::rust::is_integration_test(&f.path, &f.module) && !target.starts_with(&format!("{krate}::tests::")) {
+            // A crate of its own: it names the code by the crate's name.
+            for (name, fm) in from_modules.iter().filter(|(_, fm)| !fm.starts_with(&format!("{krate}::tests::"))) {
+                let (old, home) = (format!("{fm}::{name}"), format!("{target}::{name}"));
+                for (s, e, ut) in use_lines(&new).into_iter().rev() {
+                    if let Some(without) = crate::edit::use_without(&ut, &old) {
+                        new.replace_range(s..e, &format!("{}\nuse {home};\n", without.trim_end()));
+                    }
+                }
+                new = replace_path_bounded(&new, &old, &home);
+            }
+        } else if f.path == target_file {
             new = strip_self_uses(&new, new_rel, &moved_names);
             for (name, fm) in &from_modules {
                 let old_rel = fm.split_once("::").map_or("", |(_, m)| m);

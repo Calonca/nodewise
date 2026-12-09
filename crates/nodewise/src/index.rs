@@ -23,9 +23,11 @@ pub struct SourceFile {
     pub module: String,
 }
 
-/// The crates of the project (folders with a `Cargo.toml` holding a `[package]`) and their files.
+/// The crates of the project (folders with a `Cargo.toml` holding a `[package]`) and their files: the
+/// crates' own, then their integration tests'.
 pub fn source_files(project: &Project) -> Result<Vec<SourceFile>> {
     let mut out = vec![];
+    let mut tests = vec![];
     for entry in walkdir::WalkDir::new(&project.root).sort_by_file_name().into_iter().filter_entry(|e| {
         let rel = e.path().strip_prefix(&project.root).unwrap_or(e.path());
         rel.as_os_str().is_empty() || !project.is_excluded(rel)
@@ -54,8 +56,44 @@ pub fn source_files(project: &Project) -> Result<Vec<SourceFile>> {
             }
             out.push(SourceFile { rel, krate: krate.clone(), module });
         }
+        for f in integration_tests(&crate_dir.join("tests")) {
+            let module = format!("tests::{}", module_of(&f.strip_prefix(crate_dir.join("tests"))?.to_string_lossy().replace('\\', "/")).trim_end_matches("::main"));
+            let rel = f.strip_prefix(&project.root)?.to_string_lossy().into_owned();
+            if !project.is_excluded(Path::new(&rel)) {
+                tests.push(SourceFile { rel, krate: krate.clone(), module });
+            }
+        }
     }
+    out.append(&mut tests);
     Ok(out)
+}
+
+/// The files of a `tests/` folder that cargo compiles: each `x.rs` and `x/main.rs`, and the modules
+/// they declare. Others there are what the tests read (broken code among it).
+fn integration_tests(dir: &Path) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    // A file, and the folder its modules are in.
+    let mut todo: Vec<(PathBuf, PathBuf)> = entries
+        .filter_map(|p| match p.is_dir() {
+            true => Some((p.join("main.rs"), p)),
+            false => p.extension().is_some_and(|x| x == "rs").then(|| (p, dir.to_path_buf())),
+        })
+        .collect();
+    while let Some((file, folder)) = todo.pop() {
+        let Ok(src) = std::fs::read_to_string(&file) else { continue };
+        if !out.insert(file) {
+            continue;
+        }
+        for line in src.lines() {
+            let line = line.trim_start().trim_start_matches("pub(crate) ").trim_start_matches("pub ");
+            let Some(name) = line.strip_prefix("mod ").and_then(|r| r.split_once(';')).map(|(n, _)| n.trim()) else { continue };
+            let own = folder.join(name);
+            todo.push((folder.join(format!("{name}.rs")), own.clone()));
+            todo.push((own.join("mod.rs"), own));
+        }
+    }
+    out
 }
 
 /// `lib.rs` → ``, `parser.rs` → `parser`, `a/mod.rs` → `a`, `a/b.rs` → `a::b`, `main.rs` → `main`.
@@ -536,11 +574,17 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
     let mut out: BTreeSet<Link> = BTreeSet::new();
     for (f, read) in reads {
         let imported: BTreeSet<&str> = read.imports.values().filter_map(|p| p.first()).map(String::as_str).collect();
+        let is_test = |f: &str, m: &str| rust::is_integration_test(f, m);
+        // An integration test is named only in itself and what it is a module of.
+        let seen = |n: &Node| {
+            !is_test(&n.file, &n.module)
+                || is_test(&f.rel, &f.module)
+                    && n.krate == f.krate
+                    && (n.module == f.module || n.module.starts_with(&format!("{}::", f.module)) || read.mods.iter().any(|(_, name, _)| n.module.split("::").any(|s| s == name)))
+        };
         let has_local_glob = read.globs.iter().any(|g| matches!(g.first().map(String::as_str), Some("super" | "crate" | "self")));
         let free = |name: &str| -> Option<String> {
-            let Some(cands) = non_methods.get(name) else {
-                return None;
-            };
+            let cands: Vec<&Node> = non_methods.get(name)?.iter().copied().filter(|n| seen(n)).collect();
             // Same module, then an import, then the same crate, then anywhere.
             if let Some(n) = cands.iter().find(|n| n.krate == f.krate && n.module == f.module) {
                 return Some(n.id.clone());
@@ -576,7 +620,7 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
             };
             let target: Option<String> = match &r.what {
                 RefKind::Name(n) | RefKind::Type(n) => free(n),
-                RefKind::Method(m) => methods_by_short.get(m.as_str()).and_then(|v| (v.len() == 1).then(|| v[0].id.clone())),
+                RefKind::Method(m) => methods_by_short.get(m.as_str()).and_then(|v| unique(v.iter().copied().filter(|n| seen(n)).collect())),
                 RefKind::Path(segs) => {
                     let n = segs.len();
                     if n < 2 {
@@ -586,7 +630,7 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
                         let owner = if q == "Self" { from.owner.clone().unwrap_or_default() } else { q.clone() };
                         let method = format!("{owner}.{last}");
                         if let Some(v) = by_name.get(method.as_str()) {
-                            unique(v.clone()).or_else(|| free(&owner))
+                            unique(v.iter().copied().filter(|n| seen(n)).collect()).or_else(|| free(&owner))
                         } else if let Some(t) = free(&owner) {
                             // `Type::Variant`: the type is used.
                             Some(t)
@@ -602,7 +646,7 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
                                 .map(|v| {
                                     v.iter()
                                         .copied()
-                                        .filter(|n| n.kind != Kind::Method)
+                                        .filter(|n| n.kind != Kind::Method && seen(n))
                                         .filter(|n| match q.as_str() {
                                             "crate" => n.krate == f.krate && n.module.is_empty(),
                                             "self" => n.krate == f.krate && n.module == f.module,
