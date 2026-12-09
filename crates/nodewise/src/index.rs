@@ -282,7 +282,7 @@ fn open_after_inner(project: &Project, why: &str) -> Result<Db> {
     Ok(fresh)
 }
 
-const PARSE_CACHE_VERSION: u32 = 4;
+const PARSE_CACHE_VERSION: u32 = 5;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct ParseCache {
@@ -380,6 +380,7 @@ fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
         };
         db.files.push(FileInfo { path: f.rel.clone(), krate: f.krate.clone(), module: f.module.clone(), hash });
         db.nodes.extend(read.nodes.iter().cloned());
+        db.roots.extend(read.roots.iter().cloned());
         db.orphans.extend(read.orphans.iter().map(|(name, line)| (name.clone(), f.rel.clone(), *line)));
         reads.push((f.clone(), read));
     }

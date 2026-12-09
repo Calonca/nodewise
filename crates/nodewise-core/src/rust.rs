@@ -40,6 +40,9 @@ pub struct FileRead {
     pub globs: Vec<Vec<String>>,
     /// Contract blocks that belong to no node: (the name in their header, their first line).
     pub orphans: Vec<(String, usize)>,
+    /// Nodes the compiler itself uses, by an attribute on them (`#[global_allocator]`).
+    #[serde(default)]
+    pub roots: Vec<String>,
 }
 
 pub fn parser() -> Parser {
@@ -146,7 +149,7 @@ pub fn read_file(src: &str, file: &str, krate: &str, module: &str, rules: &Rules
         rules,
         // Not the text of a string (a test's source, a template).
         blocks: contract_blocks(src).into_iter().filter(|b| !in_string(tree.root_node(), b.span.start_byte)).collect(),
-        out: FileRead { nodes: vec![], refs: vec![], imports: HashMap::new(), globs: vec![], orphans: vec![] },
+        out: FileRead { nodes: vec![], refs: vec![], imports: HashMap::new(), globs: vec![], orphans: vec![], roots: vec![] },
         // A file that is only for tests: its own `#![cfg(test)]`, read from the syntax tree (never
         // the text in a string).
         in_test: {
@@ -506,8 +509,11 @@ fn constant(cx: &mut Ctx, n: TsNode, owner: Option<&str>) {
         Some(o) => format!("{o}.{cname}"),
         None => cname,
     };
-    let (span, block, _attrs, doc) = item_extent(cx, n);
+    let (span, block, attrs, doc) = item_extent(cx, n);
     let id = node_id(cx, &name);
+    if attrs.iter().any(|a| a.contains("global_allocator")) {
+        cx.out.roots.push(id.clone());
+    }
     if let Some(v) = n.child_by_field_name("value") {
         collect_refs(cx, v, &id);
     }
@@ -745,5 +751,16 @@ fn use_tree(cx: &mut Ctx, n: TsNode, prefix: Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_global_allocator_is_used_by_its_attribute() {
+        let src = "#[global_allocator]\nstatic ALLOC: System = System;\n\nstatic OTHER: u8 = 1;\n";
+        assert_eq!(read_file(src, "src/main.rs", "app", "", &Rules::default()).roots, ["app::ALLOC"]);
     }
 }

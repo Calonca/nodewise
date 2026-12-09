@@ -1113,7 +1113,7 @@ pub fn unused(root: &std::path::Path, db: &Db) -> String {
         ));
         return out;
     }
-    out.push_str("(entry points: `main`, methods of a trait's impl, names in Rust files nodewise does not index and in nodewise.toml. Users: rust-analyzer's links, and constants captured in format strings. `== node_remove <ids> with_used=true with_callers=true` removes them with their tests.)\n");
+    out.push_str("(entry points: `main`, methods of a trait's impl, a `#[global_allocator]`, names in Rust files nodewise does not index and in nodewise.toml. Users: rust-analyzer's links, and constants captured in format strings. `== node_remove <ids> with_used=true with_callers=true` removes them with their tests.)\n");
     out
 }
 

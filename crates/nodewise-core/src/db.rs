@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-pub const DB_VERSION: u32 = 3;
+pub const DB_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,7 +177,8 @@ pub struct Db {
     /// JavaScript: where the links come from and how old the server's answer is.
     #[serde(default)]
     pub links_note: String,
-    /// JavaScript: what the host calls (each mod's default-exported class, its `init`, its `render`).
+    /// What is used from outside the project's code. JavaScript: what the host calls (each mod's
+    /// default-exported class, its `init`, its `render`). Rust: a `#[global_allocator]`.
     #[serde(default)]
     pub roots: Vec<String>,
 }
