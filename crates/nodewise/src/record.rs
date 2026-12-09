@@ -425,6 +425,9 @@ fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap, id: &s
     if late {
         let near: Vec<&(String, String, String)> = before.exact.iter().filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).collect();
         let pending = serde_json::json!({"touched": touched, "before": near});
+        if nodewise_core::background::off() {
+            return "by name: rust-analyzer did not answer within 150 ms, and nothing runs in the background (NODEWISE_NO_BACKGROUND)".into();
+        }
         let path = rec::records_dir(&p.root).join(format!("{id}.links-pending.json"));
         if std::fs::write(&path, pending.to_string()).is_ok()
             && let Ok(me) = std::env::current_exe()

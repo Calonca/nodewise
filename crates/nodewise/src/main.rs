@@ -505,7 +505,7 @@ fn after_script(changes: &[edit::Change]) -> Result<()> {
         let (root, no_check) = AFTER_CHANGE.get().cloned().unwrap_or((None, true));
         // The verdict at once, as always; with NODEWISE_DEFER_CHECK=1 (a trial, off unless set), a change
         // starts its check in the background and returns, and `nodewise check` gives the verdict.
-        let defer = std::env::var("NODEWISE_DEFER_CHECK").is_ok_and(|v| v == "1");
+        let defer = std::env::var("NODEWISE_DEFER_CHECK").is_ok_and(|v| v == "1") && !background::off();
         if !defer || edit::SPEC.load(std::sync::atomic::Ordering::Relaxed) {
             verdict(&files)?;
             // Passed (a failed verdict exits): the program the agent builds next, in the background.
@@ -1519,6 +1519,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Warm { run: true, .. } => warm::run(&project(&cli)?)?,
         Command::Warm { .. } => match warm::start(&project(&cli)?)? {
             Some(l) => println!("{l}"),
+            None if background::off() => println!("nothing started: NODEWISE_NO_BACKGROUND is set (`nodewise warm --run` builds here and now)"),
             None => println!("{}", warm::status(&project(&cli)?)),
         },
         Command::Daemon { status: true, .. } => println!("{}", lsp::status(&project(&cli)?)),

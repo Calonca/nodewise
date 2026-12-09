@@ -77,6 +77,10 @@ The script is applied in full or not at all, then the checks it reaches run and 
 printed. `nodewise api` lists every operation a script can call, and `nodewise undo` puts back the
 files the last script wrote.
 
+nodewise builds dependencies, runs the first checks and asks rust-analyzer for exact links in the
+background, so later commands answer sooner. Set `NODEWISE_NO_BACKGROUND=1` and it starts nothing in
+the background: every command does only its own work.
+
 ## Watching changes: `nodewise web`
 
 Each change script leaves a record in the project's `.nodewise/records/`: the script, its operations

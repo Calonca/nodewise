@@ -138,7 +138,12 @@ pub fn links_age(project: &Project) -> Option<String> {
 /// Starts the language server in the background (`nodewise index --background-scip`), unless a run is
 /// going: its links come in at the next command that opens the database.
 pub fn refresh_links_later(project: &Project) {
-    if read_only() || std::env::var("NODEWISE_NO_BACKGROUND").is_ok() || crate::ecma::is_js(project) || project.state_dir().join("scip.lock").exists() {
+    if read_only() || nodewise_core::background::off() || crate::ecma::is_js(project) || project.state_dir().join("scip.lock").exists() {
+        return;
+    }
+    // One started a moment ago may not hold the lock yet: never two of the same run.
+    let pid_file = project.state_dir().join("scip-bg.pid");
+    if std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse().ok()).is_some_and(crate::warm::alive) {
         return;
     }
     let Ok(me) = std::env::current_exe() else { return };
@@ -152,7 +157,7 @@ pub fn refresh_links_later(project: &Project) {
         .spawn();
     // Its group, for a change to stop it: it holds a big slot of the queue the change's build needs.
     if let Ok(c) = child {
-        let _ = std::fs::write(project.state_dir().join("scip-bg.pid"), c.id().to_string());
+        let _ = std::fs::write(&pid_file, c.id().to_string());
     }
 }
 
@@ -188,6 +193,7 @@ pub fn background_scip(project: &Project) -> Result<()> {
         Ok(())
     })();
     let _ = std::fs::remove_file(&lock);
+    let _ = std::fs::remove_file(project.state_dir().join("scip-bg.pid"));
     result
 }
 
