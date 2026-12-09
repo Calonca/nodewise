@@ -812,7 +812,10 @@ fn project(cli: &Cli) -> Result<Project> {
     // The first command in a project whose dependencies were never built starts that build.
     if !matches!(cli.command, Command::Warm { .. } | Command::Daemon { .. }) {
         warm::start_if_cold(&p);
-        warm::checks_if_cold(&p);
+        // Not for a command that runs checks itself: it would only stop them, or run them twice.
+        if !matches!(cli.command, Command::Check { .. } | Command::Run { .. } | Command::Spec(_) | Command::Promote { .. }) {
+            warm::checks_if_cold(&p);
+        }
         lsp::ensure_running(&p);
     }
     Ok(p)
