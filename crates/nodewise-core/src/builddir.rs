@@ -41,6 +41,58 @@ pub fn is_member(name: &str, members: &BTreeSet<String>) -> bool {
     of(name) || name.strip_prefix("lib").is_some_and(of)
 }
 
+/// The packages the project's lock files name; none when it has no lock file yet.
+fn locked(project: &Project) -> Option<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    let walker = walkdir::WalkDir::new(&project.root).into_iter().filter_entry(|e| {
+        let n = e.file_name().to_string_lossy();
+        !(e.file_type().is_dir() && (n == "target" || n == ".nodewise" || n == ".git" || n == "node_modules"))
+    });
+    for e in walker.flatten().filter(|e| e.file_name() == "Cargo.lock") {
+        let t = std::fs::read_to_string(e.path()).ok()?.parse::<toml::Table>().ok()?;
+        out.extend(t.get("package").and_then(|p| p.as_array()).into_iter().flatten().filter_map(|p| p.get("name")?.as_str()).map(String::from));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The profile folder the checks build in.
+fn check_profile(project: &Project) -> &str {
+    match project.rules.build.profile.as_deref() {
+        None | Some("dev") | Some("test") => "debug",
+        Some("bench") => "release",
+        Some(p) => p,
+    }
+}
+
+/// Removes from a checks' build folder the units of packages the project does not use (copied from
+/// other projects' builds).
+fn drop_foreign(root: &Path, locked: &BTreeSet<String>, members: &BTreeSet<String>) {
+    for profile in profiles(root) {
+        let p = root.join(&profile);
+        let foreign: BTreeSet<String> = units(&p).filter(|(package, _)| !locked.contains(package) && !members.contains(package)).map(|(_, hash)| hash).collect();
+        if foreign.is_empty() {
+            continue;
+        }
+        // The records first: cargo builds a unit that has none.
+        for sub in [".fingerprint", "build", "deps"] {
+            for e in std::fs::read_dir(p.join(sub)).into_iter().flatten().flatten() {
+                if unit_hash(&e.file_name().to_string_lossy()).is_some_and(|h| foreign.contains(&h)) {
+                    let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+                }
+            }
+        }
+    }
+}
+
+/// The units of a profile folder: each one's package and hash.
+fn units(profile: &Path) -> impl Iterator<Item = (String, String)> {
+    std::fs::read_dir(profile.join(".fingerprint")).into_iter().flatten().flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        let hash = unit_hash(&name)?;
+        Some((name[..name.len() - hash.len() - 1].to_string(), hash))
+    })
+}
+
 /// The profile folders of a build folder (`fast`, `debug`): those holding `.fingerprint`.
 fn profiles(root: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(root) else { return vec![] };
@@ -49,10 +101,14 @@ fn profiles(root: &Path) -> Vec<String> {
 
 /// Copies the dependency units `from` has and `to` lacks. Outputs (`deps`) go before the records
 /// that name them (`build`, `.fingerprint`). Each lands under a temporary name first, so a build
-/// reading `to` never sees half of one. Returns how many entries were copied.
-fn sync(from: &Path, to: &Path, members: &BTreeSet<String>) -> usize {
+/// reading `to` never sees half of one. Only `only`'s: units of the packages it names, in its profile
+/// folder (a folder of every project's units holds far more than one needs). Returns how many
+/// entries were copied.
+fn sync(from: &Path, to: &Path, members: &BTreeSet<String>, only: Option<(&BTreeSet<String>, Option<&str>)>) -> usize {
     let mut copied = 0;
-    for profile in profiles(from) {
+    for profile in profiles(from).into_iter().filter(|p| only.and_then(|o| o.1).is_none_or(|o| o == p)) {
+        let hashes: Option<BTreeSet<String>> = only.map(|(packages, _)| units(&from.join(&profile)).filter(|(package, _)| packages.contains(package)).map(|(_, hash)| hash).collect());
+        let asked = |n: &str| hashes.as_ref().is_none_or(|h| unit_hash(n).is_none_or(|u| h.contains(&u)));
         for sub in ["deps", "build", ".fingerprint"] {
             let src = from.join(&profile).join(sub);
             let dst = to.join(&profile).join(sub);
@@ -61,7 +117,7 @@ fn sync(from: &Path, to: &Path, members: &BTreeSet<String>) -> usize {
             let missing: Vec<String> = rd
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| !n.starts_with(".nodewise-tmp") && !have.contains(n) && !is_member(n, members))
+                .filter(|n| !n.starts_with(".nodewise-tmp") && !have.contains(n) && !is_member(n, members) && asked(n))
                 .collect();
             if missing.is_empty() {
                 continue;
@@ -114,7 +170,13 @@ pub fn before(project: &Project, name: &str) -> PathBuf {
     // build environment), on this machine: the same units, built the same way.
     if let Some(m) = machine(project, name) {
         heal(&m);
-        sync(&m, &d, &members(project));
+        let (members, locked) = (members(project), locked(project));
+        // Other builds (the app's window, the agent's own) may use any profile.
+        let checks = ["check", "warm"].contains(&name);
+        sync(&m, &d, &members, locked.as_ref().map(|l| (l, checks.then(|| check_profile(project)))));
+        if checks && let Some(l) = &locked {
+            drop_foreign(&d, l, &members);
+        }
     }
     heal(&d);
     d
@@ -144,7 +206,7 @@ pub fn heal(root: &Path) -> usize {
 pub fn after(project: &Project, name: &str) {
     let d = dir(project, name);
     if let Some(m) = machine(project, name) {
-        let added = sync(&d, &m, &members(project));
+        let added = sync(&d, &m, &members(project), None);
         if added > 0 || due(&m.join(".last-prune"), 10) {
             mark_used(&m, &d);
             prune_machine(&m);
@@ -197,11 +259,7 @@ pub fn prune(project: &Project, used: &str) -> Vec<PathBuf> {
     if total <= limit {
         return gone;
     }
-    let current = match project.rules.build.profile.as_deref() {
-        None | Some("dev") | Some("test") => "debug",
-        Some("bench") => "release",
-        Some(p) => p,
-    };
+    let current = check_profile(project);
     for c in &copies {
         for prof in profiles(c).into_iter().filter(|p| p != current) {
             let p = c.join(&prof);

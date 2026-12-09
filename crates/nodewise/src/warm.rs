@@ -76,6 +76,9 @@ pub fn start(project: &Project) -> Result<Option<String>> {
 /// For the first nodewise command in a project: starts the build when the dependencies were never
 /// built and none was started.
 pub fn start_if_cold(project: &Project) {
+    if std::env::var_os(CHILD).is_none() {
+        clear(project);
+    }
     if std::env::var_os(CHILD).is_some() || read(project).is_some() || project.root.components().any(|c| c.as_os_str() == ".nodewise") {
         return;
     }
@@ -200,6 +203,18 @@ fn stop_group(pid: u64) {
     }
 }
 
+/// Removes what a background build that ended leaves: its copy of the project and its build folder.
+/// What it built for the checks is in the machine's folder of units (`nodewise_core::builddir`).
+fn clear(project: &Project) {
+    let build = nodewise_core::config::dir(project, "warm");
+    let copy = project.state_dir().join("warm");
+    if (!build.exists() && !copy.exists()) || running(project).is_some_and(|v| v["pid"] != std::process::id()) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(build);
+    let _ = std::fs::remove_dir_all(copy);
+}
+
 /// The background build itself (`nodewise warm --run`).
 pub fn run(project: &Project) -> Result<()> {
     let started = read(project).and_then(|v| v["started"].as_f64()).unwrap_or_else(now);
@@ -253,6 +268,7 @@ pub fn run(project: &Project) -> Result<()> {
         }
         Ok(())
     })();
+    clear(project);
     let took = now() - started;
     // The machine's last time: what the next project's commands expect to wait.
     if outcome.is_ok() {

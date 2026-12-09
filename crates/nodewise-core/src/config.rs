@@ -542,6 +542,14 @@ pub fn in_memory(path: &Path) -> bool {
             // units that link GTK are the same units everywhere (`crate::builddir::machine`).
             ("NODEWISE_GTK_DIR".to_string(), self.gtk_dir().to_string_lossy().to_string()),
         ];
+        // The checks need no debugger, and its data is the greater part of what they build.
+        if ["check", "warm"].contains(&name) {
+            let profile = match self.rules.build.profile.as_deref() {
+                None | Some("dev") | Some("test") => "DEV".to_string(),
+                Some(p) => p.to_uppercase().replace('-', "_"),
+            };
+            env.push((format!("CARGO_PROFILE_{profile}_DEBUG"), "0".into()));
+        }
         if !self.rules.build.rustflags.is_empty() {
             env.push(("RUSTFLAGS".into(), self.rules.build.rustflags.iter().map(|f| sub(f)).collect::<Vec<_>>().join(" ")));
         }
