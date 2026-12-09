@@ -81,6 +81,18 @@ nodewise builds dependencies, runs the first checks and asks rust-analyzer for e
 background, so later commands answer sooner. Set `NODEWISE_NO_BACKGROUND=1` and it starts nothing in
 the background: every command does only its own work.
 
+nodewise builds in the project's `.nodewise/`, so each git worktree has its own builds. To put them
+elsewhere, name a folder in `nodewise.toml`, or in the variable `NODEWISE_TARGET_DIR`, which wins:
+
+```toml
+[build]
+target = "target"           # in this checkout, beside cargo's own: target/nodewise/
+# target = "/data/builds"   # one folder for every checkout; each gets its own inside it
+```
+
+A relative path is taken from the folder of `nodewise.toml`; one that does not lead to a folder named
+`target` gets one inside it.
+
 ## Watching changes: `nodewise web`
 
 Each change script leaves a record in the project's `.nodewise/records/`: the script, its operations

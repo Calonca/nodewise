@@ -150,7 +150,7 @@ pub fn after(project: &Project, name: &str) {
             prune_machine(&m);
         }
     }
-    if due(&project.state_dir().join("build").join(".last-prune"), 5) {
+    if due(&project.build_home().join("build").join(".last-prune"), 5) {
         prune(project, name);
     }
 }
@@ -184,11 +184,11 @@ fn size(p: &Path) -> u64 {
     walkdir::WalkDir::new(p).into_iter().flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
 }
 
-/// Keeps `.nodewise/build` under `[build] keep_gb`: first the profile folders no longer built, then
+/// Keeps the build folders (`.nodewise/build`) under `[build] keep_gb`: first the profile folders no longer built, then
 /// whole copies' folders, the one used longest ago first; never `used`, the one just built.
 /// Returns what it deleted.
 pub fn prune(project: &Project, used: &str) -> Vec<PathBuf> {
-    let root = project.state_dir().join("build");
+    let root = project.build_home().join("build");
     let limit = (project.rules.build.keep_gb * 1e9) as u64;
     let mut gone = vec![];
     let Ok(rd) = std::fs::read_dir(&root) else { return gone };

@@ -282,7 +282,7 @@ enum Command {
     Time { node: String },
     /// Run a node's checks with everything it calls replaced by stand-ins from their contracts.
     Isolate { node: String },
-    /// The project's shared target folder and build environment, as `export` lines: for a cargo
+    /// This checkout's build folder and build environment, as `export` lines: for a cargo
     /// run of your own, `eval "$(nodewise target)"` first, so it shares the dependencies.
     Target,
     /// Run the checks generated from contracts. No node: what changed since the last check (a body

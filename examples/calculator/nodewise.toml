@@ -21,12 +21,8 @@ no_default_features = ["calc-app"]
 test_wrapper.calc-app = "let __rt = nsh_core::element::Runtime::default(); let __entered = __rt.enter(); let (__owner, _) = nsh_core::element::create_root(|| { {} }); __owner.dispose();"
 
 [build]
-# One target folder for every build nodewise starts (checks, debug and isolate copies, the harness)
-# and for the worktrees of this project: dependencies are built once. Relative paths are taken in
-# the repository's main checkout. The checks use the harness's profile, so they share its
-# dependencies too. GTK 4's development files are the system's (pkg-config), or on Fedora without
-# them a copy nodewise unpacks once per machine.
-target = "target"
+# The checks use the harness's profile, so they share its dependencies. GTK 4's development files
+# are the system's (pkg-config), or on Fedora without them a copy nodewise unpacks once per machine.
 profile = "fast"
 
 [limits]
