@@ -631,9 +631,12 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
     let mut files: Vec<String> = vec![];
     let mut scopes: std::collections::BTreeMap<String, Vec<(usize, usize)>> = Default::default();
     let mut doc_targets: Vec<(String, std::path::PathBuf)> = vec![];
+    // Where the text is looked for, for the error when it is nowhere.
+    let mut searched: Vec<String> = vec![];
     for raw in targets {
         for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             if part == "all" {
+                searched.extend(db.files.iter().map(|f| f.path.clone()));
                 for f in &db.files {
                     let len = read(project, &f.path).map(|s| s.len()).unwrap_or(0);
                     scopes.insert(f.path.clone(), vec![(0, len)]);
@@ -644,13 +647,16 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
                 let n = db.resolve(callee)?;
                 for l in db.callers(&n.id) {
                     if let Some(c) = db.node(&l.from) {
+                        searched.push(c.id.clone());
                         scopes.entry(c.file.clone()).or_default().push((c.span.start_byte, c.span.end_byte));
                     }
                 }
             } else if let Ok(n) = db.resolve(part) {
+                searched.push(n.id.clone());
                 scopes.entry(n.file.clone()).or_default().push((n.span.start_byte, n.span.end_byte));
             } else if let Some(f) = crate::ecma::module_file(project, part).or_else(|| crate::modules::file_of(project, part).ok()) {
                 let len = read(project, &f).map(|s| s.len()).unwrap_or(0);
+                searched.push(format!("{part} ({f})"));
                 scopes.insert(f, vec![(0, len)]);
             } else if let Some(f) = {
                 let of: Vec<&nodewise_core::db::FileInfo> = db.files.iter().filter(|f| f.path == part || f.path.ends_with(&format!("/{part}"))).collect();
@@ -660,6 +666,7 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
                 of.first().copied()
             } {
                 let len = read(project, &f.path).map(|s| s.len()).unwrap_or(0);
+                searched.push(f.path.clone());
                 scopes.insert(f.path.clone(), vec![(0, len)]);
             } else if let Some(doc) = crate::query::resolve_doc_file(project, part) {
                 doc_targets.push(doc);
@@ -667,6 +674,7 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
                 // A node whose file an earlier step of the script left unparsable (so it has no
                 // nodes now): its text is looked for in the whole file, which must parse by the end.
                 let len = read(project, &f).map(|s| s.len()).unwrap_or(0);
+                searched.push(f.clone());
                 scopes.insert(f, vec![(0, len)]);
             } else {
                 bail!("`{part}` is not a node, module, file, doc, `callers:<node>`, `docs`, or `all`");
@@ -705,6 +713,7 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
             total_places += file_places;
         }
     }
+    searched.extend(doc_targets.iter().map(|(rel, _)| rel.clone()));
     for (rel, abs) in doc_targets {
         let Ok(src) = std::fs::read_to_string(&abs) else { continue };
         if matches_loose(&src, old).is_empty() {
@@ -724,7 +733,16 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
         if let Some(note) = crate::remove::gone_with_arm(old) {
             return Ok(Change { op: "replace_in".into(), node: targets.join(","), files: vec![], note });
         }
-        bail!("the text was not found in any of the target nodes/modules");
+        let mut seen = BTreeSet::new();
+        searched.retain(|s| seen.insert(s.clone()));
+        bail!(
+            "the text was not found in {}",
+            match searched.as_slice() {
+                [] => format!("`{}`, which names no code (nothing calls it, or there are no docs)", targets.join(",")),
+                all if all.len() <= 5 => all.join(", "),
+                all => format!("any of the {} places searched: {} and {} more", all.len(), all[..5].join(", "), all.len() - 5),
+            }
+        );
     }
     Ok(Change {
         op: "replace_in".into(),
