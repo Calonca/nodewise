@@ -1314,7 +1314,20 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                 Some(r) => format!("{build_stdout}\n{}", String::from_utf8_lossy(&r.stdout)),
                 None => build_stdout.clone(),
             };
-            let (errors, other) = work::read_cargo_output(&stdout);
+            let (mut errors, other) = work::read_cargo_output(&stdout);
+            // `cargo test` stops at the first crate that fails. When that is one this package uses,
+            // others it uses may hold errors too: a build that keeps going tells them.
+            let own = if dir.is_empty() { "src/".to_string() } else { format!("{dir}/") };
+            if errors.iter().any(|e| !e.file.trim_start_matches("./").starts_with(&own)) {
+                let mut all: Vec<&str> = args.iter().copied().filter(|a| *a != "test" && *a != "--no-run").collect();
+                all.splice(0..0, ["build", "--keep-going"]);
+                let (o, _, _) = work::run_queued(project, "build checks", false, |big| work::cargo(&w, &all, big))?;
+                for e in work::read_cargo_output(&String::from_utf8_lossy(&o.stdout)).0 {
+                    if !errors.iter().any(|x| x.rendered == e.rendered) {
+                        errors.push(e);
+                    }
+                }
+            }
             if !errors.is_empty() {
                 let in_gen: Vec<&work::CompileError> = errors.iter().filter(|e| e.file.ends_with("__nodewise_checks.rs")).collect();
                 if in_gen.len() < errors.len() {
@@ -1334,6 +1347,10 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                         blamed.entry(key).or_default().push(full);
                     }
                     for (id, errs) in &blamed {
+                        // Said for another package that uses the same crate.
+                        if results.iter().any(|r| &r.node == id && r.check == "build" && r.message.as_deref().is_some_and(|m| errs.iter().all(|e| m.contains(e.as_str())))) {
+                            continue;
+                        }
                         let mut r = broken(db.node(id).unwrap(), "build", "the node compiles", format!("it does not compile:\n{}", errs.join("\n")));
                         r.status = Status::Failed;
                         results.push(r);
@@ -1358,7 +1375,7 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                     }
                 }
                 if drop.is_empty() {
-                    bail!("the generated checks do not compile:\n{}", in_gen.iter().take(3).map(|e| e.rendered.as_str()).collect::<Vec<_>>().join("\n"));
+                    bail!("the generated checks do not compile:\n{}", in_gen.iter().map(|e| e.rendered.as_str()).collect::<Vec<_>>().join("\n"));
                 }
                 checks = checks.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, c)| c).collect();
                 if checks.is_empty() || round == 4 {
@@ -1654,7 +1671,14 @@ pub fn report_text(results: &[CheckResult], verbose: bool) -> String {
     let _ = writeln!(s, "{} checks: {} passed, {} failed, {} slow", results.len(), count(Status::Passed), count(Status::Failed), count(Status::Slow));
         // The code does not compile: said last too, where a reader of the tail looks.
         if let Some(e) = results.iter().filter(|r| r.status != Status::Passed).filter_map(|r| r.message.as_deref()).find_map(first_compile_error) {
-            let _ = writeln!(s, "the code does not compile: {e} (the whole error is above)");
+            let all: BTreeSet<&str> = results
+                .iter()
+                .filter_map(|r| r.message.as_deref())
+                .flat_map(|m| m.split("\nerror").skip(1))
+                .filter(|e| first_compile_error(&format!("error{e}")).is_some())
+                .collect();
+            let more = if all.len() > 1 { format!("and {} more, all", all.len() - 1) } else { "the whole error is".into() };
+            let _ = writeln!(s, "the code does not compile: {e} ({more} above)");
         }
     s
 }

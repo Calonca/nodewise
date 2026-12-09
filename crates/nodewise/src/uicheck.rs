@@ -189,8 +189,7 @@ pub fn build(project: &Project) -> Result<Option<(f64, usize)>> {
         let err = format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
         let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
         let first_error = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(20));
-        let tail: Vec<&str> = lines[first_error..].iter().take(25).copied().collect();
-        bail!("the harness does not build:\n{}", tail.join("\n"));
+        bail!("the harness does not build:\n{}", lines[first_error..].join("\n"));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let deps = stdout

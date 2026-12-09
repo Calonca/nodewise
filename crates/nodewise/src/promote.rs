@@ -52,7 +52,7 @@ pub fn build_trial(project: &Project) -> Result<(PathBuf, f64)> {
     nodewise_core::builddir::before(project, build_name);
     let env = project.build_env_for(build_name);
     let queue = crate::work::queue_of(project);
-    let mut args: Vec<String> = vec!["build".into(), "-p".into(), package.clone(), "--bin".into(), bin.clone(), "--message-format=json".into()];
+    let mut args: Vec<String> = vec!["build".into(), "-p".into(), package.clone(), "--bin".into(), bin.clone(), "--message-format=json".into(), "--keep-going".into()];
     if let Some(prof) = &profile {
         args.extend(["--profile".into(), prof.clone()]);
     }
@@ -72,7 +72,7 @@ pub fn build_trial(project: &Project) -> Result<(PathBuf, f64)> {
         .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == bin.as_str())
         .find_map(|v| v["executable"].as_str().map(PathBuf::from));
     let Some(exe) = exe.filter(|_| out.status.success()) else {
-        let errors: Vec<String> = crate::work::read_cargo_output(&stdout).0.iter().take(3).map(|e| e.rendered.clone()).collect();
+        let errors: Vec<String> = crate::work::read_cargo_output(&stdout).0.iter().map(|e| e.rendered.clone()).collect();
         if errors.is_empty() {
             let err = format!("{}\n{}", String::from_utf8_lossy(&out.stderr), stdout);
             let tail: Vec<&str> = err.lines().filter(|l| !l.starts_with('{') && !l.trim().is_empty()).rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
@@ -123,7 +123,7 @@ pub fn promote(project: &Project, back: bool) -> Result<String> {
     let env = project.build_env_for("promote");
     let queue = crate::work::queue_of(project);
     // A release build: every hook call runs the kept program.
-    let args = ["build", "--release", "-p", package.as_str(), "--bin", bin.as_str(), "--message-format=json"];
+    let args = ["build", "--release", "-p", package.as_str(), "--bin", bin.as_str(), "--message-format=json", "--keep-going"];
     let (out, _, _) = crate::work::run_queued(project, "build program", true, |big| {
         let mut c = crate::work::queued(&queue, big, "cargo", &args);
         c.current_dir(&project.root).envs(env.iter().map(|(k, v)| (k, v)));
@@ -137,7 +137,7 @@ pub fn promote(project: &Project, back: bool) -> Result<String> {
         .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == bin.as_str())
         .find_map(|v| v["executable"].as_str().map(PathBuf::from));
     let Some(exe) = exe.filter(|_| out.status.success()) else {
-        let errors: Vec<String> = crate::work::read_cargo_output(&stdout).0.iter().take(3).map(|e| e.rendered.clone()).collect();
+        let errors: Vec<String> = crate::work::read_cargo_output(&stdout).0.iter().map(|e| e.rendered.clone()).collect();
         bail!("{bin} does not build; the kept one stays:\n{}", errors.join("\n"));
     };
     // The new program checks the whole project, reusing nothing.

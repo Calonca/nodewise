@@ -71,7 +71,7 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
         // `cargo check` runs the full rustc frontend (types, traits, borrowck, const eval) without
         // LLVM codegen or linking: ~0.5 s instead of 5-14 s, catching every compile error.
         let known = crate::modules::crates(project).into_iter().find(|(name, _)| *name == k).map(|(_, c)| c);
-        let mut args: Vec<String> = vec!["check".into(), "--message-format=json".into()];
+        let mut args: Vec<String> = vec!["check".into(), "--message-format=json".into(), "--keep-going".into()];
         match (&known, &manifest, k.is_empty()) {
             (_, _, true) => {
                 args.push("--workspace".into());
@@ -121,15 +121,20 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
                 let stdout = String::from_utf8_lossy(&o.stdout);
                 // Each error once: cargo gives it again for each target (the program, its tests).
                 let mut errors: Vec<String> = vec![];
+                let mut said_above = false;
                 for e in crate::work::read_cargo_output(&stdout).0 {
                     let r = e.rendered.trim_end().to_string();
-                    if !errors.contains(&r) && errors.len() < 3 {
+                    if results.iter().chain(&out).any(|c| c.message.as_deref().is_some_and(|m| m.contains(&r))) {
+                        said_above = true;
+                    } else if !errors.contains(&r) {
                         errors.push(r);
                     }
                 }
                 // No compiler message (a build script failed, cargo stopped): cargo's own text, from
                 // stderr or from stdout (the machine's queue may pass stderr on through it).
-                let text = if errors.is_empty() {
+                let text = if errors.is_empty() && said_above {
+                    "a crate it uses does not; its errors are with the other failures".to_string()
+                } else if errors.is_empty() {
                     let all = format!("{}\n{}", String::from_utf8_lossy(&o.stderr), stdout);
                     let lines: Vec<&str> = all.lines().filter(|l| !l.starts_with('{') && !l.starts_with("nodewise-") && !l.trim().is_empty() && !l.trim_start().starts_with("Compiling ") && !l.trim_start().starts_with("Checking ")).collect();
                     let from = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(12));

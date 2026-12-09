@@ -4,7 +4,7 @@
 #   .nodewise/harness/window.sh <package>
 set -euo pipefail
 . "$(dirname "$0")/gtk.sh"
-cargo build -p "$1" --bins --features desktop --profile "${NODEWISE_PROFILE:-dev}" \
+cargo build -p "$1" --bins --keep-going --features desktop --profile "${NODEWISE_PROFILE:-dev}" \
   --message-format=json-render-diagnostics |
   python3 -c '
 import json, sys
