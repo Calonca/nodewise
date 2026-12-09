@@ -52,7 +52,8 @@ too (`nodewise.show`, `nodewise.find`, `nodewise.callers`, `nodewise.nodes`...),
   `nodewise.body_replace("Cargo.toml", old, new)`. `nodewise.file_set(path, text)` makes or replaces
   a Cargo.toml, a `build.rs` or a program root (`src/main.rs`, `src/bin/<name>.rs`) whole.
 - One piece of any node's code (or a doc/non-code file like `nodewise.toml` or `crates/nodewise-core/help/flow.md`):
-  `nodewise.body_replace(node, old, new, {nth, near, all})` (white space loose; pass `nth=K`,
+  `nodewise.body_replace(node, old, new, {nth, near, all})` (white space loose, but a space the old text
+  starts or ends with must be there: ` foo(` is not in `test_foo(`; pass `nth=K`,
   `near=LINE`, or `all=true` if `old` repeats; leave the text after `== with` empty to delete
   lines); the whole body: `nodewise.body_set`. Across many callers or a module in one step:
   `nodewise.replace_in("callers:<node>" | "<module>" | "all" | ["a", "b"], old, new)`.
