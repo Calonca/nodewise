@@ -293,6 +293,7 @@ fn eval_inner(project: Project, src: &str, file: &str) -> Result<()> {
                                         println!("placements: {u}");
                                     }
                                 }
+                                crate::timing::part("rustfmt", || crate::format::written(&cx.project))?;
                                 // The files stay; the verdict is the script's, whatever it says.
                                 crate::journal::commit();
                                 let problems: String = globals.get::<_, Function>("__nodewise_problems")?.call(())?;
@@ -318,6 +319,7 @@ fn eval_inner(project: Project, src: &str, file: &str) -> Result<()> {
                                 // A spec keeps what worked before the script stopped, and says all it met.
                                 if spec {
                                     let problems: String = globals.get::<_, Function>("__nodewise_problems")?.call(())?;
+                                    crate::format::written(&cx.project)?;
                                     crate::journal::commit();
                                                         eprintln!("{}", spec_report(&problems, Some(text.trim_end())));
                                                         crate::after_script(&changes)?;
