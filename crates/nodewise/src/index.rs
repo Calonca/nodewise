@@ -282,7 +282,7 @@ fn open_after_inner(project: &Project, why: &str) -> Result<Db> {
     Ok(fresh)
 }
 
-const PARSE_CACHE_VERSION: u32 = 5;
+const PARSE_CACHE_VERSION: u32 = 6;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct ParseCache {
@@ -390,6 +390,7 @@ fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
         dirty = true;
     }
     db.name_links = resolve_names(&db.nodes, &reads);
+    crate::exports::set(&mut db, &reads);
     // A change running: kept in memory for its next operation, written when it commits.
     if crate::journal::is_open() {
         if let Ok(mut h) = HELD_CACHE.lock() {

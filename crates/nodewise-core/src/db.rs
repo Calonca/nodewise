@@ -178,9 +178,25 @@ pub struct Db {
     #[serde(default)]
     pub links_note: String,
     /// What is used from outside the project's code. JavaScript: what the host calls (each mod's
-    /// default-exported class, its `init`, its `render`). Rust: a `#[global_allocator]`.
+    /// default-exported class, its `init`, its `render`). Rust: a `#[global_allocator]`, and what a
+    /// library re-exports.
     #[serde(default)]
     pub roots: Vec<String>,
+    /// Rust: the re-exports (`pub use`, `pub(crate) use`).
+    #[serde(default)]
+    pub reexports: Vec<Reexport>,
+}
+
+/// A name a `use` with a visibility gives its module.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Reexport {
+    pub file: String,
+    /// `*` for a glob.
+    pub name: String,
+    /// Reachable from a library's root: part of its public interface.
+    pub public: bool,
+    /// The nodes it names; none when it names a module, another project's item or a glob.
+    pub to: Vec<String>,
 }
 
 impl Node {

@@ -43,6 +43,23 @@ pub struct FileRead {
     /// Nodes the compiler itself uses, by an attribute on them (`#[global_allocator]`).
     #[serde(default)]
     pub roots: Vec<String>,
+    /// `use` lines with a visibility.
+    #[serde(default)]
+    pub reexports: Vec<UseOut>,
+    /// The `mod`s: (the module it is in, its name, whether it is `pub`).
+    #[serde(default)]
+    pub mods: Vec<(String, String, bool)>,
+}
+
+/// A name a `use` with a visibility gives its module.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UseOut {
+    pub module: String,
+    /// `pub`, not `pub(crate)` or the like.
+    pub public: bool,
+    /// `*` for a glob.
+    pub name: String,
+    pub path: Vec<String>,
 }
 
 pub fn parser() -> Parser {
@@ -149,7 +166,7 @@ pub fn read_file(src: &str, file: &str, krate: &str, module: &str, rules: &Rules
         rules,
         // Not the text of a string (a test's source, a template).
         blocks: contract_blocks(src).into_iter().filter(|b| !in_string(tree.root_node(), b.span.start_byte)).collect(),
-        out: FileRead { nodes: vec![], refs: vec![], imports: HashMap::new(), globs: vec![], orphans: vec![], roots: vec![] },
+        out: FileRead { nodes: vec![], refs: vec![], imports: HashMap::new(), globs: vec![], orphans: vec![], roots: vec![], reexports: vec![], mods: vec![] },
         // A file that is only for tests: its own `#![cfg(test)]`, read from the syntax tree (never
         // the text in a string).
         in_test: {
@@ -325,10 +342,21 @@ fn walk_items(cx: &mut Ctx, parent: TsNode, impl_of: Option<(&str, Option<&str>)
             }
             "use_declaration" => {
                 if let Some(arg) = n.child_by_field_name("argument") {
+                    let mut c = n.walk();
+                    let visible = n.named_children(&mut c).any(|ch| ch.kind() == "visibility_modifier");
+                    let before = visible.then(|| (std::mem::take(&mut cx.out.imports), std::mem::take(&mut cx.out.globs)));
                     use_tree(cx, arg, vec![]);
+                    if let Some((imports, globs)) = before {
+                        reexports(cx, is_public(n, cx.src));
+                        cx.out.imports.extend(imports);
+                        cx.out.globs.extend(globs);
+                    }
                 }
             }
             "mod_item" => {
+                if let Some(name) = n.child_by_field_name("name") {
+                    cx.out.mods.push((cx.module.clone(), text(name, cx.src).to_string(), is_public(n, cx.src)));
+                }
                 // An inline module is its own module: `parent::name`.
                 if let Some(body) = n.child_by_field_name("body") {
                     let name = n.child_by_field_name("name").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
@@ -704,6 +732,25 @@ fn token_tree_refs(cx: &mut Ctx, n: TsNode, from: &str) {
         } else if k.kind() == "token_tree" {
             token_tree_refs(cx, *k, from);
         }
+    }
+}
+
+/// Takes down the names just read from one `use` with a visibility.
+fn reexports(cx: &mut Ctx, public: bool) {
+    let module = cx.module.clone();
+    for (name, path) in &cx.out.imports {
+        let (mut name, mut path) = (name.clone(), path.clone());
+        // `inner::{self}`: the module itself.
+        if path.len() > 1 && path.last().is_some_and(|s| s == "self") {
+            path.pop();
+            if name == "self" {
+                name = path.last().cloned().unwrap_or_default();
+            }
+        }
+        cx.out.reexports.push(UseOut { module: module.clone(), public, name, path });
+    }
+    for path in &cx.out.globs {
+        cx.out.reexports.push(UseOut { module: module.clone(), public, name: "*".into(), path: path.clone() });
     }
 }
 

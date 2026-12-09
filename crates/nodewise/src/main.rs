@@ -29,6 +29,7 @@ mod checking;
 mod cratecmd;
 mod edit;
 mod exceptions;
+mod exports;
 mod format;
 mod hook;
 use nodewise_core::db;
