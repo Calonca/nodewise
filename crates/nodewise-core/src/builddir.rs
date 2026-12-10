@@ -202,6 +202,29 @@ pub fn heal(root: &Path) -> usize {
     gone
 }
 
+/// Removes the compiler's older saved sessions: it reads a crate's newest one, and leaves the one before
+/// it (`incremental/<crate>/s-<time>-...`), which can double the folder.
+fn drop_old_sessions(root: &Path) {
+    let folders = |d: &Path| -> Vec<PathBuf> { std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect() };
+    for krate in profiles(root).iter().flat_map(|p| folders(&root.join(p).join("incremental"))) {
+        let mut sessions: Vec<String> = folders(&krate).iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).filter(|n| n.starts_with("s-")).collect();
+        // One being written: the compiler is at work here, and tidies up itself.
+        if sessions.iter().any(|n| n.ends_with("-working")) {
+            continue;
+        }
+        // Named by their time, in base 36.
+        let time = |n: &str| n.split('-').nth(1).and_then(|t| u128::from_str_radix(t, 36).ok()).unwrap_or(0);
+        sessions.sort_by_key(|n| time(n));
+        sessions.pop();
+        for old in sessions {
+            let _ = std::fs::remove_dir_all(krate.join(&old));
+            if let Some((lock, _)) = old.rsplit_once('-') {
+                let _ = std::fs::remove_file(krate.join(format!("{lock}.lock")));
+            }
+        }
+    }
+}
+
 /// After a build in `name`: the dependency units it compiled, given to the shared folder.
 pub fn after(project: &Project, name: &str) {
     let d = dir(project, name);
@@ -212,7 +235,12 @@ pub fn after(project: &Project, name: &str) {
             prune_machine(&m);
         }
     }
-    if due(&project.build_home().join("build").join(".last-prune"), 5) {
+    drop_old_sessions(&d);
+    let builds = project.build_home().join("build");
+    if due(&builds.join(".last-prune"), 5) {
+        for other in std::fs::read_dir(&builds).into_iter().flatten().flatten() {
+            drop_old_sessions(&other.path());
+        }
         prune(project, name);
     }
 }
