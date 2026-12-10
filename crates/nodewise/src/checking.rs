@@ -22,7 +22,6 @@ pub fn check_scoped_with(project: &Project, db: &Db, nodes: &[String], all: bool
         if all {
             r.extend(crate::prose::check(project));
             r.extend(crate::commands::check(project));
-            r.extend(own_tests(project, db, None));
         }
         (s, r)
     })
@@ -159,118 +158,6 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
         });
     }
     out
-}
-
-/// Runs the project's own tests (`[checks] unit_tests`, `integration_tests`): of the crates that hold
-/// one of the changed `files` or use such a crate; of all without `files`.
-pub fn own_tests(project: &Project, db: &Db, files: Option<&[String]>) -> Vec<CheckResult> {
-    let rules = &project.rules.checks;
-    if db.js || !(rules.unit_tests || rules.integration_tests) {
-        return vec![];
-    }
-    let integration = |n: &nodewise_core::db::Node| nodewise_core::rust::is_integration_test(&n.file, &n.module);
-    let tests: Vec<&nodewise_core::db::Node> = db.nodes.iter().filter(|n| n.kind == nodewise_core::db::Kind::Test && if integration(n) { rules.integration_tests } else { rules.unit_tests }).collect();
-    let changed: Option<BTreeSet<String>> = files.map(|files| files.iter().filter_map(|f| db.files.iter().find(|x| &x.path == f).map(|x| x.krate.clone()).or_else(|| db.node(f).map(|n| n.krate.clone()))).collect());
-    let mut krates: BTreeSet<&str> = tests.iter().map(|n| n.krate.as_str()).collect();
-    if let Some(changed) = &changed {
-        krates.retain(|k| crate_closure(project, db, k).iter().any(|c| changed.contains(c)));
-    }
-    let mut out = vec![];
-    for k in krates {
-        let own: Vec<&&nodewise_core::db::Node> = tests.iter().filter(|n| n.krate == k).collect();
-        let Ok((pkg, dir, lib)) = crate::work::package_of(project, &own[0].file) else { continue };
-        let mut args: Vec<String> = ["test", "--no-fail-fast", "--message-format=json", "-p", &pkg].map(String::from).into();
-        if own.iter().any(|n| integration(n)) {
-            args.extend(["--test".to_string(), "*".into()]);
-        }
-        if own.iter().any(|n| !integration(n)) {
-            if lib {
-                args.push("--lib".into());
-            }
-            let src = project.root.join(&dir).join("src");
-            if src.join("main.rs").is_file() || src.join("bin").is_dir() {
-                args.push("--bins".into());
-            }
-        }
-        if let Some(prof) = &project.rules.build.profile {
-            args.extend(["--profile".to_string(), prof.clone()]);
-        }
-        if let Some(f) = project.rules.rust.features.get(&pkg).filter(|f| !f.is_empty()) {
-            args.extend(["--features".to_string(), f.join(",")]);
-        }
-        if project.rules.rust.no_default_features.contains(&pkg) {
-            args.push("--no-default-features".into());
-        }
-        let started = std::time::Instant::now();
-        nodewise_core::builddir::before(project, "tests");
-        let env = project.build_env_for("tests");
-        let queue = crate::work::queue_of(project);
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let run = crate::work::run_queued(project, "tests", false, |big| {
-            let mut c = crate::work::queued(&queue, big, "cargo", &argv);
-            c.current_dir(&project.root).envs(env.iter().map(|(k, v)| (k, v)));
-            c
-        });
-        nodewise_core::builddir::after(project, "tests");
-        let ms = started.elapsed().as_secs_f64() * 1000.0;
-        let whole = db.nodes.iter().find(|n| n.kind == nodewise_core::db::Kind::Manifest && n.krate == k).map_or("Cargo.toml", |n| n.file.as_str());
-        let result = |node: &str, text: String, ms: f64, failed: Option<String>| CheckResult {
-            node: node.to_string(),
-            check: "test".into(),
-            text,
-            status: if failed.is_some() { Status::Failed } else { Status::Passed },
-            ms,
-            message: failed,
-        };
-        let o = match run {
-            Ok((o, _, _)) => o,
-            Err(e) => {
-                out.push(result(whole, format!("the tests of {pkg}"), ms, Some(format!("they could not run: {e:#}"))));
-                continue;
-            }
-        };
-        let (errors, lines) = crate::work::read_cargo_output(&String::from_utf8_lossy(&o.stdout));
-        let mut failed_here = false;
-        for (name, passed) in lines.iter().filter_map(|l| test_line(l)) {
-            let last = name.rsplit("::").next().unwrap_or(name);
-            let named: Vec<&nodewise_core::db::Node> = db.nodes.iter().filter(|n| n.krate == k && n.name == last && n.kind == nodewise_core::db::Kind::Test).collect();
-            let node = if let [n] = named.as_slice() { n.id.as_str() } else { whole };
-            // What it printed: up to the next test's, or the list of those that failed.
-            let said = || {
-                let head = format!("---- {name} stdout ----");
-                let said: Vec<&str> = lines.iter().skip_while(|l| **l != head).skip(1).take_while(|l| !l.starts_with("---- ") && *l != "failures:").map(String::as_str).filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with")).collect();
-                said.join("\n")
-            };
-            failed_here |= !passed;
-            out.push(result(node, name.to_string(), 0.0, (!passed).then(said)));
-        }
-        // No test says why: they do not compile, or one stopped the program.
-        if !o.status.success() && !failed_here {
-            let why: Vec<&str> = errors.iter().map(|e| e.rendered.trim_end()).collect();
-            let err = String::from_utf8_lossy(&o.stderr);
-            let last: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-            let why = if why.is_empty() { last[last.len().saturating_sub(12)..].join("\n") } else { why.join("\n") };
-            out.push(result(whole, format!("the tests of {pkg}"), ms, Some(format!("they did not run:\n{why}"))));
-        }
-    }
-    out
-}
-
-// contract test_line
-//   example test_line("test common::adds ... ok") = Some(("common::adds", true))
-//   example test_line("test adds ... FAILED") = Some(("adds", false))
-//   example test_line("test adds - should panic ... ok") = Some(("adds", true))
-//   example test_line("test slow ... ignored") = None
-//   example test_line("test result: ok. 1 passed") = None
-/// A line of a test program: the test, and whether it passed.
-fn test_line(line: &str) -> Option<(&str, bool)> {
-    let (name, how) = line.strip_prefix("test ")?.split_once(" ... ")?;
-    let name = name.trim_end_matches(" - should panic");
-    match how.trim() {
-        "ok" => Some((name, true)),
-        how if how.starts_with("FAILED") => Some((name, false)),
-        _ => None,
-    }
 }
 
 fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool, after_change: bool) -> Result<(check::Scope, Vec<CheckResult>, Vec<String>)> {
@@ -625,7 +512,7 @@ fn crate_dir(db: &Db, krate: &str) -> Option<String> {
 }
 
 /// The crate and the project's crates it depends on (its `path` dependencies, all the way down).
-fn crate_closure(project: &Project, db: &Db, krate: &str) -> BTreeSet<String> {
+pub fn crate_closure(project: &Project, db: &Db, krate: &str) -> BTreeSet<String> {
     let dirs: BTreeMap<String, String> = db.files.iter().filter_map(|f| crate_dir(db, &f.krate).map(|d| (d, f.krate.clone()))).collect();
     let mut out = BTreeSet::new();
     let mut queue = vec![krate.to_string()];

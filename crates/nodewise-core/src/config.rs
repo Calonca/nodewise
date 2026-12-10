@@ -142,8 +142,8 @@ pub struct Checks {
     pub rule_cases: u32,
     /// Seed of the value generator, so a failing case can be run again.
     pub seed: u64,
-    /// Run the unit tests (`#[test]` beside the code) of the crates a change reaches, as part of its verdict,
-    /// and all of them in `nodewise check --all`.
+    /// Run the unit tests (`#[test]` beside the code) a change reaches, as part of its verdict, and all of
+    /// them in `nodewise check --all`.
     pub unit_tests: bool,
     /// The same for the integration tests (`tests/`).
     pub integration_tests: bool,

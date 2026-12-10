@@ -18,7 +18,7 @@ pad("1", 3) = "  1"
 ```
 
 A crate's integration tests are modules too (`calc_core::tests::it` is `tests/it.rs`). Unit
-tests run with the change's checks, unless nodewise.toml has `[checks] unit_tests = false`; integration
+tests that depend on what a change touches run with its checks, unless nodewise.toml has `[checks] unit_tests = false`; integration
 tests do when it has `integration_tests = true`.
 
 The Rust files a script wrote are formatted when it ends, by `rustfmt` with the project's own

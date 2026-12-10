@@ -95,8 +95,10 @@ A relative path is taken from the folder of `nodewise.toml`; one that does not l
 
 ## Tests
 
-A change also runs the unit tests (`#[test]`) of the crates it reaches, and `nodewise check --all` runs
-all of them. `nodewise.toml` says which tests run:
+A change also runs the unit tests (`#[test]`) that depend on what it changed, through any number of calls,
+whether that has a contract or not. `nodewise check --all` runs all of them. A test is not run again while
+nothing it depends on has changed since it passed (`--fresh` runs it all the same). `nodewise.toml` says
+which tests run:
 
 ```toml
 [checks]
