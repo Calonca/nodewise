@@ -55,6 +55,13 @@ fn locked(project: &Project) -> Option<BTreeSet<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Whether a build folder is for checks: the checks' own, the background build's, the tests'. (The
+/// tests are built in the project itself and the checks in a copy of it: one folder for both would
+/// hand each the other's crates.)
+pub fn for_checks(name: &str) -> bool {
+    ["check", "warm", "tests"].contains(&name)
+}
+
 /// The profile folder the checks build in.
 fn check_profile(project: &Project) -> &str {
     match project.rules.build.profile.as_deref() {
@@ -172,7 +179,7 @@ pub fn before(project: &Project, name: &str) -> PathBuf {
         heal(&m);
         let (members, locked) = (members(project), locked(project));
         // Other builds (the app's window, the agent's own) may use any profile.
-        let checks = ["check", "warm"].contains(&name);
+        let checks = for_checks(name);
         sync(&m, &d, &members, locked.as_ref().map(|l| (l, checks.then(|| check_profile(project)))));
         if checks && let Some(l) = &locked {
             drop_foreign(&d, l, &members);
@@ -304,7 +311,7 @@ pub fn prune(project: &Project, used: &str) -> Vec<PathBuf> {
         .filter(|c| c.file_name().is_some_and(|n| n != used))
                 // Never the folders every check builds in: the checkout stays warm, and a new worktree
                 // starts from them (`crate::worktree`).
-                .filter(|c| c.file_name().is_none_or(|n| !["check", "main", "window", "scip"].contains(&n.to_string_lossy().as_ref())))
+                .filter(|c| c.file_name().is_none_or(|n| !["check", "tests", "main", "window", "scip"].contains(&n.to_string_lossy().as_ref())))
         // Nor one a build of this moment may use (the checks and the harness build at once).
         .filter(|c| std::fs::metadata(c.join(current).join(".fingerprint")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age > std::time::Duration::from_secs(600)))
         .map(|c| (std::fs::metadata(c.join(current).join(".fingerprint")).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), c))
@@ -349,8 +356,8 @@ pub fn machine(project: &Project, name: &str) -> Option<PathBuf> {
         .collect();
     // And the kind of build (the folder's name: checks, harness, window): builds with other features
         // leave units that do not hold together when mixed (rustc refuses them, E0463).
-        // The background build (`warm`) builds what the checks need: the checks' units.
-            let kind = if name == "warm" { "check" } else { name };
+        // The background build and the tests build what the checks need: the checks' units.
+            let kind = if for_checks(name) { "check" } else { name };
             let key = blake3::hash(format!("{compiler}{env:?}{kind}").as_bytes()).to_hex()[..16].to_string();
     Some(crate::config::machine_cache().join("deps").join(key))
 }

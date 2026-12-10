@@ -571,7 +571,7 @@ fn verdict(files: &[String]) -> Result<()> {
         r.extend(compiled);
         // (A check of everything has run them; code that does not compile has none to run.)
         if !run_all && !r.iter().any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str())) {
-            r.extend(checking::integration_tests(&p, &db, Some(files)));
+            r.extend(checking::own_tests(&p, &db, Some(files)));
         }
         r
     };
@@ -1397,7 +1397,7 @@ fn run(cli: Cli) -> Result<()> {
             let pending = if nodes.is_empty() { background::pending(&p) } else { vec![] };
             let mut compiled = if pending.is_empty() { vec![] } else { checking::compile_unbuilt(&p, &db, &pending, &results) };
             if !pending.is_empty() && !*all {
-                compiled.extend(checking::integration_tests(&p, &db, Some(&pending)));
+                compiled.extend(checking::own_tests(&p, &db, Some(&pending)));
             }
             if !bg {
                 background::clear_pending(&p);

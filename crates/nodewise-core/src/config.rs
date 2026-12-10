@@ -142,8 +142,10 @@ pub struct Checks {
     pub rule_cases: u32,
     /// Seed of the value generator, so a failing case can be run again.
     pub seed: u64,
-    /// Run the integration tests (`tests/`) of the crates a change reaches, as part of its verdict, and
-    /// all of them in `nodewise check --all`.
+    /// Run the unit tests (`#[test]` beside the code) of the crates a change reaches, as part of its verdict,
+    /// and all of them in `nodewise check --all`.
+    pub unit_tests: bool,
+    /// The same for the integration tests (`tests/`).
     pub integration_tests: bool,
 }
 
@@ -294,7 +296,7 @@ impl Default for Limits {
 
 impl Default for Checks {
     fn default() -> Self {
-        Checks { rule_cases: 100, seed: 7, integration_tests: false }
+        Checks { rule_cases: 100, seed: 7, unit_tests: true, integration_tests: false }
     }
 }
 
@@ -543,7 +545,7 @@ pub fn in_memory(path: &Path) -> bool {
             ("NODEWISE_GTK_DIR".to_string(), self.gtk_dir().to_string_lossy().to_string()),
         ];
         // The checks need no debugger, and its data is the greater part of what they build.
-        if ["check", "warm"].contains(&name) {
+        if crate::builddir::for_checks(name) {
             let profile = match self.rules.build.profile.as_deref() {
                 None | Some("dev") | Some("test") => "DEV".to_string(),
                 Some(p) => p.to_uppercase().replace('-', "_"),
