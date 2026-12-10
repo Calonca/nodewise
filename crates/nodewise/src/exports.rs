@@ -1,4 +1,4 @@
-//! Re-exports (`pub use`): what each names, and which are a library's public interface. One reachable
+//! A library's public interface, and re-exports (`pub use`): what each names. What is reachable
 //! from a library's root can be used where nodewise does not look (other projects, examples, benches),
 //! so it is never unused, whatever the project's own code says.
 
@@ -32,7 +32,8 @@ fn module_key(krate: &str, module: &str) -> Module {
     std::iter::once(krate).chain(module.split("::").filter(|s| !s.is_empty())).map(String::from).collect()
 }
 
-/// Sets the database's re-exports, and adds what a library re-exports to its roots.
+/// Sets the database's re-exports, and adds a library's public interface to its roots: every public item
+/// reached by a public path from the library's root.
 pub fn set(db: &mut Db, reads: &[(SourceFile, FileRead)]) {
     let mut names = Names { modules: BTreeSet::new(), items: HashMap::new(), uses: BTreeMap::new() };
     let mut children: BTreeMap<Module, Vec<Module>> = BTreeMap::new();
@@ -55,27 +56,24 @@ pub fn set(db: &mut Db, reads: &[(SourceFile, FileRead)]) {
         names.items.entry((module_key(&n.krate, &n.module), n.name.as_str())).or_default().push(n);
     }
 
-    // The modules other crates can name, from each library's root down; `exposed`: those a re-export
-    // makes public whole (`pub use inner::*`, `pub use inner::shapes`).
-    let libraries = reads.iter().filter(|(f, _)| f.module.is_empty() && f.rel.ends_with("src/lib.rs")).map(|(f, _)| module_key(&f.krate, ""));
-    let mut todo: Vec<(Module, bool)> = libraries.map(|m| (m, false)).collect();
+    // The modules other crates can name, from each library's root down.
+    let mut todo: Vec<Module> = reads.iter().filter(|(f, _)| f.module.is_empty() && f.rel.ends_with("src/lib.rs")).map(|(f, _)| module_key(&f.krate, "")).collect();
     let mut reachable: BTreeSet<Module> = BTreeSet::new();
-    let mut exposed: BTreeSet<Module> = BTreeSet::new();
-    while let Some((m, whole)) = todo.pop() {
-        let new = reachable.insert(m.clone());
-        if !(whole && exposed.insert(m.clone()) || new) {
+    while let Some(m) = todo.pop() {
+        if !reachable.insert(m.clone()) {
             continue;
         }
-        todo.extend(children.get(&m).into_iter().flatten().map(|c| (c.clone(), whole)));
+        todo.extend(children.get(&m).into_iter().flatten().cloned());
         for u in names.uses.get(&m).into_iter().flatten().filter(|u| u.public) {
-            todo.extend(names.targets_of(u).1.into_iter().map(|t| (t, true)));
+            todo.extend(names.targets_of(u).1);
         }
     }
 
     let mut reexports = vec![];
     let mut roots: BTreeSet<String> = BTreeSet::new();
-    let is_exposed = |n: &Node| n.public && exposed.contains(&module_key(&n.krate, &n.module));
-    let mut interface: Vec<&Node> = db.nodes.iter().filter(|n| n.kind != Kind::Method && is_exposed(n)).collect();
+    // (An exported macro is at its crate's root, wherever it is written.)
+    let is_public = |n: &Node| n.public && (n.kind == Kind::Macro || reachable.contains(&module_key(&n.krate, &n.module)));
+    let mut interface: Vec<&Node> = db.nodes.iter().filter(|n| !matches!(n.kind, Kind::Method | Kind::Test | Kind::Manifest | Kind::BuildScript) && is_public(n)).collect();
     for u in names.uses.values().flatten() {
         let public = u.public && reachable.contains(&u.module);
         let to = if u.name == "*" { vec![] } else { names.targets_of(u).0 };
@@ -84,9 +82,9 @@ pub fn set(db: &mut Db, reads: &[(SourceFile, FileRead)]) {
             interface.extend(to);
         }
     }
-    // A type's public methods with it.
-    let types: BTreeSet<(&str, &str)> = interface.iter().filter(|n| n.kind == Kind::Type).map(|n| (n.krate.as_str(), n.name.as_str())).collect();
-    interface.extend(db.nodes.iter().filter(|n| n.kind == Kind::Method && n.public && n.owner.as_deref().is_some_and(|o| types.contains(&(n.krate.as_str(), o)))));
+    // A type's public methods with it, and all of a trait's.
+    let types: BTreeMap<(&str, &str), bool> = interface.iter().filter(|n| n.kind == Kind::Type).map(|n| ((n.krate.as_str(), n.name.as_str()), n.signature.contains("trait "))).collect();
+    interface.extend(db.nodes.iter().filter(|n| n.kind == Kind::Method && n.owner.as_deref().is_some_and(|o| types.get(&(n.krate.as_str(), o)).is_some_and(|is_trait| n.public || *is_trait))));
     roots.extend(interface.iter().map(|n| n.id.clone()));
     db.reexports = reexports;
     db.roots.extend(roots);
@@ -193,17 +191,17 @@ mod tests {
     }
 
     #[test]
-    fn what_a_library_re_exports_is_used() {
+    fn what_a_library_shows_is_used() {
         let db = db(&[
-            ("lib/src/lib.rs", "lib", "", "mod inner;\npub mod open;\nmod shut;\npub use inner::*;\npub use crate::shut::{deep as shallow, Kept};\n"),
+            ("lib/src/lib.rs", "lib", "", "mod inner;\npub mod open;\nmod shut;\npub struct Root;\nimpl Root {\n    pub fn method(&self) {}\n    fn own(&self) {}\n}\npub(crate) fn inside() {}\npub use inner::*;\npub use crate::shut::{deep as shallow, Kept};\n"),
             ("lib/src/inner.rs", "lib", "inner", "pub use crate::shut::through;\npub fn globbed() {}\nfn private() {}\n"),
-            ("lib/src/open.rs", "lib", "open", "pub use super::shut::opened;\n"),
+            ("lib/src/open.rs", "lib", "open", "pub use super::shut::opened;\npub fn direct() {}\nfn hidden() {}\npub trait Speak {\n    fn say(&self);\n}\n"),
             ("lib/src/shut.rs", "lib", "shut", "mod under;\npub use under::nowhere;\npub fn through() {}\npub fn deep() {}\npub fn opened() {}\npub fn never() {}\npub struct Kept;\nimpl Kept {\n    pub fn method(&self) {}\n    fn own(&self) {}\n}\n"),
             ("lib/src/shut/under.rs", "lib", "shut::under", "pub fn nowhere() {}\n"),
         ]);
         let mut roots: Vec<&str> = db.roots.iter().map(String::as_str).collect();
         roots.sort();
-        assert_eq!(roots, ["lib::inner::globbed", "lib::shut::Kept", "lib::shut::Kept.method", "lib::shut::deep", "lib::shut::opened", "lib::shut::through"]);
+        assert_eq!(roots, ["lib::Root", "lib::Root.method", "lib::inner::globbed", "lib::open::Speak", "lib::open::Speak.say", "lib::open::direct", "lib::shut::Kept", "lib::shut::Kept.method", "lib::shut::deep", "lib::shut::opened", "lib::shut::through"]);
         // In a module that no path from the root makes public.
         assert_eq!(public(&db, "lib/src/shut.rs"), [("nowhere".to_string(), false)]);
         assert_eq!(public(&db, "lib/src/inner.rs"), [("through".to_string(), true)]);

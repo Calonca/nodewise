@@ -8,6 +8,7 @@ mod ecma;
 use nodewise_core::help;
 use nodewise_core::mcp;
 mod notes;
+mod own_tests;
 use nodewise_core::profile;
 mod promote;
 mod prose;
@@ -563,19 +564,24 @@ fn verdict(files: &[String]) -> Result<()> {
     let build_bin = RUN_BIN.load(std::sync::atomic::Ordering::Relaxed)
         || std::env::var("NODEWISE_VERDICT_BIN").is_ok_and(|v| v == "1")
         || promote::auto_trial(&p.root);
+    let tests_line;
     let results = {
         let mut r = results;
         // The program's own build covers only its binary: the crate's other targets are still
         // compiled here, so a verdict never passes code the program build skipped.
         let compiled = timing::part("compile rest", || checking::compile_unbuilt(&p, &db, files, &r));
         r.extend(compiled);
-        // (A check of everything has run them; code that does not compile has none to run.)
-        if !run_all && !r.iter().any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str())) {
-            r.extend(checking::integration_tests(&p, &db, Some(files)));
-        }
+        let broken = r.iter().any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str()));
+        let ask = if broken { own_tests::Ask::Broken(files) } else if run_all { own_tests::Ask::All } else { own_tests::Ask::Change(files) };
+        let (tests, line) = own_tests::run(&p, &db, ask);
+        r.extend(tests);
+        tests_line = line;
         r
     };
     print_orphans(&db);
+    if let Some(l) = tests_line {
+        println!("{l}");
+    }
     if !before.is_empty() {
         let names: Vec<&str> = before.iter().map(|id| db.node(id).map_or(id.as_str(), |n| n.name.as_str())).collect();
         println!("failing from before, not reached by this change (not run; `nodewise check` runs them): {}", names.join(", "));
@@ -1396,8 +1402,13 @@ fn run(cli: Cli) -> Result<()> {
             // The files changed since the last verdict: a crate no check built is compiled.
             let pending = if nodes.is_empty() { background::pending(&p) } else { vec![] };
             let mut compiled = if pending.is_empty() { vec![] } else { checking::compile_unbuilt(&p, &db, &pending, &results) };
-            if !pending.is_empty() && !*all {
-                compiled.extend(checking::integration_tests(&p, &db, Some(&pending)));
+            let every = *all || *approve && nodes.is_empty();
+            let ask = if *fresh && every { Some(own_tests::Ask::Fresh) } else if every { Some(own_tests::Ask::All) } else if !pending.is_empty() { Some(own_tests::Ask::Change(&pending)) } else { None };
+            let mut tests_line = None;
+            if let Some(ask) = ask {
+                let (tests, line) = own_tests::run(&p, &db, ask);
+                compiled.extend(tests);
+                tests_line = line;
             }
             if !bg {
                 background::clear_pending(&p);
@@ -1422,6 +1433,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             print!("{}", check::report_text(&results, *verbose));
             print_orphans(&db);
+            if let Some(l) = tests_line {
+                println!("{l}");
+            }
             if scope.reused > 0 {
                             println!("{} of {} nodes reused their last results: nothing they reach changed", scope.reused, scope.nodes.len());
                         }

@@ -178,8 +178,8 @@ pub struct Db {
     #[serde(default)]
     pub links_note: String,
     /// What is used from outside the project's code. JavaScript: what the host calls (each mod's
-    /// default-exported class, its `init`, its `render`). Rust: a `#[global_allocator]`, and what a
-    /// library re-exports.
+    /// default-exported class, its `init`, its `render`). Rust: a `#[global_allocator]`, and a
+    /// library's public interface.
     #[serde(default)]
     pub roots: Vec<String>,
     /// Rust: the re-exports (`pub use`, `pub(crate) use`).

@@ -17,8 +17,9 @@ fn pad(s: &str, w: usize) -> String { format!("{s:>w$}") }
 pad("1", 3) = "  1"
 ```
 
-A crate's integration tests are modules too (`calc_core::tests::it` is `tests/it.rs`). They run with the
-change's checks when nodewise.toml has `[checks] integration_tests = true`.
+A crate's integration tests are modules too (`calc_core::tests::it` is `tests/it.rs`). Unit
+tests that depend on what a change touches run with its checks, unless nodewise.toml has `[checks] unit_tests = false`; integration
+tests do when it has `integration_tests = true`.
 
 The Rust files a script wrote are formatted when it ends, by `rustfmt` with the project's own
 `rustfmt.toml` and edition (none when `rustfmt` is not installed).
