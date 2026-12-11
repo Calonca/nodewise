@@ -35,11 +35,10 @@ fn pid_path(project: &Project) -> PathBuf {
     project.state_dir().join("ra.pid")
 }
 
-/// Whether the daemon is disabled by the environment.
+/// Whether the daemon is disabled by the environment. (`NODEWISE_NO_BACKGROUND` starts none, and uses
+/// one that runs.)
 pub fn disabled() -> bool {
-    cfg!(test)
-        || std::env::var("NODEWISE_NO_DAEMON").is_ok_and(|v| v == "1" || v == "true" || v == "off")
-        || nodewise_core::background::off()
+    cfg!(test) || std::env::var("NODEWISE_NO_DAEMON").is_ok_and(|v| v == "1" || v == "true" || v == "off")
 }
 
 /// Whether a live daemon is listening on the project's socket.
@@ -74,7 +73,7 @@ pub fn is_ready(project: &Project) -> bool {
 
 /// Starts the background daemon if it is not already running (returns immediately, non-blocking).
 pub fn ensure_running(project: &Project) {
-    if disabled() || crate::ecma::is_js(project) || nodewise_core::db::read_only() || crate::index::change_running(project) || is_running(project) {
+    if disabled() || nodewise_core::background::off() || crate::ecma::is_js(project) || nodewise_core::db::read_only() || crate::index::change_running(project) || is_running(project) {
         return;
     }
     // A project in a temporary folder, or one held in memory: none unless asked (`nodewise daemon`,
@@ -225,6 +224,8 @@ enum Req {
     Stop,
     References { file: String, line: usize, col: usize },
     BatchReferences { queries: Vec<(String, usize, usize)> },
+    Definitions { queries: Vec<(String, usize)> },
+    Tests,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -305,6 +306,52 @@ pub fn batch_references(project: &Project, queries: &[(String, usize, usize)]) -
     })?;
     let occ: Vec<Vec<(String, usize, usize)>> = serde_json::from_value(data)?;
     Ok(occ)
+}
+
+/// A test rust-analyzer finds: where its name is, and how cargo runs it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FoundTest {
+    pub file: String,
+    pub byte: usize,
+    /// Its name in its program: `convert::tests::adds`.
+    pub path: String,
+    pub package: String,
+    /// `--lib`, `--bin app`, `--test it`.
+    pub target: Vec<String>,
+}
+
+/// Every test of the project, as rust-analyzer lists them.
+pub fn tests(project: &Project) -> Result<Vec<FoundTest>> {
+    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc(project, &Req::Tests, 60))?)?)
+}
+
+/// Where what each place (file, byte) names is defined; a file outside the project is an empty
+/// path. No place: nothing rust-analyzer can tell.
+pub fn definitions(project: &Project, queries: Vec<(String, usize)>) -> Result<Vec<Vec<(String, usize)>>> {
+    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc(project, &Req::Definitions { queries }, 120))?)?)
+}
+
+/// Waits for the project's rust-analyzer while it loads: whether it can be asked, or why not.
+pub fn wait(project: &Project, limit: Duration) -> std::result::Result<(), String> {
+    if disabled() {
+        return Err("the resident rust-analyzer is turned off".into());
+    }
+    ensure_running(project);
+    let until = Instant::now() + limit;
+    let starting = project.state_dir().join("ra.starting");
+    loop {
+        if is_ready(project) {
+            return Ok(());
+        }
+        let starts = std::fs::metadata(&starting).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 10);
+        if !is_running(project) && !starts {
+            return Err("rust-analyzer is not running".into());
+        }
+        if Instant::now() >= until {
+            return Err("rust-analyzer is still loading the project".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Queries exact callers `(target_id -> set of caller node ids)` for a specific set of target
@@ -905,6 +952,49 @@ fn utf16_col_to_byte(line: &str, utf16_col: usize) -> usize {
     line.len()
 }
 
+/// The project's files as text, to turn a server's places into bytes and back.
+struct Texts {
+    roots: [PathBuf; 2],
+    read: HashMap<String, (String, Vec<usize>)>,
+}
+
+impl Texts {
+    fn new(root: &Path) -> Self {
+        Texts { roots: [root.to_path_buf(), std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())], read: HashMap::new() }
+    }
+
+    fn get(&mut self, rel: &str) -> &(String, Vec<usize>) {
+        let root = &self.roots[0];
+        self.read.entry(rel.to_string()).or_insert_with(|| {
+            let text = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
+            let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+            (text, starts)
+        })
+    }
+
+    /// Line and UTF-16 column of a byte.
+    fn position(&mut self, rel: &str, byte: usize) -> (usize, usize) {
+        let (text, starts) = self.get(rel);
+        let line = starts.partition_point(|&s| s <= byte).saturating_sub(1);
+        (line, byte_col_to_utf16(&text[starts[line]..], byte - starts[line]))
+    }
+
+    /// The file and byte of a `Location` or a `LocationLink`; an empty path outside the project.
+    fn place(&mut self, v: &Value) -> Option<(String, usize)> {
+        let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
+        let range = v.get("range").or_else(|| v.get("targetSelectionRange"))?;
+        let path = uri_to_path(uri)?;
+        let Some(rel) = self.roots.iter().find_map(|r| path.strip_prefix(r).ok()).map(|r| r.to_string_lossy().to_string()) else {
+            return Some((String::new(), 0));
+        };
+        let (line, col) = (range["start"]["line"].as_u64()? as usize, range["start"]["character"].as_u64()? as usize);
+        let (text, starts) = self.get(&rel);
+        let at = starts.get(line).copied().unwrap_or(0);
+        let byte = at + utf16_col_to_byte(text[at..].split('\n').next().unwrap_or(""), col);
+        Some((rel, byte))
+    }
+}
+
 struct Server {
     lang: &'static Lang,
     child: Child,
@@ -1234,6 +1324,103 @@ impl Server {
         Ok(out)
     }
 
+    /// The answers to many requests, in order: an error is an error, after a retry of those it dropped
+    /// as the files changed.
+    fn ask(&mut self, reqs: &[(&str, Value)]) -> Result<Vec<Value>> {
+        let mut out = vec![];
+        for part in reqs.chunks(400) {
+            let mut got: Vec<Option<Value>> = vec![None; part.len()];
+            for _ in 0..20 {
+                let todo: Vec<usize> = (0..part.len()).filter(|&i| got[i].is_none()).collect();
+                if todo.is_empty() {
+                    break;
+                }
+                let first = self.next_id;
+                for &i in &todo {
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    self.send(&json!({"jsonrpc": "2.0", "id": id, "method": part[i].0, "params": part[i].1}))?;
+                }
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let (lock, cv) = &*self.state;
+                let mut st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                let mut dropped = false;
+                for (k, &i) in todo.iter().enumerate() {
+                    let id = first + k as u64;
+                    let msg = loop {
+                        if let Some(m) = st.pending.remove(&id) {
+                            break m;
+                        }
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if st.closed || left.is_zero() {
+                            bail!("{} gave no answer", self.lang.name);
+                        }
+                        st = cv.wait_timeout(st, left).map_err(|_| anyhow!("condvar poisoned"))?.0;
+                    };
+                    match msg.get("error").map(|e| e["code"].as_i64().unwrap_or(0)) {
+                        None => got[i] = Some(msg.get("result").cloned().unwrap_or(Value::Null)),
+                        // Content modified, cancelled by the server.
+                        Some(-32801 | -32802) => dropped = true,
+                        Some(_) => bail!("{} error: {}", self.lang.name, msg["error"]),
+                    }
+                }
+                drop(st);
+                if dropped {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            for g in got {
+                out.push(g.ok_or_else(|| anyhow!("{} kept dropping a request", self.lang.name))?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn query_definitions(&mut self, queries: &[(String, usize)]) -> Result<Vec<Vec<(String, usize)>>> {
+        let mut texts = Texts::new(&self.root);
+        let reqs: Vec<(&str, Value)> = queries
+            .iter()
+            .map(|(f, b)| {
+                let (line, col) = texts.position(f, *b);
+                ("textDocument/definition", json!({"textDocument": {"uri": file_uri(&self.root.join(f))}, "position": {"line": line, "character": col}}))
+            })
+            .collect();
+        let answers = self.ask(&reqs)?;
+        Ok(answers
+            .iter()
+            .map(|a| match a {
+                Value::Array(v) => v.iter().filter_map(|l| texts.place(l)).collect(),
+                Value::Null => vec![],
+                v => texts.place(v).into_iter().collect(),
+            })
+            .collect())
+    }
+
+    fn query_tests(&mut self, project: &Project) -> Result<Vec<FoundTest>> {
+        let files = (self.lang.files)(project);
+        let reqs: Vec<(&str, Value)> = files.iter().map(|f| ("experimental/runnables", json!({"textDocument": {"uri": file_uri(&self.root.join(f))}}))).collect();
+        let answers = self.ask(&reqs)?;
+        let mut texts = Texts::new(&self.root);
+        let mut out = vec![];
+        for r in answers.iter().filter_map(Value::as_array).flatten() {
+            let text = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+            let (cargo, exe) = (text(&r["args"]["cargoArgs"]), text(&r["args"]["executableArgs"]));
+            let Some((file, byte)) = r["label"].as_str().filter(|l| l.starts_with("test ")).and_then(|_| texts.place(&r["location"])) else { continue };
+            if !exe.iter().any(|a| a == "--exact") || file.is_empty() {
+                continue;
+            }
+            let Some(package) = cargo.iter().position(|a| a == "--package").and_then(|i| cargo.get(i + 1)) else { continue };
+            let target: Vec<String> = match cargo.iter().position(|a| matches!(a.as_str(), "--lib" | "--bin" | "--test")) {
+                Some(i) if cargo[i] == "--lib" => vec!["--lib".into()],
+                Some(i) => cargo[i..(i + 2).min(cargo.len())].to_vec(),
+                // An example's, a benchmark's.
+                None => continue,
+            };
+            out.push(FoundTest { file, byte, path: exe[0].clone(), package: package.clone(), target });
+        }
+        Ok(out)
+    }
+
     fn shutdown(&mut self) {
         let _ = self.request("shutdown", Value::Null, Duration::from_secs(2));
         let _ = self.notify("exit", Value::Null);
@@ -1345,6 +1532,16 @@ fn handle_client(
                 Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
             }
         }
+        Ok(Req::Definitions { queries }) => {
+            match ra.wait_ready(Duration::from_secs(1)).and_then(|_| ra.sync_files(project)).and_then(|_| ra.query_definitions(&queries)) {
+                Ok(v) => Resp { ok: true, error: None, data: json!(v) },
+                Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
+            }
+        }
+        Ok(Req::Tests) => match ra.wait_ready(Duration::from_secs(1)).and_then(|_| ra.sync_files(project)).and_then(|_| ra.query_tests(project)) {
+            Ok(v) => Resp { ok: true, error: None, data: json!(v) },
+            Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
+        },
         Ok(Req::BatchReferences { queries }) => {
             match ra.wait_ready(Duration::from_secs(1)).and_then(|_| ra.sync_files(project)) {
                 Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
