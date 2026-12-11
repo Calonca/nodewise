@@ -16,7 +16,16 @@ jobs:
     name: Test and self-check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # The repository uses SHA-256 object ids, which actions/checkout cannot fetch: plain git does it.
+      # GITHUB_SHA is the commit under test (on a pull request, its merge commit).
+      - name: Check out
+        run: |
+          git version
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-analyzer
