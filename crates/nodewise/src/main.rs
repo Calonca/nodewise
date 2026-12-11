@@ -9,6 +9,7 @@ use nodewise_core::help;
 use nodewise_core::mcp;
 mod notes;
 mod own_tests;
+mod reach;
 use nodewise_core::profile;
 mod promote;
 mod prose;

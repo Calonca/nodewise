@@ -678,7 +678,7 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
 
 /// The Cargo workspace roots of the project (a folder whose Cargo.toml has [workspace], or a lone
 /// crate): one language server run each, `index-<i>.scip` in this order.
-fn scip_roots(project: &Project, db: &Db) -> BTreeSet<PathBuf> {
+pub fn scip_roots(project: &Project, db: &Db) -> BTreeSet<PathBuf> {
     let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
     for f in &db.files {
         let mut at = project.root.join(&f.path);

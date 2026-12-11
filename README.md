@@ -95,10 +95,14 @@ A relative path is taken from the folder of `nodewise.toml`; one that does not l
 
 ## Tests
 
-A change also runs the unit tests (`#[test]`) that depend on what it changed, through any number of calls,
-whether that has a contract or not. `nodewise check --all` runs all of them. A test is not run again while
-nothing it depends on has changed since it passed (`--fresh` runs it all the same). `nodewise.toml` says
-which tests run:
+A change also runs the unit tests that depend on what it changed, through any number of calls, whether that
+has a contract or not. `nodewise check --all` runs all of them. A test is not run again while nothing it
+depends on has changed since it passed (`--fresh` runs it all the same).
+
+rust-analyzer says which tests there are and what each depends on. While the resident one is not there (it
+is loading, or another project has it: `NODEWISE_RESIDENT`), every test of the crates the change reaches
+runs, and the output says so. A test that uses something rust-analyzer cannot resolve (the names in a
+`macro_rules!` body) runs whenever its crate is reached. `nodewise.toml` says which tests run:
 
 ```toml
 [checks]
