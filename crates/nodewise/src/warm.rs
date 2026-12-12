@@ -10,7 +10,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use nodewise_core::background::off;
 use nodewise_core::config::Project;
 use nodewise_core::config::machine_cache;
 
@@ -53,7 +52,7 @@ fn blocking(project: &Project) -> Option<Value> {
 
 /// Starts the background build unless one runs or ran. Returns the line to print, if it started.
 pub fn start(project: &Project) -> Result<Option<String>> {
-    if std::env::var_os(CHILD).is_some() || off() || running(project).is_some() {
+    if std::env::var_os(CHILD).is_some() || running(project).is_some() {
         return Ok(None);
     }
     let log = std::fs::File::create(project.state_dir().join("warm.log"))?;
@@ -102,7 +101,7 @@ pub fn start_if_cold(project: &Project) {
 /// project with a UI harness (its checks render), nor while the dependency build runs: both at once
 /// would compile the same dependencies twice. Its output goes to `.nodewise/warm-checks.log`.
 pub fn checks_if_cold(project: &Project) {
-    if std::env::var_os(CHILD).is_some() || off() || running(project).is_some() || project.rules.ui.registry.is_some() {
+    if std::env::var_os(CHILD).is_some() || running(project).is_some() || project.rules.ui.registry.is_some() {
         return;
     }
     let dir = project.state_dir();
@@ -166,7 +165,7 @@ pub fn yield_to_change(project: &Project) {
 /// to do (or waits on cargo's lock for the rest) instead of building it all a second time. The
 /// next change stops it.
 pub fn build_after_change(project: &Project) {
-    if std::env::var_os(CHILD).is_some() || off() || crate::ecma::is_js(project) || !project.root.join("Cargo.toml").is_file() {
+    if std::env::var_os(CHILD).is_some() || crate::ecma::is_js(project) || !project.root.join("Cargo.toml").is_file() {
         return;
     }
     let queue = crate::work::queue_of(project);
@@ -359,31 +358,28 @@ pub fn too_long(project: &Project) -> Option<String> {
     ))
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// No variable turns the background off: with `NODEWISE_NO_BACKGROUND` set, the build starts all
+    /// the same.
     #[test]
-    fn no_background_starts_nothing() {
-        let root = std::env::temp_dir().join(format!("nodewise-no-background-{}", std::process::id()));
+    fn no_variable_stops_the_background_build() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/warm-starts");
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join(".nodewise")).unwrap();
         std::fs::write(root.join("nodewise.toml"), "").unwrap();
         std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"cold\"\nversion = \"0.1.0\"\n").unwrap();
         std::fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
         let p = Project::open(&root).unwrap();
-        // SAFETY: the other tests only read it, and they start nothing either way.
+        // SAFETY: no other test reads it. (The process started is this test program, which refuses
+        // the arguments and ends at once.)
         unsafe { std::env::set_var("NODEWISE_NO_BACKGROUND", "1") };
-        start_if_cold(&p);
-        checks_if_cold(&p);
-        build_after_change(&p);
-        crate::index::refresh_links_later(&p);
-        assert!(start(&p).unwrap().is_none());
-        assert!(!nodewise_core::background::start(&p).unwrap());
-        // Each start leaves a file that names its process or holds its output.
-        let left: Vec<_> = std::fs::read_dir(root.join(".nodewise")).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != "build-on-disk").collect();
+        let started = start(&p).unwrap();
         unsafe { std::env::remove_var("NODEWISE_NO_BACKGROUND") };
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(left.is_empty(), "started in the background: {left:?}");
+        assert!(started.is_some(), "nothing started");
     }
 }

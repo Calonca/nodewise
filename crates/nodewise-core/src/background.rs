@@ -3,18 +3,11 @@
 //! `nodewise check` gives the verdict, waiting for that run and taking its result when the files are
 //! still as it saw them.
 
-
 use std::path::PathBuf;
 
 use anyhow::Result;
 
 use crate::config::Project;
-
-/// Whether `NODEWISE_NO_BACKGROUND` is set: nodewise then starts no process that outlives or runs beside
-/// the command. Everything that starts one asks this first.
-pub fn off() -> bool {
-    std::env::var_os("NODEWISE_NO_BACKGROUND").is_some()
-}
 
 /// The background run's folder: `pending` (the files changed since the last verdict), `pid`,
 /// `stamp` (the pending files as the run saw them), `out` and `status` (its verdict).
@@ -63,7 +56,7 @@ pub fn running(p: &Project) -> bool {
 /// Starts `nodewise check` detached, its output in `out` and its exit code in `status`. False when one
 /// is already going (the next `nodewise check` waits for it and checks the rest), or none may start.
 pub fn start(p: &Project) -> Result<bool> {
-    if off() || running(p) {
+    if running(p) {
         return Ok(false);
     }
     let d = dir(p);

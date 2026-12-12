@@ -35,8 +35,7 @@ fn pid_path(project: &Project) -> PathBuf {
     project.state_dir().join("ra.pid")
 }
 
-/// Whether the daemon is disabled by the environment. (`NODEWISE_NO_BACKGROUND` starts none, and uses
-/// one that runs.)
+/// Whether the daemon is disabled by the environment.
 pub fn disabled() -> bool {
     cfg!(test) || std::env::var("NODEWISE_NO_DAEMON").is_ok_and(|v| v == "1" || v == "true" || v == "off")
 }
@@ -73,7 +72,7 @@ pub fn is_ready(project: &Project) -> bool {
 
 /// Starts the background daemon if it is not already running (returns immediately, non-blocking).
 pub fn ensure_running(project: &Project) {
-    if disabled() || nodewise_core::background::off() || crate::ecma::is_js(project) || nodewise_core::db::read_only() || crate::index::change_running(project) || is_running(project) {
+    if disabled() || crate::ecma::is_js(project) || nodewise_core::db::read_only() || crate::index::change_running(project) || is_running(project) {
         return;
     }
     // A project in a temporary folder, or one held in memory: none unless asked (`nodewise daemon`,
@@ -770,7 +769,7 @@ pub fn load(project: &Project, lang: &Lang) -> Option<Answer> {
 /// Starts a background answer when the last one is missing or older than `hashes` (the files
 /// now). Never waits; one run at a time; after a failure, none for an hour.
 pub fn refresh_later(project: &Project, lang: &Lang, ans: Option<&Answer>, hashes: &std::collections::BTreeMap<String, String>) {
-    if nodewise_core::db::read_only() || nodewise_core::background::off() || lang.answer_command.is_empty() || ans.is_some_and(|a| &a.hashes == hashes) {
+    if nodewise_core::db::read_only() || lang.answer_command.is_empty() || ans.is_some_and(|a| &a.hashes == hashes) {
         return;
     }
     let dir = project.state_dir();

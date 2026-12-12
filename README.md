@@ -78,8 +78,7 @@ printed. `nodewise api` lists every operation a script can call, and `nodewise u
 files the last script wrote.
 
 nodewise builds dependencies, runs the first checks and asks rust-analyzer for exact links in the
-background, so later commands answer sooner. Set `NODEWISE_NO_BACKGROUND=1` and it starts nothing in
-the background: every command does only its own work.
+background, so later commands answer sooner.
 
 nodewise builds in the project's `.nodewise/`, so each git worktree has its own builds. To put them
 elsewhere, name a folder in `nodewise.toml`, or in the variable `NODEWISE_TARGET_DIR`, which wins:

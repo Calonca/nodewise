@@ -176,7 +176,7 @@ pub fn links_age(project: &Project) -> Option<String> {
 /// Starts the language server in the background (`nodewise index --background-scip`), unless a run is
 /// going: its links come in at the next command that opens the database.
 pub fn refresh_links_later(project: &Project) {
-    if read_only() || nodewise_core::background::off() || crate::ecma::is_js(project) || project.state_dir().join("scip.lock").exists() {
+    if read_only() || crate::ecma::is_js(project) || project.state_dir().join("scip.lock").exists() {
         return;
     }
     // One started a moment ago may not hold the lock yet: never two of the same run.
