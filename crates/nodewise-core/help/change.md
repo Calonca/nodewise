@@ -37,8 +37,9 @@ too (`nodewise.show`, `nodewise.find`, `nodewise.callers`, `nodewise.nodes`...),
 - New nodes: `nodewise.node_add(module, code, {doc, public, after})` (`"calc_core::convert"`). A
   module that is new is made with its `mod` line, and a crate that is new with it. `use` lines
   go with the module's own; a `use` of another crate of the workspace makes it a dependency. An
-  item the module has already is replaced (with its contract); a `fn ...;` with no body gets
-  `todo!()`, and given again it keeps the body written since. A function given with no module
+  item the module has already (same name; a method by its type) is refused, with where it is, and
+  no file changes: an existing node is changed with `body_set` (a type's whole item too) and the
+  calls below. A `fn ...;` with no body gets `todo!()`. A function given with no module
   (`nodewise.node_add(code)`, `== node_add` and the code) goes beside its first caller, else into the
   module the change touched most; the answer says where. A type as the place
   (`nodewise.node_add("calc_core::Unit", code)`) puts the code in its own `impl` block.

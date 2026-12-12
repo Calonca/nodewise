@@ -40,8 +40,9 @@ makes everything around the design, in one call, and starts the dependency build
 - `nodewise api nsh` is a page of Native Shell's API from its source (element functions, builder and
   style methods, events), kept in `.nodewise/api/nsh.md` to grep; `nodewise api nsh-base` the widgets.
 
-A step that fails is fixed by one more call of the same kind with only the nodes that change: an
-add of a node the module has replaces it, and a `todo!()` given again keeps the body written.
+A step that fails is fixed by one more call with only the nodes that change: a node that is there
+already is changed with `body_set` (a type's whole item too) or `contract_set`, never added again
+(`node_add` of a name the module has is refused).
 
 An existing Rust project becomes a nodewise project with `nodewise adopt` (one call). It writes nodewise.toml,
 the hooks and the harness, turns plain tests into examples, writes what public pure functions and
