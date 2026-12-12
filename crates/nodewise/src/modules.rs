@@ -2,6 +2,8 @@
 //! file, or makes it: the crate when it is new (a library under `crates/`), the parent modules, and
 //! each `mod` line. Every write goes through the journal, so a failed change leaves nothing behind.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Result, bail};
 
 use nodewise_core::config::Project;
@@ -11,6 +13,63 @@ pub struct Crate {
     pub dir: String,
     pub package: String,
     pub bin: bool,
+}
+
+/// The feature flags of a cargo command on a package that builds `targets` (its target options:
+/// `--bins`, `--test it`, ...; what follows `--` is not read): those nodewise.toml gives the package,
+/// and those its targets require (`required-features`), which cargo would otherwise leave out or refuse.
+pub fn feature_args(project: &Project, package: &str, targets: &[String]) -> Vec<String> {
+    let mut features: BTreeSet<String> = project.rules.rust.features.get(package).into_iter().flatten().cloned().collect();
+    if let Some((_, c)) = crates(project).into_iter().find(|(_, c)| c.package == package) {
+        let manifest = std::fs::read_to_string(project.root.join(&c.dir).join("Cargo.toml")).unwrap_or_default();
+        features.extend(required_features(&manifest, package, targets));
+    }
+    let mut out = vec![];
+    if !features.is_empty() {
+        out.extend(["--features".to_string(), features.into_iter().collect::<Vec<_>>().join(",")]);
+    }
+    if project.rules.rust.no_default_features.iter().any(|p| p == package) {
+        out.push("--no-default-features".into());
+    }
+    out
+}
+
+// contract required_features
+//   example required_features("[[bin]]\nname = \"v\"\nrequired-features = [\"paint\"]\n", "app", ["--bins"]) = ["paint"]
+//   example required_features("[[bin]]\nname = \"v\"\nrequired-features = [\"paint\"]\n", "app", ["--lib"]) = []
+//   example required_features("[[test]]\nname = \"web\"\nrequired-features = [\"net\"]\n", "app", ["--test", "w*"]) = ["net"]
+//   example required_features("[[example]]\nname = \"demo\"\nrequired-features = [\"gui\"]\n", "app", ["--tests"]) = []
+//   example required_features("[[example]]\nname = \"demo\"\ntest = true\nrequired-features = [\"gui\"]\n", "app", ["--tests"]) = ["gui"]
+/// The features the targets of a manifest that `targets` selects require, sorted.
+fn required_features(manifest: &str, package: &str, targets: &[String]) -> Vec<String> {
+    let Ok(doc) = manifest.parse::<toml_edit::DocumentMut>() else { return vec![] };
+    let selection: Vec<&str> = targets.iter().map(String::as_str).take_while(|a| *a != "--").collect();
+    let mut out = BTreeSet::new();
+    // (Section, the option for one, for all; whether `--tests` builds it unless it says.)
+    for (section, one, all, tested) in [("bin", "--bin", "--bins", true), ("test", "--test", "--tests", true), ("example", "--example", "--examples", false), ("bench", "--bench", "--benches", false)] {
+        let Some(list) = doc.get(section).and_then(|s| s.as_array_of_tables()) else { continue };
+        for t in list.iter() {
+            let path_stem = t.get("path").and_then(|p| p.as_str()).and_then(|p| std::path::Path::new(p).file_stem()).map(|s| s.to_string_lossy().to_string());
+            let name = t.get("name").and_then(|n| n.as_str()).map(String::from).or(path_stem).unwrap_or_else(|| package.to_string());
+            let in_tests = t.get("test").and_then(|v| v.as_bool()).unwrap_or(tested);
+            let picked = selection.iter().enumerate().any(|(i, a)| {
+                *a == "--all-targets" || *a == all || *a == "--tests" && in_tests || *a == one && selection.get(i + 1).is_some_and(|n| matches(n, &name))
+            });
+            if picked {
+                let wants = t.get("required-features").and_then(|r| r.as_array());
+                out.extend(wants.into_iter().flatten().filter_map(|f| f.as_str()).map(String::from));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Whether a target's name matches cargo's pattern for it (`*`: any text).
+fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((head, tail)) => name.strip_prefix(head).is_some_and(|rest| rest.char_indices().map(|(i, _)| i).chain([rest.len()]).any(|i| matches(tail, &rest[i..]))),
+    }
 }
 
 /// The crates of the project by their name in code (`calc_core` for the package `calc-core`).
@@ -218,4 +277,48 @@ pub fn of_file(project: &Project, file: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str, manifest: &str, toml: &str) -> Project {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures").join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"app\"]\n").unwrap();
+        std::fs::write(root.join("nodewise.toml"), toml).unwrap();
+        std::fs::write(root.join("app/Cargo.toml"), manifest).unwrap();
+        std::fs::write(root.join("app/src/lib.rs"), "").unwrap();
+        Project::open(&root).unwrap()
+    }
+
+    const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\npaint = []\nnet = []\nslow = []\n\n\
+        [[bin]]\nname = \"viewer\"\npath = \"src/viewer.rs\"\nrequired-features = [\"paint\"]\n\n\
+        [[test]]\nname = \"online\"\nrequired-features = [\"net\"]\n\n\
+        [[bench]]\nname = \"speed\"\nrequired-features = [\"slow\"]\n";
+
+    fn args(targets: &[&str]) -> Vec<String> {
+        let p = project("required-features", MANIFEST, "[rust]\nfeatures = { app = [\"extra\"] }\n");
+        let targets: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
+        feature_args(&p, "app", &targets)
+    }
+
+    #[test]
+    fn a_target_is_built_with_the_features_it_requires() {
+        assert_eq!(args(&["--bin", "viewer"]), ["--features", "extra,paint"]);
+        assert_eq!(args(&["--bins"]), ["--features", "extra,paint"]);
+        assert_eq!(args(&["--test", "online", "--", "--exact", "a"]), ["--features", "extra,net"]);
+        assert_eq!(args(&["--test", "*"]), ["--features", "extra,net"]);
+        assert_eq!(args(&["--tests"]), ["--features", "extra,net,paint"]);
+        assert_eq!(args(&["--all-targets"]), ["--features", "extra,net,paint,slow"]);
+        assert_eq!(args(&["--lib"]), ["--features", "extra"]);
+    }
+
+    #[test]
+    fn no_required_features_no_flags() {
+        let p = project("no-required-features", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n", "");
+        assert!(feature_args(&p, "app", &["--tests".to_string()]).is_empty());
+    }
 }

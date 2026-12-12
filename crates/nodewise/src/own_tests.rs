@@ -379,12 +379,7 @@ fn cargo_test(project: &Project, db: &Db, p: &Package, targets: &[String], at: &
     if let Some(prof) = &project.rules.build.profile {
         args.extend(["--profile".to_string(), prof.clone()]);
     }
-    if let Some(f) = project.rules.rust.features.get(&p.name).filter(|f| !f.is_empty()) {
-        args.extend(["--features".to_string(), f.join(",")]);
-    }
-    if project.rules.rust.no_default_features.contains(&p.name) {
-        args.push("--no-default-features".into());
-    }
+    args.extend(crate::modules::feature_args(project, &p.name, targets));
     args.extend(targets.iter().cloned());
 
     let dir = project.root.join(&p.dir);

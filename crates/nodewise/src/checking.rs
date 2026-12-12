@@ -94,13 +94,8 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
                         args.push("--tests".into());
                     }
                 }
-                let feats = project.rules.rust.features.get(&c.package).map(|f| f.join(",")).unwrap_or_default();
-                if !feats.is_empty() {
-                    args.extend(["--features".to_string(), feats]);
-                }
-                if no_def {
-                    args.push("--no-default-features".into());
-                }
+                let targets = args[5..].to_vec();
+                args.extend(crate::modules::feature_args(project, &c.package, &targets));
             }
             (None, Some(m), false) => args.extend(["--manifest-path".to_string(), m.clone()]),
             (None, None, false) => continue,
