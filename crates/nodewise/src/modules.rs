@@ -19,9 +19,11 @@ pub struct Crate {
 /// `--bins`, `--test it`, ...; what follows `--` is not read): those nodewise.toml gives the package,
 /// and those its targets require (`required-features`), which cargo would otherwise leave out or refuse.
 pub fn feature_args(project: &Project, package: &str, targets: &[String]) -> Vec<String> {
-    let mut features: BTreeSet<String> = project.rules.rust.features.get(package).into_iter().flatten().cloned().collect();
+    let mut features: BTreeSet<String> =
+        project.rules.rust.features.get(package).into_iter().flatten().cloned().collect();
     if let Some((_, c)) = crates(project).into_iter().find(|(_, c)| c.package == package) {
-        let manifest = std::fs::read_to_string(project.root.join(&c.dir).join("Cargo.toml")).unwrap_or_default();
+        let manifest =
+            std::fs::read_to_string(project.root.join(&c.dir).join("Cargo.toml")).unwrap_or_default();
         features.extend(required_features(&manifest, package, targets));
     }
     let mut out = vec![];
@@ -46,14 +48,31 @@ fn required_features(manifest: &str, package: &str, targets: &[String]) -> Vec<S
     let selection: Vec<&str> = targets.iter().map(String::as_str).take_while(|a| *a != "--").collect();
     let mut out = BTreeSet::new();
     // (Section, the option for one, for all; whether `--tests` builds it unless it says.)
-    for (section, one, all, tested) in [("bin", "--bin", "--bins", true), ("test", "--test", "--tests", true), ("example", "--example", "--examples", false), ("bench", "--bench", "--benches", false)] {
+    for (section, one, all, tested) in [
+        ("bin", "--bin", "--bins", true),
+        ("test", "--test", "--tests", true),
+        ("example", "--example", "--examples", false),
+        ("bench", "--bench", "--benches", false),
+    ] {
         let Some(list) = doc.get(section).and_then(|s| s.as_array_of_tables()) else { continue };
         for t in list.iter() {
-            let path_stem = t.get("path").and_then(|p| p.as_str()).and_then(|p| std::path::Path::new(p).file_stem()).map(|s| s.to_string_lossy().to_string());
-            let name = t.get("name").and_then(|n| n.as_str()).map(String::from).or(path_stem).unwrap_or_else(|| package.to_string());
+            let path_stem = t
+                .get("path")
+                .and_then(|p| p.as_str())
+                .and_then(|p| std::path::Path::new(p).file_stem())
+                .map(|s| s.to_string_lossy().to_string());
+            let name = t
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(String::from)
+                .or(path_stem)
+                .unwrap_or_else(|| package.to_string());
             let in_tests = t.get("test").and_then(|v| v.as_bool()).unwrap_or(tested);
             let picked = selection.iter().enumerate().any(|(i, a)| {
-                *a == "--all-targets" || *a == all || *a == "--tests" && in_tests || *a == one && selection.get(i + 1).is_some_and(|n| matches(n, &name))
+                *a == "--all-targets"
+                    || *a == all
+                    || *a == "--tests" && in_tests
+                    || *a == one && selection.get(i + 1).is_some_and(|n| matches(n, &name))
             });
             if picked {
                 let wants = t.get("required-features").and_then(|r| r.as_array());
@@ -68,14 +87,18 @@ fn required_features(manifest: &str, package: &str, targets: &[String]) -> Vec<S
 fn matches(pattern: &str, name: &str) -> bool {
     match pattern.split_once('*') {
         None => pattern == name,
-        Some((head, tail)) => name.strip_prefix(head).is_some_and(|rest| rest.char_indices().map(|(i, _)| i).chain([rest.len()]).any(|i| matches(tail, &rest[i..]))),
+        Some((head, tail)) => name.strip_prefix(head).is_some_and(|rest| {
+            rest.char_indices().map(|(i, _)| i).chain([rest.len()]).any(|i| matches(tail, &rest[i..]))
+        }),
     }
 }
 
 /// The crates of the project by their name in code (`calc_core` for the package `calc-core`).
 pub fn crates(project: &Project) -> Vec<(String, Crate)> {
     let mut out = vec![];
-    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok());
+    let read = |p: &std::path::Path| {
+        std::fs::read_to_string(p).ok().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
+    };
     let Some(ws) = read(&project.root.join("Cargo.toml")) else { return out };
     let mut dirs: Vec<String> = ws
         .get("workspace")
@@ -87,9 +110,17 @@ pub fn crates(project: &Project) -> Vec<(String, Crate)> {
         dirs.push(String::new());
     }
     for dir in dirs {
-        let manifest = if dir.is_empty() { project.root.join("Cargo.toml") } else { project.root.join(&dir).join("Cargo.toml") };
+        let manifest = if dir.is_empty() {
+            project.root.join("Cargo.toml")
+        } else {
+            project.root.join(&dir).join("Cargo.toml")
+        };
         let Some(doc) = read(&manifest) else { continue };
-        let Some(package) = doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(String::from) else { continue };
+        let Some(package) =
+            doc.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(String::from)
+        else {
+            continue;
+        };
         let lib = doc.get("lib").and_then(|l| l.get("name")).and_then(|n| n.as_str()).map(String::from);
         let code_name = lib.unwrap_or_else(|| package.replace('-', "_"));
         let src = if dir.is_empty() { project.root.join("src") } else { project.root.join(&dir).join("src") };
@@ -103,10 +134,18 @@ pub fn crates(project: &Project) -> Vec<(String, Crate)> {
 pub fn parts(module: &str) -> Result<Vec<String>> {
     let m = module.trim().trim_start_matches("crate::");
     if m.contains('/') || m.ends_with(".rs") {
-        bail!("`{module}` is a file: name a module instead, by its path in code (`calc_core::convert`, or `calc_core` for the crate's root); nodewise decides the files");
+        bail!(
+            "`{module}` is a file: name a module instead, by its path in code (`calc_core::convert`, or `calc_core` for the crate's root); nodewise decides the files"
+        );
     }
     let parts: Vec<String> = m.split("::").map(|p| p.trim().to_string()).collect();
-    if parts.is_empty() || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_alphanumeric() || c == '_') || p.starts_with(|c: char| c.is_ascii_digit())) {
+    if parts.is_empty()
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || !p.chars().all(|c| c.is_alphanumeric() || c == '_')
+                || p.starts_with(|c: char| c.is_ascii_digit())
+        })
+    {
         bail!("`{module}` is not a module path: write it as in code, `calc_core::convert`");
     }
     Ok(parts)
@@ -131,7 +170,9 @@ pub fn inline_module(project: &Project, module: &str) -> Option<(String, usize, 
     let mut c = root.walk();
     let name = parts.last()?;
     for n in root.named_children(&mut c) {
-        if n.kind() != "mod_item" || n.child_by_field_name("name").map(|x| &src[x.byte_range()]) != Some(name.as_str()) {
+        if n.kind() != "mod_item"
+            || n.child_by_field_name("name").map(|x| &src[x.byte_range()]) != Some(name.as_str())
+        {
             continue;
         }
         let body = n.child_by_field_name("body")?;
@@ -152,19 +193,22 @@ fn find(project: &Project, module: &str, make: bool, public: bool) -> Result<(St
     let parts = parts(module)?;
     let mut made = vec![];
     let all = crates(project);
-    let krate = match all.into_iter().find(|(n, _)| *n == parts[0]) {
-        Some((_, c)) => c,
-        None if make => {
-            let package = parts[0].replace('_', "-");
-            crate::cratecmd::add(project, &package, false, &[], None)?;
-            made.push(format!("the crate {package}"));
-            crates(project).into_iter().find(|(n, _)| *n == parts[0]).map(|(_, c)| c).ok_or_else(|| anyhow::anyhow!("the crate {package} was made but is not in the workspace"))?
-        }
-        None => {
-            let names: Vec<String> = crates(project).into_iter().map(|(n, _)| n).collect();
-            bail!("no crate `{}`; the crates are {}", parts[0], names.join(", "))
-        }
-    };
+    let krate =
+        match all.into_iter().find(|(n, _)| *n == parts[0]) {
+            Some((_, c)) => c,
+            None if make => {
+                let package = parts[0].replace('_', "-");
+                crate::cratecmd::add(project, &package, false, &[], None)?;
+                made.push(format!("the crate {package}"));
+                crates(project).into_iter().find(|(n, _)| *n == parts[0]).map(|(_, c)| c).ok_or_else(
+                    || anyhow::anyhow!("the crate {package} was made but is not in the workspace"),
+                )?
+            }
+            None => {
+                let names: Vec<String> = crates(project).into_iter().map(|(n, _)| n).collect();
+                bail!("no crate `{}`; the crates are {}", parts[0], names.join(", "))
+            }
+        };
     if let Some(found) = integration_test(project, &krate.dir, &parts, make)? {
         return Ok(found);
     }
@@ -181,8 +225,16 @@ fn find(project: &Project, module: &str, make: bool, public: bool) -> Result<(St
             let t = l.trim_start().trim_start_matches("pub(crate) ").trim_start_matches("pub ");
             t == format!("mod {name};")
         });
-        if parent_src.lines().any(|l| l.trim_start().trim_start_matches("pub(crate) ").trim_start_matches("pub ").starts_with(&format!("mod {name} {{"))) {
-            bail!("{} is written inside {file} (`mod {name} {{ ... }}`): nodewise keeps modules in files of their own", parts[..=i].join("::"));
+        if parent_src.lines().any(|l| {
+            l.trim_start()
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub ")
+                .starts_with(&format!("mod {name} {{"))
+        }) {
+            bail!(
+                "{} is written inside {file} (`mod {name} {{ ... }}`): nodewise keeps modules in files of their own",
+                parts[..=i].join("::")
+            );
         }
         let child = if project.root.join(&flat).is_file() {
             flat
@@ -193,15 +245,26 @@ fn find(project: &Project, module: &str, make: bool, public: bool) -> Result<(St
             made.push(format!("the module {}", parts[..=i].join("::")));
             flat
         } else {
-            bail!("no module {}: `nodewise.node_add(\"{}\", code)` makes it", parts[..=i].join("::"), parts[..=i].join("::"))
+            bail!(
+                "no module {}: `nodewise.node_add(\"{}\", code)` makes it",
+                parts[..=i].join("::"),
+                parts[..=i].join("::")
+            )
         };
         if !declared {
             if !make {
-                bail!("the module {} has a file but no `mod {name};` line in its parent", parts[..=i].join("::"));
+                bail!(
+                    "the module {} has a file but no `mod {name};` line in its parent",
+                    parts[..=i].join("::")
+                );
             }
             add_mod_line(project, &file, name, public)?;
         }
-        kids_dir = if child.ends_with("/mod.rs") { child.trim_end_matches("/mod.rs").to_string() } else { child.trim_end_matches(".rs").to_string() };
+        kids_dir = if child.ends_with("/mod.rs") {
+            child.trim_end_matches("/mod.rs").to_string()
+        } else {
+            child.trim_end_matches(".rs").to_string()
+        };
         file = child;
     }
     Ok((file, made))
@@ -209,9 +272,17 @@ fn find(project: &Project, module: &str, make: bool, public: bool) -> Result<(St
 
 /// The file of `calc_core::tests::it`, an integration test of the crate in `dir` (`tests/it.rs`, or a
 /// module of one); made when it is new, beside others. None for a module of the crate.
-fn integration_test(project: &Project, dir: &str, parts: &[String], make: bool) -> Result<Option<(String, Vec<String>)>> {
+fn integration_test(
+    project: &Project,
+    dir: &str,
+    parts: &[String],
+    make: bool,
+) -> Result<Option<(String, Vec<String>)>> {
     let in_crate = |p: &str| if dir.is_empty() { p.to_string() } else { format!("{dir}/{p}") };
-    if parts.len() < 3 || parts[1] != "tests" || ["src/tests.rs", "src/tests/mod.rs"].iter().any(|p| project.root.join(in_crate(p)).is_file()) {
+    if parts.len() < 3
+        || parts[1] != "tests"
+        || ["src/tests.rs", "src/tests/mod.rs"].iter().any(|p| project.root.join(in_crate(p)).is_file())
+    {
         return Ok(None);
     }
     let path = in_crate(&format!("tests/{}", parts[2..].join("/")));
@@ -254,7 +325,11 @@ pub fn add_mod_line(project: &Project, parent: &str, name: &str, public: bool) -
     let decl = format!("{}mod {name};\n", if public { "pub " } else { "" });
     let mut new = psrc.clone();
     // A blank line between the module's doc and its first `mod` line.
-    let decl = if last_mod.is_none() && at > 0 && !psrc[..at].ends_with("\n\n") { format!("\n{decl}") } else { decl };
+    let decl = if last_mod.is_none() && at > 0 && !psrc[..at].ends_with("\n\n") {
+        format!("\n{decl}")
+    } else {
+        decl
+    };
     new.insert_str(at, &decl);
     crate::journal::write(project.root.join(parent), new)
 }
@@ -284,7 +359,8 @@ mod tests {
     use super::*;
 
     fn project(name: &str, manifest: &str, toml: &str) -> Project {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures").join(name);
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures").join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("app/src")).unwrap();
         std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"app\"]\n").unwrap();
@@ -318,7 +394,11 @@ mod tests {
 
     #[test]
     fn no_required_features_no_flags() {
-        let p = project("no-required-features", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n", "");
+        let p = project(
+            "no-required-features",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            "",
+        );
         assert!(feature_args(&p, "app", &["--tests".to_string()]).is_empty());
     }
 }

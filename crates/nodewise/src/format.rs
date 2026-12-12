@@ -24,10 +24,15 @@ pub fn written(project: &Project) -> Result<()> {
             }
             Ok(_) => {}
             Err(Failed::Missing) => {
-                eprintln!("nodewise: rustfmt is not installed, so what was written is not formatted (`rustup component add rustfmt`)");
+                eprintln!(
+                    "nodewise: rustfmt is not installed, so what was written is not formatted (`rustup component add rustfmt`)"
+                );
                 break;
             }
-            Err(Failed::Says(why)) => eprintln!("nodewise: {} is not formatted: {why}", path.strip_prefix(&project.root).unwrap_or(&path).display()),
+            Err(Failed::Says(why)) => eprintln!(
+                "nodewise: {} is not formatted: {why}",
+                path.strip_prefix(&project.root).unwrap_or(&path).display()
+            ),
         }
     }
     if formatted {
@@ -67,12 +72,18 @@ fn rustfmt(project: &Project, path: &Path, src: &str) -> Result<String, Failed> 
     if err.contains("is not installed") {
         return Err(Failed::Missing);
     }
-    Err(Failed::Says(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("rustfmt said nothing").to_string()))
+    Err(Failed::Says(
+        err.lines().find(|l| !l.trim().is_empty()).unwrap_or("rustfmt said nothing").to_string(),
+    ))
 }
 
 /// The edition of the package that holds `path`, its workspace's when it takes that.
 fn edition(project: &Project, path: &Path) -> Option<String> {
-    let tables = path.ancestors().skip(1).take_while(|d| d.starts_with(&project.root)).filter_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok()?.parse::<toml::Table>().ok());
+    let tables = path
+        .ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(&project.root))
+        .filter_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok()?.parse::<toml::Table>().ok());
     let mut inherited = false;
     for t in tables {
         if !inherited && let Some(p) = t.get("package") {
@@ -82,7 +93,9 @@ fn edition(project: &Project, path: &Path) -> Option<String> {
                 None => return Some("2015".into()),
             }
         }
-        if inherited && let Some(e) = t.get("workspace").and_then(|w| w.get("package")?.get("edition")?.as_str()) {
+        if inherited
+            && let Some(e) = t.get("workspace").and_then(|w| w.get("package")?.get("edition")?.as_str())
+        {
             return Some(e.to_string());
         }
     }

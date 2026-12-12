@@ -93,7 +93,9 @@ fn kept_folder(dir: &Path, any: bool) -> bool {
     let mut known: std::collections::HashMap<(PathBuf, bool), bool> = Default::default();
     let walker = walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
-        !(e.depth() > 0 && e.file_type().is_dir() && (n == "target" || n == ".git" || n == ".nodewise" || n == "node_modules"))
+        !(e.depth() > 0
+            && e.file_type().is_dir()
+            && (n == "target" || n == ".git" || n == ".nodewise" || n == "node_modules"))
     });
     for (seen, e) in walker.flatten().enumerate() {
         // A tree too big to look through: taken as holding code.
@@ -123,8 +125,10 @@ fn git_grep_reads_code(args: &[String], cwd: &Path, any: bool) -> bool {
         return kept_folder(cwd, any);
     }
     let ext_of = |s: &str| s.rsplit_once("*.").map(|(_, e)| e.to_string());
-    let (neg, pos): (Vec<&String>, Vec<&String>) = specs.iter().partition(|s| s.starts_with(":!") || s.starts_with(":^") || s.starts_with(":(exclude)"));
-    let js = project_of(cwd, true).and_then(|r| Project::open(&r).ok()).is_some_and(|p| crate::ecma::is_js(&p));
+    let (neg, pos): (Vec<&String>, Vec<&String>) =
+        specs.iter().partition(|s| s.starts_with(":!") || s.starts_with(":^") || s.starts_with(":(exclude)"));
+    let js =
+        project_of(cwd, true).and_then(|r| Project::open(&r).ok()).is_some_and(|p| crate::ecma::is_js(&p));
     if pos.is_empty() {
         let out: Vec<String> = neg.iter().filter_map(|s| ext_of(s)).collect();
         let rs_out = out.iter().any(|e| e == "rs");
@@ -203,7 +207,9 @@ fn segments(cmd: &str) -> Vec<Vec<Word>> {
             '\n' | ';' | '&' | '|' => {
                 end_word(&mut cur, &mut word, &mut quoted, &mut in_word);
                 // `2>&1`, `&>`: a redirection, not a separator.
-                let redirect = c == '&' && (cur.last().is_some_and(|w| !w.quoted && w.text.ends_with('>')) || chars.get(i + 1) == Some(&'>'));
+                let redirect = c == '&'
+                    && (cur.last().is_some_and(|w| !w.quoted && w.text.ends_with('>'))
+                        || chars.get(i + 1) == Some(&'>'));
                 if redirect {
                     word.push(c);
                     in_word = true;
@@ -266,7 +272,9 @@ fn segments(cmd: &str) -> Vec<Vec<Word>> {
     for seg in &mut segs {
         for w in seg.iter() {
             if let Some((k, v)) = w.text.split_once('=')
-                && !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_') && !w.text.starts_with('-')
+                && !k.is_empty()
+                && k.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !w.text.starts_with('-')
             {
                 vars.insert(k.to_string(), v.to_string());
             }
@@ -288,7 +296,9 @@ fn program(seg: &[Word]) -> Option<(usize, String)> {
     let mut i = 0;
     while i < seg.len() {
         let t = &seg[i].text;
-        if t.contains('=') && !t.starts_with('-') || ["sudo", "command", "xargs", "time", "nice", "env", "exec"].contains(&t.as_str()) {
+        if t.contains('=') && !t.starts_with('-')
+            || ["sudo", "command", "xargs", "time", "nice", "env", "exec"].contains(&t.as_str())
+        {
             i += 1;
         } else if t == "timeout" {
             i += 2;
@@ -304,8 +314,9 @@ fn program(seg: &[Word]) -> Option<(usize, String)> {
 /// `bat`, `grep`, `rg` and the like on source files, and recursive searches over a project.
 pub fn shell_reads(cmd: &str, cwd: &Path, any: bool) -> Vec<PathBuf> {
     const READERS: &[&str] = &[
-        "cat", "tac", "head", "tail", "less", "more", "bat", "batcat", "nl", "sed", "awk", "gawk", "mawk", "view", "strings", "cut", "sort", "uniq", "rev",
-        "paste", "fold", "column", "diff", "xxd", "od", "hexdump", "vim", "vi", "nvim", "nano", "emacs", "ed", "ex", "cp", "tee", "dd", "base64",
+        "cat", "tac", "head", "tail", "less", "more", "bat", "batcat", "nl", "sed", "awk", "gawk", "mawk",
+        "view", "strings", "cut", "sort", "uniq", "rev", "paste", "fold", "column", "diff", "xxd", "od",
+        "hexdump", "vim", "vi", "nvim", "nano", "emacs", "ed", "ex", "cp", "tee", "dd", "base64",
     ];
     const SEARCHERS: &[&str] = &["grep", "egrep", "fgrep", "rg", "ag"];
     let mut out = vec![];
@@ -336,10 +347,24 @@ pub fn shell_reads(cmd: &str, cwd: &Path, any: bool) -> Vec<PathBuf> {
         }
         // A script (python, perl, node, ...) that names Rust files, or walks folders, in a project:
         // it reads the code; its text may be a heredoc, so the whole command is what is looked at.
-        if ["python", "python3", "perl", "ruby", "node", "deno", "bun", "php", "lua"].contains(&prog.as_str()) {
-            let walks = ["glob(", "rglob", "os.walk", "walkdir", "readdir", "listdir", "scandir"].iter().any(|t| cmd.contains(t));
+        if ["python", "python3", "perl", "ruby", "node", "deno", "bun", "php", "lua"].contains(&prog.as_str())
+        {
+            let walks = ["glob(", "rglob", "os.walk", "walkdir", "readdir", "listdir", "scandir"]
+                .iter()
+                .any(|t| cmd.contains(t));
             // Naming a Rust file is reading it only with a call that opens it (a print of the name is not).
-            let opens = ["open(", "read_text", "read_bytes", "readFile", "File.read", "IO.read", "file_get_contents", "slurp"].iter().any(|t| cmd.contains(t));
+            let opens = [
+                "open(",
+                "read_text",
+                "read_bytes",
+                "readFile",
+                "File.read",
+                "IO.read",
+                "file_get_contents",
+                "slurp",
+            ]
+            .iter()
+            .any(|t| cmd.contains(t));
             if (walks || (opens && cmd.contains(".rs"))) && kept_folder(&cwd, any) {
                 out.push(cwd.clone());
             }
@@ -348,14 +373,33 @@ pub fn shell_reads(cmd: &str, cwd: &Path, any: bool) -> Vec<PathBuf> {
         // git's ways to print code: a file at a commit, a search, a diff with its lines.
         if prog == "git" {
             let sub = args.iter().find(|a| !a.starts_with('-')).map(String::as_str).unwrap_or("");
-            let summary = args.iter().any(|a| ["--stat", "--name-only", "--name-status", "--shortstat", "--numstat", "--quiet", "--exit-code", "--oneline", "--format=%H", "-s"].contains(&a.as_str()) || a.starts_with("--format") || a.starts_with("--pretty"));
+            let summary = args.iter().any(|a| {
+                [
+                    "--stat",
+                    "--name-only",
+                    "--name-status",
+                    "--shortstat",
+                    "--numstat",
+                    "--quiet",
+                    "--exit-code",
+                    "--oneline",
+                    "--format=%H",
+                    "-s",
+                ]
+                .contains(&a.as_str())
+                    || a.starts_with("--format")
+                    || a.starts_with("--pretty")
+            });
             let prints = match sub {
                 "show" | "grep" | "blame" | "annotate" | "cat-file" => true,
                 "diff" => !summary,
-                "log" => args.iter().any(|a| a == "-p" || a == "--patch" || a.starts_with("-L") || a == "-G" || a == "-S"),
+                "log" => args
+                    .iter()
+                    .any(|a| a == "-p" || a == "--patch" || a.starts_with("-L") || a == "-G" || a == "-S"),
                 _ => false,
             };
-            let reads = if sub == "grep" { git_grep_reads_code(args, &cwd, any) } else { kept_folder(&cwd, any) };
+            let reads =
+                if sub == "grep" { git_grep_reads_code(args, &cwd, any) } else { kept_folder(&cwd, any) };
             if prints && reads && (sub != "show" || summary == false) {
                 out.push(cwd.clone());
             }
@@ -366,7 +410,10 @@ pub fn shell_reads(cmd: &str, cwd: &Path, any: bool) -> Vec<PathBuf> {
         if !reader && !searcher {
             continue;
         }
-        if reader && prog == "sed" && args.iter().any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place") {
+        if reader
+            && prog == "sed"
+            && args.iter().any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place")
+        {
             continue; // a write: the edit hook's business
         }
         for a in args.iter().filter(|a| !a.starts_with('-')) {
@@ -382,21 +429,46 @@ pub fn shell_reads(cmd: &str, cwd: &Path, any: bool) -> Vec<PathBuf> {
             // A recursive search over a folder of a project reads its code, unless a filter keeps
             // it off Rust files.
             let recursive = prog != "grep" && prog != "egrep" && prog != "fgrep"
-                || args.iter().any(|a| a == "-r" || a == "-R" || a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && (a.contains('r') || a.contains('R'))));
+                || args.iter().any(|a| {
+                    a == "-r"
+                        || a == "-R"
+                        || a == "--recursive"
+                        || (a.starts_with('-')
+                            && !a.starts_with("--")
+                            && (a.contains('r') || a.contains('R')))
+                });
             let filters: Vec<&String> = args
                 .iter()
                 .enumerate()
-                .filter(|(k, a)| a.starts_with("--include") || a.starts_with("--glob") || a.starts_with("--type") || ((*a == "-g" || *a == "-t") && *k + 1 < args.len()))
-                .map(|(k, a)| if a.contains('=') || a.len() > 2 && !a.starts_with("--") { a } else { args.get(k + 1).unwrap_or(a) })
+                .filter(|(k, a)| {
+                    a.starts_with("--include")
+                        || a.starts_with("--glob")
+                        || a.starts_with("--type")
+                        || ((*a == "-g" || *a == "-t") && *k + 1 < args.len())
+                })
+                .map(|(k, a)| {
+                    if a.contains('=') || a.len() > 2 && !a.starts_with("--") {
+                        a
+                    } else {
+                        args.get(k + 1).unwrap_or(a)
+                    }
+                })
                 .collect();
             // A filter naming Rust or JavaScript (`*.rs`, `rust`, `*.{rs,toml}`, `*.js`) keeps code in.
-            let names_code = |f: &str| f.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| ["rs", "rust", "js", "mjs"].contains(&t));
+            let names_code = |f: &str| {
+                f.split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|t| ["rs", "rust", "js", "mjs"].contains(&t))
+            };
             let off_rust = !filters.is_empty() && filters.iter().all(|f| !names_code(f));
             if recursive && !off_rust {
                 let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
                 let has_e = args.iter().any(|a| a == "-e" || a.starts_with("--regexp"));
                 let paths: Vec<&String> = positional.into_iter().skip(if has_e { 0 } else { 1 }).collect();
-                let dirs: Vec<PathBuf> = if paths.is_empty() { vec![cwd.clone()] } else { paths.iter().map(|p| absolute(&expand_home(p), &cwd)).collect() };
+                let dirs: Vec<PathBuf> = if paths.is_empty() {
+                    vec![cwd.clone()]
+                } else {
+                    paths.iter().map(|p| absolute(&expand_home(p), &cwd)).collect()
+                };
                 for d in dirs {
                     if kept_folder(&d, any) {
                         out.push(d);
@@ -413,7 +485,12 @@ pub fn shell_reads(cmd: &str, cwd: &Path, any: bool) -> Vec<PathBuf> {
 /// The kept code a tool call reads directly (Read, Grep, or a shell command), as paths.
 pub fn source_reads(tool: &str, input: &Value, cwd: &Path, any: bool) -> Vec<PathBuf> {
     match tool {
-        "Read" => input["file_path"].as_str().map(|f| absolute(f, cwd)).filter(|p| kept_source(p, any).is_some()).into_iter().collect(),
+        "Read" => input["file_path"]
+            .as_str()
+            .map(|f| absolute(f, cwd))
+            .filter(|p| kept_source(p, any).is_some())
+            .into_iter()
+            .collect(),
         "Grep" => {
             let path = input["path"].as_str().map(|p| absolute(p, cwd)).unwrap_or(cwd.to_path_buf());
             if path.is_file() {
@@ -506,7 +583,15 @@ fn bash_writes(cmd: &str) -> Vec<String> {
                     out.push(expand_home(last));
                 }
             }
-            "sed" | "perl" | "ruby" if args.iter().any(|a| *a == "-i" || a.starts_with("-i") || *a == "--in-place" || *a == "-pi" || a.starts_with("-pi")) => {
+            "sed" | "perl" | "ruby"
+                if args.iter().any(|a| {
+                    *a == "-i"
+                        || a.starts_with("-i")
+                        || *a == "--in-place"
+                        || *a == "-pi"
+                        || a.starts_with("-pi")
+                }) =>
+            {
                 out.extend(args.iter().filter(|a| a.ends_with(".rs")).map(|a| expand_home(a)));
             }
             _ => {}
@@ -547,7 +632,8 @@ pub fn run(reads: bool) -> Result<()> {
         Err(_) => return Ok(()),
     };
     let tool = v["tool_name"].as_str().unwrap_or("");
-    let cwd = v["cwd"].as_str().map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let cwd =
+        v["cwd"].as_str().map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let ti = &v["tool_input"];
     if reads {
         let found = source_reads(tool, ti, &cwd, false);
@@ -570,7 +656,9 @@ pub fn run(reads: bool) -> Result<()> {
                     } else if off > 0 {
                         format!("\nTry: nodewise show {rel_s}:{}-{}", off, off + 80)
                     } else {
-                        format!("\nTry: nodewise show {rel_s}  (or `nodewise show {rel_s}:1-80` / `--match <text>`)")
+                        format!(
+                            "\nTry: nodewise show {rel_s}  (or `nodewise show {rel_s}:1-80` / `--match <text>`)"
+                        )
                     }
                 }
                 "Grep" => {
@@ -582,7 +670,9 @@ pub fn run(reads: bool) -> Result<()> {
                     if cmd.contains("git diff") || cmd.contains("git show") {
                         "\nTry: nodewise diff  (or `nodewise diff <commit>`)".to_string()
                     } else if rel_s.ends_with(".rs") {
-                        format!("\nTry: nodewise show {rel_s}  (or `nodewise show {rel_s}:1-80` / `--match <text>`)")
+                        format!(
+                            "\nTry: nodewise show {rel_s}  (or `nodewise show {rel_s}:1-80` / `--match <text>`)"
+                        )
                     } else {
                         "\nTry: nodewise find '<text>'".to_string()
                     }
@@ -596,8 +686,12 @@ pub fn run(reads: bool) -> Result<()> {
     }
     // Each file with the part of the command that writes it.
     let targets: Vec<[String; 2]> = match tool {
-        "Edit" | "MultiEdit" | "Write" => ti["file_path"].as_str().map(|s| vec![[s.to_string(), String::new()]]).unwrap_or_default(),
-        "NotebookEdit" => ti["notebook_path"].as_str().map(|s| vec![[s.to_string(), String::new()]]).unwrap_or_default(),
+        "Edit" | "MultiEdit" | "Write" => {
+            ti["file_path"].as_str().map(|s| vec![[s.to_string(), String::new()]]).unwrap_or_default()
+        }
+        "NotebookEdit" => {
+            ti["notebook_path"].as_str().map(|s| vec![[s.to_string(), String::new()]]).unwrap_or_default()
+        }
         "Bash" => bash_targets(ti["command"].as_str().unwrap_or(""), &cwd.to_string_lossy()),
         _ => vec![],
     };
@@ -613,11 +707,21 @@ pub fn run(reads: bool) -> Result<()> {
             let part = if part.is_empty() {
                 String::new()
             } else {
-                format!("\nThe part refused: `{part}`. Nothing of the command ran; its other parts can run on their own.")
+                format!(
+                    "\nThe part refused: `{part}`. Nothing of the command ran; its other parts can run on their own."
+                )
             };
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let whole = name == "build.rs" || name == "main.rs" || p.parent().and_then(|d| d.file_name()).is_some_and(|d| d == "bin");
-            let hint = if whole { format!("\nA build script or program root is written whole: nodewise run -e 'nodewise.file_set(\"{rel}\", code)'") } else { String::new() };
+            let whole = name == "build.rs"
+                || name == "main.rs"
+                || p.parent().and_then(|d| d.file_name()).is_some_and(|d| d == "bin");
+            let hint = if whole {
+                format!(
+                    "\nA build script or program root is written whole: nodewise run -e 'nodewise.file_set(\"{rel}\", code)'"
+                )
+            } else {
+                String::new()
+            };
             eprintln!("{BLOCK_MESSAGE}\n(blocked: {tool} on {}){part}{hint}", p.display());
             std::process::exit(2);
         }
@@ -660,7 +764,8 @@ pub fn setup(root: &Path, settings_dir: Option<&Path>, off: bool) -> Result<Vec<
         None => std::env::current_exe()?.canonicalize()?,
     };
     let file = settings_dir.join(".claude/settings.local.json");
-    let mut settings: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    let mut settings: Value =
+        std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
     // Two hooks: one blocks plain edits of the kept source files, one blocks reading them.
     let hooks = [
         ("Edit|MultiEdit|Write|NotebookEdit|Bash", format!("{} hook", exe.display()), "the edit hook"),
@@ -673,7 +778,13 @@ pub fn setup(root: &Path, settings_dir: Option<&Path>, off: bool) -> Result<Vec<
     let mut changed = false;
     for (matcher, command, what) in hooks {
         let suffix = command.rsplit_once(" hook").map(|(_, s)| format!(" hook{s}")).unwrap_or_default();
-        let already = pre.iter().any(|e| e["hooks"].as_array().is_some_and(|h| h.iter().any(|x| x["command"].as_str().is_some_and(|c| c.ends_with(&suffix) && c.contains("nodewise")))));
+        let already = pre.iter().any(|e| {
+            e["hooks"].as_array().is_some_and(|h| {
+                h.iter().any(|x| {
+                    x["command"].as_str().is_some_and(|c| c.ends_with(&suffix) && c.contains("nodewise"))
+                })
+            })
+        });
         if already {
             done.push(format!("{what} is already in {}", file.display()));
         } else {
@@ -702,8 +813,11 @@ pub fn setup(root: &Path, settings_dir: Option<&Path>, off: bool) -> Result<Vec<
         done.push(format!("removed the skill {} (now `nodewise help flow`)", old.display()));
     }
     done.extend(what_to_commit(&settings_dir));
-        std::fs::create_dir_all(root.join(".nodewise"))?;
-        std::fs::write(&active, "nodewise keeps this project's source files: plain edits and reads are blocked by its hooks\n")?;
+    std::fs::create_dir_all(root.join(".nodewise"))?;
+    std::fs::write(
+        &active,
+        "nodewise keeps this project's source files: plain edits and reads are blocked by its hooks\n",
+    )?;
     done.push(format!("nodewise is active in {}: `nodewise setup --off` turns it off", root.display()));
     Ok(done)
 }
@@ -728,7 +842,8 @@ fn what_to_commit(settings_dir: &Path) -> Vec<String> {
             let dir = settings_dir.canonicalize().unwrap_or(settings_dir.to_path_buf());
             let top = Path::new(&top).canonicalize().unwrap_or(PathBuf::from(&top));
             let rel = dir.strip_prefix(&top).map(|r| r.join(".claude/settings.local.json")).ok();
-            let common = if Path::new(&common).is_absolute() { PathBuf::from(&common) } else { dir.join(&common) };
+            let common =
+                if Path::new(&common).is_absolute() { PathBuf::from(&common) } else { dir.join(&common) };
             let exclude = common.join("info").join("exclude");
             match rel {
                 Some(rel) => {
@@ -736,7 +851,13 @@ fn what_to_commit(settings_dir: &Path) -> Vec<String> {
                     let text = std::fs::read_to_string(&exclude).unwrap_or_default();
                     if !text.lines().any(|l| l.trim() == line) {
                         let _ = std::fs::create_dir_all(exclude.parent().unwrap_or(Path::new(".")));
-                        let _ = std::fs::write(&exclude, format!("{text}{}{line}\n", if text.is_empty() || text.ends_with('\n') { "" } else { "\n" }));
+                        let _ = std::fs::write(
+                            &exclude,
+                            format!(
+                                "{text}{}{line}\n",
+                                if text.is_empty() || text.ends_with('\n') { "" } else { "\n" }
+                            ),
+                        );
                     }
                     true
                 }
@@ -765,7 +886,12 @@ exclude = ["target", ".nodewise"]
 "#;
 
 fn git_ignores(dir: &Path) -> bool {
-    std::process::Command::new("git").args(["check-ignore", "-q"]).arg(dir).current_dir(dir).status().is_ok_and(|s| s.success())
+    std::process::Command::new("git")
+        .args(["check-ignore", "-q"])
+        .arg(dir)
+        .current_dir(dir)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn git_root(dir: &Path) -> Option<PathBuf> {
@@ -800,7 +926,8 @@ mod tests {
 
     #[test]
     fn finds_shell_reads_of_kept_code() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/hook-test-{}", std::process::id()));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/hook-test-{}", std::process::id()));
         let dir = super::absolute(&dir.to_string_lossy(), std::path::Path::new("/"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("p/src")).unwrap();

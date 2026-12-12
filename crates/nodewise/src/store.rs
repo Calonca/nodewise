@@ -93,7 +93,11 @@ pub fn save(project: &Project, s: &Store) -> Result<()> {
 fn whole_block(src: &str, s: usize, e: usize) -> (usize, usize) {
     let a = src[..s].rfind('\n').map_or(0, |i| i + 1);
     // An end at a line's start (after the newline) is that line's end already.
-    let b = if e > 0 && src.as_bytes()[e - 1] == b'\n' { e } else { src[e..].find('\n').map_or(src.len(), |i| e + i + 1) };
+    let b = if e > 0 && src.as_bytes()[e - 1] == b'\n' {
+        e
+    } else {
+        src[e..].find('\n').map_or(src.len(), |i| e + i + 1)
+    };
     (a, b)
 }
 
@@ -115,7 +119,18 @@ pub fn put(project: &Project, n: &Node, text: Option<&str>, indent: &str) -> Res
             let raw = if raw.ends_with('\n') { raw } else { format!("{raw}\n") };
             let gap = s.entries.get(&n.id).map(|e| e.gap.clone()).unwrap_or_default();
             let lead = s.entries.get(&n.id).map(|e| e.lead.clone()).unwrap_or_default();
-            s.entries.insert(n.id.clone(), Entry { text: text_of(&raw), raw, gap, lead, body: n.fingerprint.clone(), file: n.file.clone(), name: n.name.clone() });
+            s.entries.insert(
+                n.id.clone(),
+                Entry {
+                    text: text_of(&raw),
+                    raw,
+                    gap,
+                    lead,
+                    body: n.fingerprint.clone(),
+                    file: n.file.clone(),
+                    name: n.name.clone(),
+                },
+            );
         }
         None => {
             s.entries.remove(&n.id);
@@ -130,7 +145,8 @@ pub fn rekey(project: &Project, old: &str, new: &str) -> Result<()> {
         return Ok(());
     }
     let mut s = load(project);
-    let ids: Vec<String> = s.entries.keys().filter(|k| *k == old || k.starts_with(&format!("{old}."))).cloned().collect();
+    let ids: Vec<String> =
+        s.entries.keys().filter(|k| *k == old || k.starts_with(&format!("{old}."))).cloned().collect();
     for id in &ids {
         if let Some(e) = s.entries.remove(id) {
             s.entries.insert(format!("{new}{}", &id[old.len()..]), e);
@@ -178,7 +194,10 @@ pub fn drop_ids(project: &Project, ids: &[String]) -> Result<()> {
 /// None: nothing to take out, or not such a project.
 pub fn decompose(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
     let root = ROOT.lock().ok()?.clone()?;
-    if path.extension().is_none_or(|x| x != "rs") || !path.starts_with(&root) || path.starts_with(root.join(".nodewise")) {
+    if path.extension().is_none_or(|x| x != "rs")
+        || !path.starts_with(&root)
+        || path.starts_with(root.join(".nodewise"))
+    {
         return None;
     }
     let src = std::str::from_utf8(bytes).ok()?;
@@ -186,7 +205,10 @@ pub fn decompose(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let tree = nodewise_core::rust::parse(src);
-    let blocks: Vec<nodewise_core::rust::Block> = nodewise_core::rust::contract_blocks(src).into_iter().filter(|b| !nodewise_core::rust::in_string(tree.root_node(), b.span.start_byte)).collect();
+    let blocks: Vec<nodewise_core::rust::Block> = nodewise_core::rust::contract_blocks(src)
+        .into_iter()
+        .filter(|b| !nodewise_core::rust::in_string(tree.root_node(), b.span.start_byte))
+        .collect();
     if blocks.is_empty() {
         return None;
     }
@@ -195,7 +217,12 @@ pub fn decompose(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
     let mut s = load_at(&root);
     for b in blocks.iter().rev() {
         let (a, e) = whole_block(src, b.span.start_byte, b.span.end_byte);
-        s.pending.push(Pending { file: rel.clone(), name: b.name.clone(), raw: src[a..e].to_string(), text: b.text.clone() });
+        s.pending.push(Pending {
+            file: rel.clone(),
+            name: b.name.clone(),
+            raw: src[a..e].to_string(),
+            text: b.text.clone(),
+        });
         out.replace_range(a..e, "");
     }
     save_at(&root, &s).ok()?;
@@ -211,11 +238,21 @@ pub fn attach(project: &Project, db: &mut Db) {
     let before = serde_json::to_string(&s).unwrap_or_default();
     let mut notes = vec![];
     for p in std::mem::take(&mut s.pending) {
-        let hit = db.nodes.iter().find(|n| n.file == p.file && (n.name == p.name || n.id.ends_with(&format!("::{}", p.name))));
-        let e = Entry { text: p.text, raw: p.raw, file: p.file.clone(), name: p.name.clone(), ..Default::default() };
+        let hit = db
+            .nodes
+            .iter()
+            .find(|n| n.file == p.file && (n.name == p.name || n.id.ends_with(&format!("::{}", p.name))));
+        let e = Entry {
+            text: p.text,
+            raw: p.raw,
+            file: p.file.clone(),
+            name: p.name.clone(),
+            ..Default::default()
+        };
         match hit {
             Some(n) => {
-                s.entries.insert(n.id.clone(), Entry { body: n.fingerprint.clone(), name: n.name.clone(), ..e });
+                s.entries
+                    .insert(n.id.clone(), Entry { body: n.fingerprint.clone(), name: n.name.clone(), ..e });
             }
             None => {
                 notes.push(format!("contract `{}` written in {} names no node there: kept with the orphans in .nodewise/contracts.json", p.name, p.file));
@@ -235,8 +272,18 @@ pub fn attach(project: &Project, db: &mut Db) {
         let Some(e) = s.entries.remove(&id) else { continue };
         let taken: BTreeSet<String> = s.entries.keys().cloned().collect();
         let free = |n: &&Node| n.contract.is_none() && !taken.contains(&n.id);
-        let by_body: Vec<&Node> = db.nodes.iter().filter(free).filter(|n| !e.body.is_empty() && n.fingerprint == e.body && n.name.rsplit('.').next() == e.name.rsplit('.').next()).collect();
-        let by_body_any: Vec<&Node> = db.nodes.iter().filter(free).filter(|n| !e.body.is_empty() && n.fingerprint == e.body).collect();
+        let by_body: Vec<&Node> = db
+            .nodes
+            .iter()
+            .filter(free)
+            .filter(|n| {
+                !e.body.is_empty()
+                    && n.fingerprint == e.body
+                    && n.name.rsplit('.').next() == e.name.rsplit('.').next()
+            })
+            .collect();
+        let by_body_any: Vec<&Node> =
+            db.nodes.iter().filter(free).filter(|n| !e.body.is_empty() && n.fingerprint == e.body).collect();
         let by_name: Vec<&Node> = db.nodes.iter().filter(free).filter(|n| n.name == e.name).collect();
         let pick = match (by_body.as_slice(), by_body_any.as_slice(), by_name.as_slice()) {
             ([one], _, _) => Some((*one, "the same name and body")),
@@ -275,7 +322,12 @@ pub fn attach(project: &Project, db: &mut Db) {
         let at = n.span.start_byte;
         n.contract = Some(ContractRef {
             text: e.text.clone(),
-            span: Span { start_line: n.span.start_line, end_line: n.span.start_line, start_byte: at, end_byte: at },
+            span: Span {
+                start_line: n.span.start_line,
+                end_line: n.span.start_line,
+                start_byte: at,
+                end_byte: at,
+            },
             error,
             fingerprint: hash_hex(e.text.as_bytes()),
         });
@@ -300,12 +352,21 @@ pub fn to_sidecar(project: &Project) -> Result<String> {
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for n in &db.nodes {
         let Some(c) = &n.contract else { continue };
-        let src = texts.entry(n.file.clone()).or_insert_with(|| std::fs::read_to_string(project.root.join(&n.file)).unwrap_or_default());
+        let src = texts
+            .entry(n.file.clone())
+            .or_insert_with(|| std::fs::read_to_string(project.root.join(&n.file)).unwrap_or_default());
         let (a, e) = whole_block(src, c.span.start_byte, c.span.end_byte);
         let node_line = line_start(src, n.span.start_byte);
         s.entries.insert(
             n.id.clone(),
-            Entry { text: c.text.clone(), raw: src[a..e].to_string(), body: n.fingerprint.clone(), file: n.file.clone(), name: n.name.clone(), ..Default::default() },
+            Entry {
+                text: c.text.clone(),
+                raw: src[a..e].to_string(),
+                body: n.fingerprint.clone(),
+                file: n.file.clone(),
+                name: n.name.clone(),
+                ..Default::default()
+            },
         );
         cuts.entry(n.file.clone()).or_default().push((a, e, n.id.clone(), node_line));
     }
@@ -315,7 +376,9 @@ pub fn to_sidecar(project: &Project) -> Result<String> {
         list.sort();
         list.dedup_by(|x, y| x.0 == y.0);
         // Where a byte of the file is once the blocks are out.
-        let clean_at = |x: usize| x - list.iter().filter(|(_, e, _, _)| *e <= x).map(|(a, e, _, _)| e - a).sum::<usize>();
+        let clean_at = |x: usize| {
+            x - list.iter().filter(|(_, e, _, _)| *e <= x).map(|(a, e, _, _)| e - a).sum::<usize>()
+        };
         let mut out = String::with_capacity(src.len());
         let mut at = 0;
         for (a, e, _, _) in &list {
@@ -336,7 +399,10 @@ pub fn to_sidecar(project: &Project) -> Result<String> {
     }
     save(project, &s)?;
     set_mode(project, "sidecar")?;
-    Ok(format!("{} contracts moved out of {files} files into .nodewise/contracts.json; the files hold plain code. `nodewise convert --to comments` writes them back", s.entries.len()))
+    Ok(format!(
+        "{} contracts moved out of {files} files into .nodewise/contracts.json; the files hold plain code. `nodewise convert --to comments` writes them back",
+        s.entries.len()
+    ))
 }
 
 /// `nodewise convert --to comments`: every kept contract written back above its node, as it stood, and
@@ -355,7 +421,9 @@ pub fn to_comments(project: &Project) -> Result<String> {
             left.push(id.clone());
             continue;
         };
-        let src = texts.entry(n.file.clone()).or_insert_with(|| std::fs::read_to_string(project.root.join(&n.file)).unwrap_or_default());
+        let src = texts
+            .entry(n.file.clone())
+            .or_insert_with(|| std::fs::read_to_string(project.root.join(&n.file)).unwrap_or_default());
         let node_line = line_start(src, n.span.start_byte);
         // The node's doc and attributes above it count as its own lines.
         let mut from = node_line;
@@ -402,9 +470,15 @@ pub fn to_comments(project: &Project) -> Result<String> {
     let _ = std::fs::rename(path(project), &kept);
     *ROOT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     set_mode(project, "comments")?;
-    let mut out = format!("{count} contracts written back as comments into {files} files; the store is kept as {}", kept.strip_prefix(&project.root).unwrap_or(&kept).display());
+    let mut out = format!(
+        "{count} contracts written back as comments into {files} files; the store is kept as {}",
+        kept.strip_prefix(&project.root).unwrap_or(&kept).display()
+    );
     if !left.is_empty() || !s.orphans.is_empty() {
-        out.push_str(&format!("\nnot written (no node): {}", left.iter().chain(s.orphans.keys()).cloned().collect::<Vec<_>>().join(", ")));
+        out.push_str(&format!(
+            "\nnot written (no node): {}",
+            left.iter().chain(s.orphans.keys()).cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     Ok(out)
 }
@@ -412,7 +486,8 @@ pub fn to_comments(project: &Project) -> Result<String> {
 fn set_mode(project: &Project, mode: &str) -> Result<()> {
     let toml = project.root.join("nodewise.toml");
     let text = std::fs::read_to_string(&toml).unwrap_or_default();
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| anyhow::anyhow!("nodewise.toml does not read: {e}"))?;
+    let mut doc: toml_edit::DocumentMut =
+        text.parse().map_err(|e| anyhow::anyhow!("nodewise.toml does not read: {e}"))?;
     if mode == "comments" {
         if let Some(t) = doc.get_mut("store").and_then(|t| t.as_table_mut()) {
             t.remove("contracts");
@@ -433,10 +508,15 @@ fn set_mode(project: &Project, mode: &str) -> Result<()> {
 /// `--no-trace`: nodewise.toml and `.nodewise/` kept out of git in this clone only (the repository's
 /// `info/exclude`, never a committed file).
 pub fn no_trace(project: &Project) -> Result<String> {
-    let o = std::process::Command::new("git").args(["rev-parse", "--git-common-dir", "--show-prefix"]).current_dir(&project.root).output()?;
+    let o = std::process::Command::new("git")
+        .args(["rev-parse", "--git-common-dir", "--show-prefix"])
+        .current_dir(&project.root)
+        .output()?;
     let out = String::from_utf8_lossy(&o.stdout).to_string();
     let mut lines = out.lines();
-    let (Some(dir), prefix) = (lines.next(), lines.next().unwrap_or("")) else { bail!("not in a git repository") };
+    let (Some(dir), prefix) = (lines.next(), lines.next().unwrap_or("")) else {
+        bail!("not in a git repository")
+    };
     let dir = project.root.join(dir);
     let exclude = dir.join("info").join("exclude");
     let have = std::fs::read_to_string(&exclude).unwrap_or_default();
@@ -448,9 +528,20 @@ pub fn no_trace(project: &Project) -> Result<String> {
     }
     if !add.is_empty() {
         std::fs::create_dir_all(exclude.parent().unwrap_or(&dir))?;
-        std::fs::write(&exclude, format!("{have}{}{}\n", if have.is_empty() || have.ends_with('\n') { "" } else { "\n" }, add.join("\n")))?;
+        std::fs::write(
+            &exclude,
+            format!(
+                "{have}{}{}\n",
+                if have.is_empty() || have.ends_with('\n') { "" } else { "\n" },
+                add.join("\n")
+            ),
+        )?;
     }
-    let tracked = std::process::Command::new("git").args(["ls-files", "--error-unmatch", "nodewise.toml"]).current_dir(&project.root).output().is_ok_and(|o| o.status.success());
+    let tracked = std::process::Command::new("git")
+        .args(["ls-files", "--error-unmatch", "nodewise.toml"])
+        .current_dir(&project.root)
+        .output()
+        .is_ok_and(|o| o.status.success());
     Ok(if tracked {
         "nodewise.toml is committed: `git rm --cached nodewise.toml` takes it out of the repository (it stays here, ignored)".to_string()
     } else {

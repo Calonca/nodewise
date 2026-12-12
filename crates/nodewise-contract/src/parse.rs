@@ -4,8 +4,20 @@ use crate::ParseError;
 use crate::ast::*;
 use crate::lex::{Tok, lex};
 
-const KEYWORDS: &[&str] =
-    &["in", "out", "type", "calls", "example", "recorded", "gen", "rule", "emits", "size", "note", "exception"];
+const KEYWORDS: &[&str] = &[
+    "in",
+    "out",
+    "type",
+    "calls",
+    "example",
+    "recorded",
+    "gen",
+    "rule",
+    "emits",
+    "size",
+    "note",
+    "exception",
+];
 
 // contract parse_contract
 //   recorded parse_contract("contract f\n  example f(1) = [[number(x), 0], t]") = {name: "f", ins: [], out: none, types: [], calls: [], examples: [{call: {name: "f", args: [{value: 1}]}, cmp: eq, expected: {items: [{items: [{name: "number", args: [{name: "x"}]}, {value: 0}]}, {name: "t"}]}, line: 2, recorded: false}], gens: [], rules: [], emits: [], size: none, ui: [], notes: [], exceptions: []}
@@ -53,9 +65,12 @@ pub fn parse_contract(text: &str) -> Result<Contract, ParseError> {
                                 p.expect(":")?;
                                 c.ins.push(Param { name: name.clone(), ty: p.ty()? });
                                 if p.is("|") {
-                                    return Err(ParseError::at(at, format!(
-                                        "a choice `A | B` is for `out` only; an input that is a Result is written by its type's name: `in {name}: Result`"
-                                    )));
+                                    return Err(ParseError::at(
+                                        at,
+                                        format!(
+                                            "a choice `A | B` is for `out` only; an input that is a Result is written by its type's name: `in {name}: Result`"
+                                        ),
+                                    ));
                                 }
                                 if !p.eat(",") {
                                     break;
@@ -89,8 +104,12 @@ pub fn parse_contract(text: &str) -> Result<Contract, ParseError> {
                     "example" | "recorded" => {
                         let recorded = kw == "recorded";
                         // `at 400 x 300` (the box a UI example renders in) starts one too.
-                        let at_box = p.peek_ident() == Some("at") && matches!(p.toks.get(p.i + 1), Some(Tok::Num(_)));
-                        if at_box || p.peek_ident().is_some_and(|w| ["state", "on", "shows", "hides", "emits"].contains(&w)) {
+                        let at_box =
+                            p.peek_ident() == Some("at") && matches!(p.toks.get(p.i + 1), Some(Tok::Num(_)));
+                        if at_box
+                            || p.peek_ident()
+                                .is_some_and(|w| ["state", "on", "shows", "hides", "emits"].contains(&w))
+                        {
                             let mut u = ui_example(&mut p, recorded)?;
                             u.recorded = recorded;
                             c.ui.push(u);
@@ -164,7 +183,10 @@ pub fn parse_contract(text: &str) -> Result<Contract, ParseError> {
                     other => {
                         return Err(ParseError::at(
                             at,
-                            format!("unknown line `{other}`; a line starts with one of: {}", KEYWORDS.join(", ")),
+                            format!(
+                                "unknown line `{other}`; a line starts with one of: {}",
+                                KEYWORDS.join(", ")
+                            ),
                         ));
                     }
                 }
@@ -240,7 +262,11 @@ fn ui_example(p: &mut P, recorded: bool) -> Result<UiExample, ParseError> {
     } else {
         None
     };
-    let state = if p.eat_word("state") { Some(p.expr_until(&["on", "shows", "hides", "emits", "then"])?) } else { None };
+    let state = if p.eat_word("state") {
+        Some(p.expr_until(&["on", "shows", "hides", "emits", "then"])?)
+    } else {
+        None
+    };
     // `on e1, e2` or `on e1 on e2`: events in order.
     let mut events = vec![];
     let mut more = p.eat_word("on");
@@ -469,7 +495,9 @@ impl P {
             Some(Tok::P("<=")) => Cmp::Le,
             Some(Tok::P(">")) => Cmp::Gt,
             Some(Tok::P(">=")) => Cmp::Ge,
-            Some(t) => return Err(self.err(format!("expected a comparison (`=`, `≈`, `<`, ...), found `{t}`"))),
+            Some(t) => {
+                return Err(self.err(format!("expected a comparison (`=`, `≈`, `<`, ...), found `{t}`")));
+            }
             None => return Err(self.err("expected a comparison (`=`, `≈`, `<`, ...) and a value")),
         };
         self.i += 1;
@@ -617,11 +645,7 @@ impl P {
                     while self.eat("::") {
                         name = format!("{name}::{}", self.ident("a name after `::`")?);
                     }
-                    if self.eat("(") {
-                        Expr::Call { name, args: self.args()? }
-                    } else {
-                        Expr::Name { name }
-                    }
+                    if self.eat("(") { Expr::Call { name, args: self.args()? } } else { Expr::Name { name } }
                 }
             },
             Tok::P("(") => {
@@ -676,7 +700,9 @@ impl P {
     // Generators, sizes, elements.
 
     fn generator(&mut self) -> Result<Gen, ParseError> {
-        let name = self.ident("a generator (`number(a..b)`, `int(a..b)`, `text(...)`, `bool`, `one_of(...)`, `list(...)`)")?;
+        let name = self.ident(
+            "a generator (`number(a..b)`, `int(a..b)`, `text(...)`, `bool`, `one_of(...)`, `list(...)`)",
+        )?;
         Ok(match name.as_str() {
             "bool" => Gen::Bool,
             "number" | "int" => {
@@ -697,7 +723,11 @@ impl P {
                         self.i += 1;
                         s
                     }
-                    _ => return Err(self.err("expected the alphabet as a text: `text(\"0123456789+\", max 8)`")),
+                    _ => {
+                        return Err(
+                            self.err("expected the alphabet as a text: `text(\"0123456789+\", max 8)`")
+                        );
+                    }
                 };
                 let max = self.max()?;
                 self.expect(")")?;
@@ -747,7 +777,8 @@ impl P {
     fn elems(&mut self) -> Result<Vec<Elem>, ParseError> {
         let mut out = vec![self.elem()?];
         // Elements go on after commas, until the next outcome word.
-        while self.is(",") && matches!(self.toks.get(self.i + 1), Some(Tok::Ident(w)) if !["shows", "hides", "emits", "then"].contains(&w.as_str()))
+        while self.is(",")
+            && matches!(self.toks.get(self.i + 1), Some(Tok::Ident(w)) if !["shows", "hides", "emits", "then"].contains(&w.as_str()))
         {
             self.i += 1;
             out.push(self.elem()?);

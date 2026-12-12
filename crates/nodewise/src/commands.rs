@@ -79,7 +79,14 @@ pub fn parse_cases(file: &str, text: &str) -> Vec<Case> {
         if let Some(p) = l.strip_prefix("in ") {
             project = Some(p.trim().to_string());
         } else if let Some(cmd) = l.strip_prefix("$ nodewise") {
-            out.push(Case { file: file.to_string(), line: i + 1, project: project.take(), args: split_args(cmd), out: vec![], exit: 0 });
+            out.push(Case {
+                file: file.to_string(),
+                line: i + 1,
+                project: project.take(),
+                args: split_args(cmd),
+                out: vec![],
+                exit: 0,
+            });
         } else if let Some(c) = out.last_mut() {
             if let Some(o) = l.strip_prefix("> ").or((l == ">").then_some("")) {
                 c.out.push(o.to_string());
@@ -134,7 +141,8 @@ fn run_case(project: &Project, dir: &Path, n: usize, c: &Case) -> Option<String>
     };
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let dir_s = scratch.to_string_lossy().to_string();
-    let got: Vec<String> = text.lines().filter(|l| !l.starts_with("time: ")).map(|l| l.replace(&dir_s, "{dir}")).collect();
+    let got: Vec<String> =
+        text.lines().filter(|l| !l.starts_with("time: ")).map(|l| l.replace(&dir_s, "{dir}")).collect();
     let code = out.status.code().unwrap_or(-1);
     std::fs::remove_dir_all(&scratch).ok();
     if got == c.out && code == c.exit {
@@ -156,7 +164,13 @@ fn run_case(project: &Project, dir: &Path, n: usize, c: &Case) -> Option<String>
 /// One check per case of the project's command contracts; none when nodewise.toml names no folder.
 pub fn check(project: &Project) -> Vec<CheckResult> {
     let Some(dir) = cases_dir(project) else { return vec![] };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "cmd")).collect();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "cmd"))
+        .collect();
     files.sort();
     let mut out = vec![];
     let mut n = 0;

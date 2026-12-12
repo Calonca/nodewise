@@ -3,8 +3,8 @@
 //! items it touches and those whose names it may have made mean something else. Nothing is matched by
 //! name: an item with a name rust-analyzer cannot resolve (in a `macro_rules!` body) is marked so.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Kind, Node, hash_hex};
@@ -99,23 +99,46 @@ pub fn loose_id(file: &str) -> String {
 
 /// The unit a place is in: the innermost item around it, or the file's rest.
 pub fn unit_at(nodes: &[&Node], file: &str, byte: usize) -> String {
-    nodes.iter().filter(|n| n.span.start_byte <= byte && byte < n.span.end_byte).min_by_key(|n| n.span.end_byte - n.span.start_byte).map_or_else(|| loose_id(file), |n| n.id.clone())
+    nodes
+        .iter()
+        .filter(|n| n.span.start_byte <= byte && byte < n.span.end_byte)
+        .min_by_key(|n| n.span.end_byte - n.span.start_byte)
+        .map_or_else(|| loose_id(file), |n| n.id.clone())
 }
 
 pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
-    let nodes: Vec<&Node> = nodes.iter().copied().filter(|n| !matches!(n.kind, Kind::Manifest | Kind::BuildScript)).collect();
-    let mut out = Scan { units: BTreeMap::new(), names: HashMap::new(), impls: vec![], uses: String::new(), loose: String::new(), inner: String::new(), exports: vec![] };
+    let nodes: Vec<&Node> =
+        nodes.iter().copied().filter(|n| !matches!(n.kind, Kind::Manifest | Kind::BuildScript)).collect();
+    let mut out = Scan {
+        units: BTreeMap::new(),
+        names: HashMap::new(),
+        impls: vec![],
+        uses: String::new(),
+        loose: String::new(),
+        inner: String::new(),
+        exports: vec![],
+    };
     let mut texts: BTreeMap<&str, (String, String)> = BTreeMap::new();
     for n in &nodes {
         let text = src.get(n.span.start_byte..n.span.end_byte).unwrap_or("");
         let (all, shape) = texts.entry(&n.id).or_default();
         all.push_str(text);
         // (What `impl Trait` hides is the body's.)
-        let function = n.signature.contains("fn ") && !n.returns.as_deref().is_some_and(|r| r.contains("impl "));
+        let function =
+            n.signature.contains("fn ") && !n.returns.as_deref().is_some_and(|r| r.contains("impl "));
         shape.push_str(if function { &n.shape_fingerprint } else { text });
     }
     for (id, (all, shape)) in texts {
-        out.units.insert(id.to_string(), Unit { file: file.into(), hash: hash_hex(all.as_bytes()), shape: hash_hex(shape.as_bytes()), pending: true, ..Unit::default() });
+        out.units.insert(
+            id.to_string(),
+            Unit {
+                file: file.into(),
+                hash: hash_hex(all.as_bytes()),
+                shape: hash_hex(shape.as_bytes()),
+                pending: true,
+                ..Unit::default()
+            },
+        );
     }
     let tree = parse(src);
     let mut todo = vec![(tree.root_node(), Around::default())];
@@ -135,7 +158,9 @@ pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
                 around.soft = true;
                 around.uses |= kind == "attribute_item";
             }
-            "macro_invocation" => around.soft |= x.child_by_field_name("macro").is_some_and(|m| &src[m.byte_range()] == "cfg"),
+            "macro_invocation" => {
+                around.soft |= x.child_by_field_name("macro").is_some_and(|m| &src[m.byte_range()] == "cfg")
+            }
             "use_declaration" | "extern_crate_declaration" if outside => {
                 let public = x.child(0).is_some_and(|c| c.kind() == "visibility_modifier");
                 let text = if public { &mut out.loose } else { &mut out.uses };
@@ -155,7 +180,11 @@ pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
             }
             "impl_item" if outside => {
                 let Some(body) = x.child_by_field_name("body") else { continue };
-                let members: BTreeSet<String> = nodes.iter().filter(|n| body.start_byte() <= n.span.start_byte && n.span.end_byte <= body.end_byte()).map(|n| n.id.clone()).collect();
+                let members: BTreeSet<String> = nodes
+                    .iter()
+                    .filter(|n| body.start_byte() <= n.span.start_byte && n.span.end_byte <= body.end_byte())
+                    .map(|n| n.id.clone())
+                    .collect();
                 let header = &src[x.start_byte()..body.start_byte()];
                 let mut all = vec![];
                 let mut on = vec![];
@@ -170,7 +199,11 @@ pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
                 if is_trait {
                     members.insert(loose_id(file));
                 }
-                out.impls.push((Impl { hash, is_trait, members, pending: true, fresh: true, ..Impl::default() }, all, on));
+                out.impls.push((
+                    Impl { hash, is_trait, members, pending: true, fresh: true, ..Impl::default() },
+                    all,
+                    on,
+                ));
                 todo.push((body, around));
                 continue;
             }
@@ -185,7 +218,8 @@ pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
             }
             let names = out.names.entry(owner).or_default();
             if kind.contains("string") {
-                names.extend(string_names(text, around.soft).into_iter().map(|b| (x.start_byte() + b, false)));
+                names
+                    .extend(string_names(text, around.soft).into_iter().map(|b| (x.start_byte() + b, false)));
             } else if let Some(hard) = is_name(kind, text) {
                 names.push((x.start_byte(), hard && !around.soft));
             }
@@ -196,7 +230,13 @@ pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
         // Pushed back to front: read in order.
         todo.extend(children.into_iter().rev().map(|k| (k, around)));
     }
-    out.units.entry(loose_id(file)).or_insert_with(|| Unit { file: file.into(), hash: hash_hex(out.loose.as_bytes()), shape: hash_hex(out.loose.as_bytes()), pending: true, ..Unit::default() });
+    out.units.entry(loose_id(file)).or_insert_with(|| Unit {
+        file: file.into(),
+        hash: hash_hex(out.loose.as_bytes()),
+        shape: hash_hex(out.loose.as_bytes()),
+        pending: true,
+        ..Unit::default()
+    });
     out
 }
 
@@ -217,14 +257,21 @@ fn is_name(kind: &str, text: &str) -> Option<bool> {
         // Its type is the header's (`Impl::on`).
         "Self" | "_" => None,
         // The language's own words (in a macro's call the grammar takes them for names), and `json!`'s.
-        "as" | "async" | "await" | "box" | "break" | "const" | "continue" | "dyn" | "else" | "enum" | "extern" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" | "self" | "super" | "crate" | "static" | "struct" | "trait" | "type" | "unsafe" | "use" | "where" | "while" | "yield" | "true" | "false" | "null" => None,
-        "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" => Some(false),
+        "as" | "async" | "await" | "box" | "break" | "const" | "continue" | "dyn" | "else" | "enum"
+        | "extern" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "move"
+        | "mut" | "pub" | "ref" | "return" | "self" | "super" | "crate" | "static" | "struct" | "trait"
+        | "type" | "unsafe" | "use" | "where" | "while" | "yield" | "true" | "false" | "null" => None,
+        "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32"
+        | "i64" | "i128" | "isize" | "f32" | "f64" => Some(false),
         _ => Some(true),
     }
 }
 
 fn names_in(x: tree_sitter::Node, src: &str, until: usize, out: &mut Vec<Name>) {
-    if x.start_byte() >= until || x.kind().ends_with("_comment") || matches!(x.kind(), "lifetime" | "attribute_item") {
+    if x.start_byte() >= until
+        || x.kind().ends_with("_comment")
+        || matches!(x.kind(), "lifetime" | "attribute_item")
+    {
         return;
     }
     if x.child_count() == 0 {
@@ -251,7 +298,11 @@ fn string_names(text: &str, attribute: bool) -> Vec<usize> {
     if attribute {
         let inside = text.trim_start_matches(['r', '#']).trim_matches(['"', '#']);
         let at = text.find(inside).unwrap_or(0);
-        if !inside.is_empty() && inside.split("::").all(|p| p.starts_with(|c: char| c.is_alphabetic() || c == '_') && p.chars().all(part)) {
+        if !inside.is_empty()
+            && inside
+                .split("::")
+                .all(|p| p.starts_with(|c: char| c.is_alphabetic() || c == '_') && p.chars().all(part))
+        {
             let mut b = at;
             for p in inside.split("::") {
                 out.push(b);
@@ -270,7 +321,10 @@ fn string_names(text: &str, attribute: bool) -> Vec<usize> {
             }
             let rest = &text[i + 1..];
             let word = rest.find(|c| !part(c)).unwrap_or(rest.len());
-            if word > 0 && !rest.starts_with(|c: char| c.is_ascii_digit()) && rest[word..].starts_with(['}', ':']) {
+            if word > 0
+                && !rest.starts_with(|c: char| c.is_ascii_digit())
+                && rest[word..].starts_with(['}', ':'])
+            {
                 out.push(i + 1);
             }
         }
@@ -367,7 +421,12 @@ impl Graph {
                 Some(o) if o.loose == s.loose && !o.exports_pending => (o.exports.clone(), false),
                 _ => (BTreeSet::new(), true),
             };
-            let before: Vec<(String, Unit)> = self.units.iter().filter(|(_, u)| u.file == f.path).map(|(k, u)| (k.clone(), u.clone())).collect();
+            let before: Vec<(String, Unit)> = self
+                .units
+                .iter()
+                .filter(|(_, u)| u.file == f.path)
+                .map(|(k, u)| (k.clone(), u.clone()))
+                .collect();
             for (id, u) in &before {
                 if s.units.get(id).is_none_or(|n| n.shape != u.shape) {
                     self.moved.insert(id.clone());
@@ -384,12 +443,26 @@ impl Graph {
                 }
                 self.units.insert(id.clone(), u);
             }
-            self.files.insert(f.path.clone(), File { hash: f.hash.clone(), uses: s.uses.clone(), loose: s.loose.clone(), impls, inner: s.inner.clone(), exports, exports_pending });
+            self.files.insert(
+                f.path.clone(),
+                File {
+                    hash: f.hash.clone(),
+                    uses: s.uses.clone(),
+                    loose: s.loose.clone(),
+                    impls,
+                    inner: s.inner.clone(),
+                    exports,
+                    exports_pending,
+                },
+            );
             scans.insert(f.path.clone(), s);
         }
         if !first {
             for f in &db.files {
-                let below = modules.iter().any(|(k, m)| *k == f.krate && (m.is_empty() || f.module == *m || f.module.starts_with(&format!("{m}::"))));
+                let below = modules.iter().any(|(k, m)| {
+                    *k == f.krate
+                        && (m.is_empty() || f.module == *m || f.module.starts_with(&format!("{m}::")))
+                });
                 if below || crates.contains(f.krate.as_str()) {
                     self.pend(|u| u.file == f.path);
                     for i in &mut self.files.get_mut(&f.path).into_iter().flat_map(|x| &mut x.impls) {
@@ -438,14 +511,37 @@ impl Graph {
     }
 
     /// Asks rust-analyzer about the pending units and headers.
-    fn ask(&mut self, project: &Project, db: &Db, by_file: &HashMap<&str, Vec<&Node>>, scans: &mut HashMap<String, Scan>) -> Result<(), String> {
+    fn ask(
+        &mut self,
+        project: &Project,
+        db: &Db,
+        by_file: &HashMap<&str, Vec<&Node>>,
+        scans: &mut HashMap<String, Scan>,
+    ) -> Result<(), String> {
         let none = vec![];
-        let files: BTreeSet<String> = self.units.values().filter(|u| u.pending).map(|u| u.file.clone()).chain(self.files.iter().filter(|(_, f)| f.exports_pending || f.impls.iter().any(|i| i.pending)).map(|(p, _)| p.clone())).collect();
+        let files: BTreeSet<String> = self
+            .units
+            .values()
+            .filter(|u| u.pending)
+            .map(|u| u.file.clone())
+            .chain(
+                self.files
+                    .iter()
+                    .filter(|(_, f)| f.exports_pending || f.impls.iter().any(|i| i.pending))
+                    .map(|(p, _)| p.clone()),
+            )
+            .collect();
         let total = files.len();
         let mut batch: Vec<(String, usize)> = vec![];
         let mut in_batch: Vec<String> = vec![];
         for (k, f) in files.iter().enumerate() {
-            let s = scans.entry(f.clone()).or_insert_with(|| scan(&std::fs::read_to_string(project.root.join(f)).unwrap_or_default(), f, by_file.get(f.as_str()).unwrap_or(&none)));
+            let s = scans.entry(f.clone()).or_insert_with(|| {
+                scan(
+                    &std::fs::read_to_string(project.root.join(f)).unwrap_or_default(),
+                    f,
+                    by_file.get(f.as_str()).unwrap_or(&none),
+                )
+            });
             for (id, names) in &s.names {
                 if self.units.get(id).is_some_and(|u| u.pending) {
                     batch.extend(names.iter().map(|n| (f.clone(), n.0)));
@@ -464,12 +560,18 @@ impl Graph {
                 continue;
             }
             let queries = std::mem::take(&mut batch);
-            let answers = if queries.is_empty() { vec![] } else { crate::lsp::definitions(project, queries.clone()).map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))? };
+            let answers = if queries.is_empty() {
+                vec![]
+            } else {
+                crate::lsp::definitions(project, queries.clone())
+                    .map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?
+            };
             if answers.len() != queries.len() {
                 return Err(format!("{:#}", crate::lsp::refused("it gave fewer answers than it was asked")));
             }
             let known: BTreeSet<&str> = db.files.iter().map(|f| f.path.as_str()).collect();
-            let said: HashMap<(String, usize), Vec<(String, usize)>> = queries.into_iter().zip(answers).collect();
+            let said: HashMap<(String, usize), Vec<(String, usize)>> =
+                queries.into_iter().zip(answers).collect();
             // The units a name is defined in; None: it has no definition rust-analyzer knows, or one in
             // code nodewise does not.
             let resolve = |f: &str, n: &Name| -> Option<Vec<String>> {
@@ -499,8 +601,13 @@ impl Graph {
                             Some(tos) => u.to.extend(tos.into_iter().filter(|t| t != id)),
                             None if n.1 => {
                                 if std::env::var_os("NODEWISE_REACH_LOG").is_some() {
-                                    let src = std::fs::read_to_string(project.root.join(&f)).unwrap_or_default();
-                                    eprintln!("not resolved: {f}:{} {:?} in {id}", src[..n.0].matches('\n').count() + 1, src[n.0..].chars().take(16).collect::<String>());
+                                    let src =
+                                        std::fs::read_to_string(project.root.join(&f)).unwrap_or_default();
+                                    eprintln!(
+                                        "not resolved: {f}:{} {:?} in {id}",
+                                        src[..n.0].matches('\n').count() + 1,
+                                        src[n.0..].chars().take(16).collect::<String>()
+                                    );
                                 }
                                 u.unknown = true;
                             }
@@ -544,7 +651,11 @@ impl Graph {
         }
         // A trait's method reaches the trait: which impl's it is, no name tells.
         for t in db.nodes.iter().filter(|t| t.owner.as_deref() == Some("trait")) {
-            for n in db.nodes.iter().filter(|n| n.file == t.file && t.span.start_byte < n.span.start_byte && n.span.end_byte <= t.span.end_byte) {
+            for n in db.nodes.iter().filter(|n| {
+                n.file == t.file
+                    && t.span.start_byte < n.span.start_byte
+                    && n.span.end_byte <= t.span.end_byte
+            }) {
                 links.entry(n.id.clone()).or_default().insert(t.id.clone());
             }
         }
@@ -578,9 +689,16 @@ mod tests {
     use super::*;
 
     fn scanned(src: &str) -> (File, Scan) {
-        let read = nodewise_core::rust::read_file(src, "src/lib.rs", "a", "", &nodewise_core::config::Rules::default());
+        let read = nodewise_core::rust::read_file(
+            src,
+            "src/lib.rs",
+            "a",
+            "",
+            &nodewise_core::config::Rules::default(),
+        );
         let s = scan(src, "src/lib.rs", &read.nodes.iter().collect::<Vec<_>>());
-        let f = File { uses: s.uses.clone(), loose: s.loose.clone(), inner: s.inner.clone(), ..File::default() };
+        let f =
+            File { uses: s.uses.clone(), loose: s.loose.clone(), inner: s.inner.clone(), ..File::default() };
         (f, s)
     }
 
@@ -594,20 +712,36 @@ mod tests {
 
     #[test]
     fn a_re_export_rereads_its_users_not_the_project() {
-        assert_eq!(reread_after("pub use util::zero;", "pub use util::{zero, two};"), Reread { users: true, ..Reread::default() });
-        assert_eq!(reread_after("static SEEN: u8 = 0;", "static SEEN: u8 = 1;"), Reread { users: true, ..Reread::default() });
+        assert_eq!(
+            reread_after("pub use util::zero;", "pub use util::{zero, two};"),
+            Reread { users: true, ..Reread::default() }
+        );
+        assert_eq!(
+            reread_after("static SEEN: u8 = 0;", "static SEEN: u8 = 1;"),
+            Reread { users: true, ..Reread::default() }
+        );
     }
 
     #[test]
     fn a_crate_attribute_rereads_its_crate_and_a_use_line_its_module() {
-        assert_eq!(reread_after("#![allow(dead_code)]", "#![allow(unused)]"), Reread { krate: true, users: true, ..Reread::default() });
-        assert_eq!(reread_after("use std::fmt;", "use std::fmt::Write;"), Reread { module: true, ..Reread::default() });
+        assert_eq!(
+            reread_after("#![allow(dead_code)]", "#![allow(unused)]"),
+            Reread { krate: true, users: true, ..Reread::default() }
+        );
+        assert_eq!(
+            reread_after("use std::fmt;", "use std::fmt::Write;"),
+            Reread { module: true, ..Reread::default() }
+        );
         assert_eq!(reread_after("    1\n", "    2\n"), Reread::default());
     }
 
     #[test]
     fn the_graph_outlives_a_change_of_the_build_files() {
-        let g = Graph { version: VERSION, units: [("a::one".to_string(), Unit::default())].into(), ..Graph::default() };
+        let g = Graph {
+            version: VERSION,
+            units: [("a::one".to_string(), Unit::default())].into(),
+            ..Graph::default()
+        };
         let kept = Graph::load(&serde_json::to_vec(&g).unwrap());
         assert!(kept.units.contains_key("a::one"));
     }

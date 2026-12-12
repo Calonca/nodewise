@@ -159,7 +159,9 @@ struct Ctx<'a> {
 /// Whether a file belongs to a crate's integration tests: its `tests/` folder, the module `tests::<file>`
 /// (a `src/tests/` is part of the crate).
 pub fn is_integration_test(file: &str, module: &str) -> bool {
-    module.starts_with("tests::") && !file.contains("src/tests/") && (file.starts_with("tests/") || file.contains("/tests/"))
+    module.starts_with("tests::")
+        && !file.contains("src/tests/")
+        && (file.starts_with("tests/") || file.contains("/tests/"))
 }
 
 pub fn read_file(src: &str, file: &str, krate: &str, module: &str, rules: &Rules) -> FileRead {
@@ -171,23 +173,41 @@ pub fn read_file(src: &str, file: &str, krate: &str, module: &str, rules: &Rules
         module: module.to_string(),
         rules,
         // Not the text of a string (a test's source, a template).
-        blocks: contract_blocks(src).into_iter().filter(|b| !in_string(tree.root_node(), b.span.start_byte)).collect(),
-        out: FileRead { nodes: vec![], refs: vec![], imports: HashMap::new(), globs: vec![], orphans: vec![], roots: vec![], reexports: vec![], mods: vec![] },
+        blocks: contract_blocks(src)
+            .into_iter()
+            .filter(|b| !in_string(tree.root_node(), b.span.start_byte))
+            .collect(),
+        out: FileRead {
+            nodes: vec![],
+            refs: vec![],
+            imports: HashMap::new(),
+            globs: vec![],
+            orphans: vec![],
+            roots: vec![],
+            reexports: vec![],
+            mods: vec![],
+        },
         // A file that is only for tests: an integration test's, or by its own `#![cfg(test)]`, read from the syntax tree (never
         // the text in a string).
         in_test: {
             let root = tree.root_node();
             let mut c = root.walk();
-            let found = root.named_children(&mut c).any(|n| n.kind() == "inner_attribute_item" && text(n, src).replace(' ', "") == "#![cfg(test)]");
+            let found = root.named_children(&mut c).any(|n| {
+                n.kind() == "inner_attribute_item" && text(n, src).replace(' ', "") == "#![cfg(test)]"
+            });
             found || is_integration_test(file, module)
         },
     };
     walk_items(&mut cx, tree.root_node(), None);
     // A block not right above its node (above an `impl`, or with a blank line after it): the node
     // its header names in this file, when that node has no contract of its own.
-    let used: Vec<usize> = cx.out.nodes.iter().filter_map(|n| n.contract.as_ref().map(|c| c.span.start_byte)).collect();
+    let used: Vec<usize> =
+        cx.out.nodes.iter().filter_map(|n| n.contract.as_ref().map(|c| c.span.start_byte)).collect();
     for b in cx.blocks.iter().filter(|b| !used.contains(&b.span.start_byte)) {
-        let target = cx.out.nodes.iter_mut().find(|n| n.contract.is_none() && (n.name == b.name || n.id.ends_with(&format!("::{}", b.name))));
+        let target =
+            cx.out.nodes.iter_mut().find(|n| {
+                n.contract.is_none() && (n.name == b.name || n.id.ends_with(&format!("::{}", b.name)))
+            });
         match target {
             Some(n) => n.contract = Some(contract_ref(b)),
             None => cx.out.orphans.push((b.name.clone(), b.span.start_line)),
@@ -276,19 +296,23 @@ fn walk_items(cx: &mut Ctx, parent: TsNode, impl_of: Option<(&str, Option<&str>)
                     }
                 }
                 "struct_item" | "enum_item" | "type_item" | "union_item" => type_item(cx, n),
-                            // A trait, and its methods as nodes: required ones (no body) and default ones.
-                            "trait_item" => {
-                                type_item(cx, n);
-                                let name = n.child_by_field_name("name").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
-                                if let Some(body) = n.child_by_field_name("body") {
-                                    walk_items(cx, body, Some((&name, None)));
-                                }
-                            }
-                            "function_signature_item" if impl_of.is_some() => function(cx, n, impl_of),
+                // A trait, and its methods as nodes: required ones (no body) and default ones.
+                "trait_item" => {
+                    type_item(cx, n);
+                    let name = n
+                        .child_by_field_name("name")
+                        .map(|x| text(x, cx.src).to_string())
+                        .unwrap_or_default();
+                    if let Some(body) = n.child_by_field_name("body") {
+                        walk_items(cx, body, Some((&name, None)));
+                    }
+                }
+                "function_signature_item" if impl_of.is_some() => function(cx, n, impl_of),
                 "const_item" | "static_item" => constant(cx, n, impl_of.map(|i| i.0)),
                 "macro_definition" => macro_def(cx, n),
                 "impl_item" => {
-                    let ty = n.child_by_field_name("type").map(|t| base_type(text(t, cx.src))).unwrap_or_default();
+                    let ty =
+                        n.child_by_field_name("type").map(|t| base_type(text(t, cx.src))).unwrap_or_default();
                     let tr = n.child_by_field_name("trait").map(|t| text(t, cx.src).to_string());
                     if let Some(body) = n.child_by_field_name("body") {
                         let ty = ty.clone();
@@ -297,7 +321,10 @@ fn walk_items(cx: &mut Ctx, parent: TsNode, impl_of: Option<(&str, Option<&str>)
                 }
                 "mod_item" => {
                     if let Some(body) = n.child_by_field_name("body") {
-                        let name = n.child_by_field_name("name").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
+                        let name = n
+                            .child_by_field_name("name")
+                            .map(|x| text(x, cx.src).to_string())
+                            .unwrap_or_default();
                         let saved = cx.module.clone();
                         let was = cx.in_test;
                         cx.module = if saved.is_empty() { name } else { format!("{saved}::{name}") };
@@ -322,7 +349,8 @@ fn walk_items(cx: &mut Ctx, parent: TsNode, impl_of: Option<(&str, Option<&str>)
             // A trait, and its methods as nodes: required ones (no body) and default ones.
             "trait_item" => {
                 type_item(cx, n);
-                let name = n.child_by_field_name("name").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
+                let name =
+                    n.child_by_field_name("name").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
                 if let Some(body) = n.child_by_field_name("body") {
                     walk_items(cx, body, Some((&name, None)));
                 }
@@ -332,7 +360,8 @@ fn walk_items(cx: &mut Ctx, parent: TsNode, impl_of: Option<(&str, Option<&str>)
             "const_item" => constant(cx, n, impl_of.map(|i| i.0)),
             "macro_definition" => macro_def(cx, n),
             "impl_item" => {
-                let ty = n.child_by_field_name("type").map(|t| base_type(text(t, cx.src))).unwrap_or_default();
+                let ty =
+                    n.child_by_field_name("type").map(|t| base_type(text(t, cx.src))).unwrap_or_default();
                 let tr = n.child_by_field_name("trait").map(|t| text(t, cx.src).to_string());
                 if let Some(body) = n.child_by_field_name("body") {
                     let ty = ty.clone();
@@ -350,7 +379,8 @@ fn walk_items(cx: &mut Ctx, parent: TsNode, impl_of: Option<(&str, Option<&str>)
                 if let Some(arg) = n.child_by_field_name("argument") {
                     let mut c = n.walk();
                     let visible = n.named_children(&mut c).any(|ch| ch.kind() == "visibility_modifier");
-                    let before = visible.then(|| (std::mem::take(&mut cx.out.imports), std::mem::take(&mut cx.out.globs)));
+                    let before = visible
+                        .then(|| (std::mem::take(&mut cx.out.imports), std::mem::take(&mut cx.out.globs)));
                     use_tree(cx, arg, vec![]);
                     if let Some((imports, globs)) = before {
                         reexports(cx, is_public(n, cx.src));
@@ -361,11 +391,18 @@ fn walk_items(cx: &mut Ctx, parent: TsNode, impl_of: Option<(&str, Option<&str>)
             }
             "mod_item" => {
                 if let Some(name) = n.child_by_field_name("name") {
-                    cx.out.mods.push((cx.module.clone(), text(name, cx.src).to_string(), is_public(n, cx.src)));
+                    cx.out.mods.push((
+                        cx.module.clone(),
+                        text(name, cx.src).to_string(),
+                        is_public(n, cx.src),
+                    ));
                 }
                 // An inline module is its own module: `parent::name`.
                 if let Some(body) = n.child_by_field_name("body") {
-                    let name = n.child_by_field_name("name").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
+                    let name = n
+                        .child_by_field_name("name")
+                        .map(|x| text(x, cx.src).to_string())
+                        .unwrap_or_default();
                     let saved = cx.module.clone();
                     cx.module = if saved.is_empty() { name } else { format!("{saved}::{name}") };
                     walk_items(cx, body, None);
@@ -385,12 +422,17 @@ pub fn base_type(t: &str) -> String {
 }
 
 fn node_id(cx: &Ctx, name: &str) -> String {
-    if cx.module.is_empty() { format!("{}::{}", cx.krate, name) } else { format!("{}::{}::{}", cx.krate, cx.module, name) }
+    if cx.module.is_empty() {
+        format!("{}::{}", cx.krate, name)
+    } else {
+        format!("{}::{}::{}", cx.krate, cx.module, name)
+    }
 }
 
 fn is_public(n: TsNode, src: &str) -> bool {
     let mut c = n.walk();
-    let public = n.named_children(&mut c).any(|ch| ch.kind() == "visibility_modifier" && text(ch, src) == "pub");
+    let public =
+        n.named_children(&mut c).any(|ch| ch.kind() == "visibility_modifier" && text(ch, src) == "pub");
     public
 }
 
@@ -409,7 +451,8 @@ fn function(cx: &mut Ctx, n: TsNode, impl_of: Option<(&str, Option<&str>)>) {
                 "self_parameter" => params.push(Param { name: "self".into(), ty: one_line(text(p, cx.src)) }),
                 "parameter" => {
                     let pat = p.child_by_field_name("pattern").map(|x| text(x, cx.src)).unwrap_or("_");
-                    let ty = p.child_by_field_name("type").map(|x| one_line(text(x, cx.src))).unwrap_or_default();
+                    let ty =
+                        p.child_by_field_name("type").map(|x| one_line(text(x, cx.src))).unwrap_or_default();
                     params.push(Param { name: pat.trim_start_matches("mut ").to_string(), ty });
                 }
                 _ => {}
@@ -419,9 +462,13 @@ fn function(cx: &mut Ctx, n: TsNode, impl_of: Option<(&str, Option<&str>)>) {
     let returns = n.child_by_field_name("return_type").map(|r| one_line(text(r, cx.src)));
     let is_component = impl_of.is_none()
         && (returns.as_deref().is_some_and(|r| cx.rules.ui.component_returns.iter().any(|c| c == r))
-            || attrs.iter().any(|a| cx.rules.ui.component_attributes.iter().any(|c| a == &format!("#[{c}]"))));
+            || attrs
+                .iter()
+                .any(|a| cx.rules.ui.component_attributes.iter().any(|c| a == &format!("#[{c}]"))));
     let (kind, name, owner, trait_impl) = match impl_of {
-        Some((ty, tr)) => (Kind::Method, format!("{ty}.{fname}"), Some(ty.to_string()), tr.map(str::to_string)),
+        Some((ty, tr)) => {
+            (Kind::Method, format!("{ty}.{fname}"), Some(ty.to_string()), tr.map(str::to_string))
+        }
         None if is_component => (Kind::Component, fname.clone(), None, None),
         None => (Kind::Function, fname.clone(), None, None),
     };
@@ -485,12 +532,14 @@ fn type_item(cx: &mut Ctx, n: TsNode) {
             match m.kind() {
                 "enum_variant" => {
                     let vname = m.child_by_field_name("name").map(|x| text(x, cx.src)).unwrap_or("");
-                    let payload = m.child_by_field_name("body").map(|x| one_line(text(x, cx.src))).unwrap_or_default();
+                    let payload =
+                        m.child_by_field_name("body").map(|x| one_line(text(x, cx.src))).unwrap_or_default();
                     members.push((vname.to_string(), payload));
                 }
                 "field_declaration" => {
                     let fname = m.child_by_field_name("name").map(|x| text(x, cx.src)).unwrap_or("");
-                    let ty = m.child_by_field_name("type").map(|x| one_line(text(x, cx.src))).unwrap_or_default();
+                    let ty =
+                        m.child_by_field_name("type").map(|x| one_line(text(x, cx.src))).unwrap_or_default();
                     members.push((fname.to_string(), ty));
                 }
                 "ordered_field_declaration_list" => {}
@@ -499,7 +548,9 @@ fn type_item(cx: &mut Ctx, n: TsNode) {
         }
         if body.kind() == "ordered_field_declaration_list" {
             let mut c = body.walk();
-            for (i, m) in body.named_children(&mut c).filter(|m| m.kind() != "visibility_modifier").enumerate() {
+            for (i, m) in
+                body.named_children(&mut c).filter(|m| m.kind() != "visibility_modifier").enumerate()
+            {
                 members.push((i.to_string(), one_line(text(m, cx.src))));
             }
         }
@@ -555,7 +606,10 @@ fn constant(cx: &mut Ctx, n: TsNode, owner: Option<&str>) {
         collect_types(cx, t, &id);
     }
     let ty = n.child_by_field_name("type").map(|t| one_line(text(t, cx.src)));
-    let signature = one_line(&cx.src[n.start_byte()..n.child_by_field_name("value").map(|v| v.start_byte()).unwrap_or(n.end_byte())]);
+    let signature = one_line(
+        &cx.src
+            [n.start_byte()..n.child_by_field_name("value").map(|v| v.start_byte()).unwrap_or(n.end_byte())],
+    );
     let contract = block.map(|b| contract_ref(&b));
     cx.out.nodes.push(Node {
         id,
@@ -639,7 +693,9 @@ pub fn bound_names(n: TsNode, src: &str) -> std::collections::HashSet<String> {
     let mut stack = vec![n];
     while let Some(x) = stack.pop() {
         let pattern = match x.kind() {
-            "let_declaration" | "for_expression" | "parameter" | "let_condition" | "match_pattern" => x.child_by_field_name("pattern").or_else(|| (x.kind() == "match_pattern").then_some(x)),
+            "let_declaration" | "for_expression" | "parameter" | "let_condition" | "match_pattern" => {
+                x.child_by_field_name("pattern").or_else(|| (x.kind() == "match_pattern").then_some(x))
+            }
             "closure_parameters" => Some(x),
             _ => None,
         };
@@ -648,7 +704,8 @@ pub fn bound_names(n: TsNode, src: &str) -> std::collections::HashSet<String> {
             while let Some(y) = ps.pop() {
                 // `Err(e)`, `Point { x, .. }`: the type's name is no binding.
                 let is_type = y.parent().is_some_and(|q| {
-                    matches!(q.kind(), "tuple_struct_pattern" | "struct_pattern") && q.child_by_field_name("type") == Some(y)
+                    matches!(q.kind(), "tuple_struct_pattern" | "struct_pattern")
+                        && q.child_by_field_name("type") == Some(y)
                 });
                 if y.kind() == "identifier" && !is_type {
                     out.insert(text(y, src).to_string());
@@ -677,10 +734,21 @@ fn collect_refs(cx: &mut Ctx, n: TsNode, from: &str) {
             "identifier" => {
                 let parent = x.parent().map(|p| p.kind()).unwrap_or("");
                 // Not a field name, a binding or part of a path (paths are read whole).
-                let called = parent == "call_expression" && x.parent().and_then(|p| p.child_by_field_name("function")) == Some(x);
+                let called = parent == "call_expression"
+                    && x.parent().and_then(|p| p.child_by_field_name("function")) == Some(x);
                 let local = bound.contains(text(x, cx.src)) && !called;
                 if !local
-                    && !matches!(parent, "scoped_identifier" | "field_expression" | "let_declaration" | "parameter" | "closure_parameters" | "shorthand_field_initializer" | "field_initializer" | "macro_invocation")
+                    && !matches!(
+                        parent,
+                        "scoped_identifier"
+                            | "field_expression"
+                            | "let_declaration"
+                            | "parameter"
+                            | "closure_parameters"
+                            | "shorthand_field_initializer"
+                            | "field_initializer"
+                            | "macro_invocation"
+                    )
                 {
                     push(RefKind::Name(text(x, cx.src).to_string()))
                 }
@@ -756,7 +824,12 @@ fn reexports(cx: &mut Ctx, public: bool) {
         cx.out.reexports.push(UseOut { module: module.clone(), public, name, path });
     }
     for path in &cx.out.globs {
-        cx.out.reexports.push(UseOut { module: module.clone(), public, name: "*".into(), path: path.clone() });
+        cx.out.reexports.push(UseOut {
+            module: module.clone(),
+            public,
+            name: "*".into(),
+            path: path.clone(),
+        });
     }
 }
 
@@ -776,7 +849,8 @@ fn use_tree(cx: &mut Ctx, n: TsNode, prefix: Vec<String>) {
         }
         "use_as_clause" => {
             let path = n.child_by_field_name("path").map(|x| path_segments(x, cx.src)).unwrap_or_default();
-            let alias = n.child_by_field_name("alias").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
+            let alias =
+                n.child_by_field_name("alias").map(|x| text(x, cx.src).to_string()).unwrap_or_default();
             let mut p = prefix;
             p.extend(path);
             cx.out.imports.insert(alias, p);

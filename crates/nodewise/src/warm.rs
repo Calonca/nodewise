@@ -78,11 +78,16 @@ pub fn start_if_cold(project: &Project) {
     if std::env::var_os(CHILD).is_none() {
         clear(project);
     }
-    if std::env::var_os(CHILD).is_some() || read(project).is_some() || project.root.components().any(|c| c.as_os_str() == ".nodewise") {
+    if std::env::var_os(CHILD).is_some()
+        || read(project).is_some()
+        || project.root.components().any(|c| c.as_os_str() == ".nodewise")
+    {
         return;
     }
     let crates = crate::modules::crates(project);
-    if crates.is_empty() || crates.iter().any(|(_, c)| crate::work::is_warm(project, &format!("check-{}", c.package))) {
+    if crates.is_empty()
+        || crates.iter().any(|(_, c)| crate::work::is_warm(project, &format!("check-{}", c.package)))
+    {
         return;
     }
     // Built here before (a worktree started from another, a build setting changed): the checks
@@ -101,7 +106,8 @@ pub fn start_if_cold(project: &Project) {
 /// project with a UI harness (its checks render), nor while the dependency build runs: both at once
 /// would compile the same dependencies twice. Its output goes to `.nodewise/warm-checks.log`.
 pub fn checks_if_cold(project: &Project) {
-    if std::env::var_os(CHILD).is_some() || running(project).is_some() || project.rules.ui.registry.is_some() {
+    if std::env::var_os(CHILD).is_some() || running(project).is_some() || project.rules.ui.registry.is_some()
+    {
         return;
     }
     let dir = project.state_dir();
@@ -116,7 +122,9 @@ pub fn checks_if_cold(project: &Project) {
     c.args(["--project", &project.root.to_string_lossy(), "check", "--all"])
         .env(CHILD, "1")
         .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null()))
+        .stdout(
+            log.try_clone().map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null()),
+        )
         .stderr(std::process::Stdio::from(log));
     {
         use std::os::unix::process::CommandExt;
@@ -137,7 +145,10 @@ pub fn yield_to_change(project: &Project) {
     // The background index (rust-analyzer, a big slot of the queue): the change needs the slot more,
     // and its own index starts it again after.
     // A program built after the last change: this change makes it stale.
-    if let Some(pid) = std::fs::read_to_string(project.state_dir().join("after-build.pid")).ok().and_then(|s| s.trim().parse::<u64>().ok()) {
+    if let Some(pid) = std::fs::read_to_string(project.state_dir().join("after-build.pid"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
         let _ = std::fs::remove_file(project.state_dir().join("after-build.pid"));
         if alive(pid) {
             crate::timing::part("warm-up stop", || stop_group(pid));
@@ -152,7 +163,9 @@ pub fn yield_to_change(project: &Project) {
         }
     }
     let file = project.state_dir().join("warm-checks.pid");
-    let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u64>().ok()) else { return };
+    let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u64>().ok()) else {
+        return;
+    };
     let _ = std::fs::remove_file(&file);
     if !alive(pid) {
         return;
@@ -165,7 +178,10 @@ pub fn yield_to_change(project: &Project) {
 /// to do (or waits on cargo's lock for the rest) instead of building it all a second time. The
 /// next change stops it.
 pub fn build_after_change(project: &Project) {
-    if std::env::var_os(CHILD).is_some() || crate::ecma::is_js(project) || !project.root.join("Cargo.toml").is_file() {
+    if std::env::var_os(CHILD).is_some()
+        || crate::ecma::is_js(project)
+        || !project.root.join("Cargo.toml").is_file()
+    {
         return;
     }
     let queue = crate::work::queue_of(project);
@@ -207,7 +223,8 @@ fn stop_group(pid: u64) {
 fn clear(project: &Project) {
     let build = nodewise_core::config::dir(project, "warm");
     let copy = project.state_dir().join("warm");
-    if (!build.exists() && !copy.exists()) || running(project).is_some_and(|v| v["pid"] != std::process::id()) {
+    if (!build.exists() && !copy.exists()) || running(project).is_some_and(|v| v["pid"] != std::process::id())
+    {
         return;
     }
     let _ = std::fs::remove_dir_all(build);
@@ -229,7 +246,8 @@ pub fn run(project: &Project) -> Result<()> {
             let mut empty = std::collections::BTreeMap::new();
             empty.insert(format!("{}/src/lib.rs", c.dir.trim_end_matches('/')), String::new());
             let w = crate::work::prepare(project, "warm", &[], &empty)?;
-            let mut args = vec!["test", "-p", c.package.as_str(), "--no-run", "--lib", "--message-format=json"];
+            let mut args =
+                vec!["test", "-p", c.package.as_str(), "--no-run", "--lib", "--message-format=json"];
             if let Some(prof) = &project.rules.build.profile {
                 args.push("--profile");
                 args.push(prof.as_str());
@@ -243,13 +261,24 @@ pub fn run(project: &Project) -> Result<()> {
                 args.push("--no-default-features");
             }
             let kind = format!("check-{}", c.package);
-            let (out, _, _) = crate::work::run_queued(project, "build", !crate::work::is_warm(project, &kind), |big| crate::work::cargo(&w, &args, big))?;
+            let (out, _, _) =
+                crate::work::run_queued(project, "build", !crate::work::is_warm(project, &kind), |big| {
+                    crate::work::cargo(&w, &args, big)
+                })?;
             nodewise_core::builddir::after(project, "warm");
             if out.status.success() {
                 crate::work::mark_warm(project, &kind);
             } else {
                 // An empty crate that does not build yet (a design to come) is no failure here.
-                println!("{} did not build: {}", c.package, String::from_utf8_lossy(&out.stderr).lines().rev().find(|l| l.starts_with("error")).unwrap_or(""));
+                println!(
+                    "{} did not build: {}",
+                    c.package,
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .rev()
+                        .find(|l| l.starts_with("error"))
+                        .unwrap_or("")
+                );
             }
         }
         if project.rules.ui.registry.is_some() && !project.rules.ui.harness_build.is_empty() {
@@ -312,12 +341,16 @@ fn wait_timed(project: &Project) {
     let Some(v) = blocking(project) else { return };
     let begun = Instant::now();
     let started = v["started"].as_f64().unwrap_or_else(now);
-    eprintln!("nodewise: waiting for the dependency build started {:.0} s ago (`nodewise warm --status`), instead of a second cold build", now() - started);
+    eprintln!(
+        "nodewise: waiting for the dependency build started {:.0} s ago (`nodewise warm --status`), instead of a second cold build",
+        now() - started
+    );
     let mut said = Instant::now();
     while blocking(project).is_some() {
         std::thread::sleep(Duration::from_millis(500));
         if said.elapsed() > Duration::from_secs(30) {
-            let phase = read(project).and_then(|v| v["phase"].as_str().map(str::to_string)).unwrap_or_default();
+            let phase =
+                read(project).and_then(|v| v["phase"].as_str().map(str::to_string)).unwrap_or_default();
             eprintln!("nodewise: still waiting ({:.0} s): {phase}", begun.elapsed().as_secs_f64());
             said = Instant::now();
         }
@@ -339,25 +372,30 @@ pub fn too_long(project: &Project) -> Option<String> {
     let v = blocking(project)?;
     let elapsed = now() - v["started"].as_f64().unwrap_or_else(now);
     // Waited for only when it surely ends within a minute: the machine's last build took a known
-        // time and this one is within a minute of it. A first build on a machine (no time known: up to
-        // ten minutes) or one past the last one's time may have long to go.
-        // What is left, when it can be told: the last build on this machine (of any project) is a
-        // guide only while this one has not passed it.
-        let (left, said) = match machine_seconds() {
-            Some(last) if last - elapsed > 0.0 => (last - elapsed, format!("about {:.0} s left, judging by the last build on this machine", last - elapsed)),
-            Some(last) => (600.0, format!("past the last build on this machine ({last:.0} s); how long is left is not known")),
-            None => (600.0, "the first build on this machine; how long is left is not known".to_string()),
-        };
-        if left <= 60.0 {
-            return None;
-        }
+    // time and this one is within a minute of it. A first build on a machine (no time known: up to
+    // ten minutes) or one past the last one's time may have long to go.
+    // What is left, when it can be told: the last build on this machine (of any project) is a
+    // guide only while this one has not passed it.
+    let (left, said) = match machine_seconds() {
+        Some(last) if last - elapsed > 0.0 => (
+            last - elapsed,
+            format!("about {:.0} s left, judging by the last build on this machine", last - elapsed),
+        ),
+        Some(last) => (
+            600.0,
+            format!("past the last build on this machine ({last:.0} s); how long is left is not known"),
+        ),
+        None => (600.0, "the first build on this machine; how long is left is not known".to_string()),
+    };
+    if left <= 60.0 {
+        return None;
+    }
     Some(format!(
         "nodewise: the dependencies are still building ({}; started {elapsed:.0} s ago, {said}). Nothing was done. Run `nodewise warm --wait` in one call with a time limit of at least {:.0} s, then this command again.",
         v["phase"].as_str().unwrap_or(""),
         left + 60.0
     ))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -367,7 +405,8 @@ mod tests {
     /// the same.
     #[test]
     fn no_variable_stops_the_background_build() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/warm-starts");
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/warm-starts");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join(".nodewise")).unwrap();

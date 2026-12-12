@@ -50,16 +50,35 @@ pub enum Type {
     Text,
     Bool,
     None,
-    List { of: Box<Type> },
-    Map { key: Box<Type>, value: Box<Type> },
-    Option { of: Box<Type> },
-    Record { fields: Vec<(String, Type)> },
+    List {
+        of: Box<Type>,
+    },
+    Map {
+        key: Box<Type>,
+        value: Box<Type>,
+    },
+    Option {
+        of: Box<Type>,
+    },
+    Record {
+        fields: Vec<(String, Type)>,
+    },
     /// `(T, U)`: a tuple.
-    Tuple { of: Vec<Type> },
-    Enum { variants: Vec<Variant> },
-    Error { variants: Vec<Variant> },
-    Named { name: String },
-    Choice { of: Vec<Type> },
+    Tuple {
+        of: Vec<Type>,
+    },
+    Enum {
+        variants: Vec<Variant>,
+    },
+    Error {
+        variants: Vec<Variant>,
+    },
+    Named {
+        name: String,
+    },
+    Choice {
+        of: Vec<Type>,
+    },
 }
 
 impl Type {
@@ -93,25 +112,59 @@ pub enum BinOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Expr {
-    Number { value: f64 },
-    Text { value: String },
-    Bool { value: bool },
+    Number {
+        value: f64,
+    },
+    Text {
+        value: String,
+    },
+    Bool {
+        value: bool,
+    },
     None,
-    List { items: Vec<Expr> },
-    Record { fields: Vec<(String, Expr)> },
+    List {
+        items: Vec<Expr>,
+    },
+    Record {
+        fields: Vec<(String, Expr)>,
+    },
     /// `(a, b)`: a tuple.
-    Tuple { items: Vec<Expr> },
+    Tuple {
+        items: Vec<Expr>,
+    },
     /// A variable, or an enum variant with no payload: which one is decided when it is run.
-    Name { name: String },
+    Name {
+        name: String,
+    },
     /// A call of a node, an enum variant with a payload, `error(...)`, or a built-in.
-    Call { name: String, args: Vec<Expr> },
+    Call {
+        name: String,
+        args: Vec<Expr>,
+    },
     /// `x.f(a)`: the same as `f(x, a)` for a node `X.f`.
-    Method { target: Box<Expr>, name: String, args: Vec<Expr> },
+    Method {
+        target: Box<Expr>,
+        name: String,
+        args: Vec<Expr>,
+    },
     /// `x |> f(a)`: `f(x, a)`; when `f` gives none, the result is `x`.
-    Pipe { target: Box<Expr>, name: String, args: Vec<Expr> },
-    Field { target: Box<Expr>, name: String },
-    Neg { of: Box<Expr> },
-    Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
+    Pipe {
+        target: Box<Expr>,
+        name: String,
+        args: Vec<Expr>,
+    },
+    Field {
+        target: Box<Expr>,
+        name: String,
+    },
+    Neg {
+        of: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

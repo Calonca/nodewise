@@ -27,15 +27,25 @@ pub fn write(project: &Project) -> Result<()> {
         return Ok(());
     }
     let Some(reg) = &project.rules.ui.registry else {
-        bail!("`[ui] kind = \"nsh\"` needs `[ui.registry]`: `krate` (the app's crate, as code names it) and `args` (`state: crate::State`)")
+        bail!(
+            "`[ui] kind = \"nsh\"` needs `[ui.registry]`: `krate` (the app's crate, as code names it) and `args` (`state: crate::State`)"
+        )
     };
     let crates = crate::modules::crates(project);
     let Some((_, app)) = crates.iter().find(|(n, _)| *n == reg.krate) else {
-        bail!("`[ui.registry] krate = \"{}\"` is no crate of the workspace; the crates are {}", reg.krate, crates.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))
+        bail!(
+            "`[ui.registry] krate = \"{}\"` is no crate of the workspace; the crates are {}",
+            reg.krate,
+            crates.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+        )
     };
     let manifest_path = project.root.join(&app.dir).join("Cargo.toml");
-    let app_manifest: toml_edit::DocumentMut = std::fs::read_to_string(&manifest_path)?.parse().with_context(|| format!("reading {}", manifest_path.display()))?;
-    let nsh = nsh_version(&app_manifest).with_context(|| format!("{} has no `nsh-core` dependency with a version", manifest_path.display()))?;
+    let app_manifest: toml_edit::DocumentMut = std::fs::read_to_string(&manifest_path)?
+        .parse()
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let nsh = nsh_version(&app_manifest).with_context(|| {
+        format!("{} has no `nsh-core` dependency with a version", manifest_path.display())
+    })?;
     let mut manifest = MANIFEST
         .replace("__APP_PACKAGE__", &app.package)
         .replace("__APP_PATH__", &format!("../../{}", app.dir))
@@ -51,7 +61,8 @@ pub fn write(project: &Project) -> Result<()> {
         }
     }
     let dir = project.state_dir().join("harness");
-    let mut files: Vec<(String, String)> = FILES.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+    let mut files: Vec<(String, String)> =
+        FILES.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
     files.push(("Cargo.toml".into(), manifest));
     for (p, text) in files {
         let path = dir.join(&p);
@@ -134,7 +145,13 @@ const NSH: &str = "0.8.1";
 /// For an empty folder or a workspace without the app: the workspace (with a `fast` profile) and the
 /// app's crate: a library the checks build without GTK, and a program (feature `desktop`, on by
 /// default) that opens the window with `App`, the root view in it.
-fn make_app(root: &std::path::Path, app: &str, state: &str, view: Option<&str>, title: Option<&str>) -> Result<Vec<String>> {
+fn make_app(
+    root: &std::path::Path,
+    app: &str,
+    state: &str,
+    view: Option<&str>,
+    title: Option<&str>,
+) -> Result<Vec<String>> {
     let mut done = vec![];
     let ws = root.join("Cargo.toml");
     if !ws.is_file() {
@@ -212,7 +229,13 @@ fn make_app(root: &std::path::Path, app: &str, state: &str, view: Option<&str>, 
 
 /// `nodewise setup --ui nsh --app <crate> --state <Type>`: the rules for the shipped harness, and the two
 /// things the app's crate holds for it (its build script, the `nodewise_components` module).
-pub fn setup(root: &std::path::Path, app: &str, state: &str, view: Option<&str>, title: Option<&str>) -> Result<Vec<String>> {
+pub fn setup(
+    root: &std::path::Path,
+    app: &str,
+    state: &str,
+    view: Option<&str>,
+    title: Option<&str>,
+) -> Result<Vec<String>> {
     let mut done = vec![];
     // The root view's node id, with the crate: `calc_app::view::screen`.
     let mut view = view.map(|v| {
@@ -227,14 +250,22 @@ pub fn setup(root: &std::path::Path, app: &str, state: &str, view: Option<&str>,
     done.extend(made);
     let rules_path = root.join(nodewise_core::config::RULES_FILE);
     let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(&rules_path).unwrap_or_default().parse()?;
-    let ui = doc.entry("ui").or_insert(toml_edit::table()).as_table_mut().context("[ui] in nodewise.toml is not a table")?;
+    let ui = doc
+        .entry("ui")
+        .or_insert(toml_edit::table())
+        .as_table_mut()
+        .context("[ui] in nodewise.toml is not a table")?;
     ui["kind"] = toml_edit::value("nsh");
     if !ui.contains_key("pictures") {
         ui["pictures"] = toml_edit::value("pictures");
     }
     ui.remove("harness");
     ui.remove("harness_build");
-    let reg = ui.entry("registry").or_insert(toml_edit::table()).as_table_mut().context("[ui.registry] is not a table")?;
+    let reg = ui
+        .entry("registry")
+        .or_insert(toml_edit::table())
+        .as_table_mut()
+        .context("[ui.registry] is not a table")?;
     let short = state.rsplit("::").next().unwrap_or(state);
     let var = short.to_lowercase();
     // What the project says already stays (its own name for the state, say).
@@ -244,7 +275,11 @@ pub fn setup(root: &std::path::Path, app: &str, state: &str, view: Option<&str>,
     if !reg.contains_key("args") {
         reg["args"] = toml_edit::value(format!("{var}: crate::{}", state.trim_start_matches("crate::")));
     }
-    let values = reg.entry("values").or_insert(toml_edit::table()).as_table_mut().context("[ui.registry.values] is not a table")?;
+    let values = reg
+        .entry("values")
+        .or_insert(toml_edit::table())
+        .as_table_mut()
+        .context("[ui.registry.values] is not a table")?;
     if !values.contains_key(short) {
         values[short] = toml_edit::value(var.as_str());
     }
@@ -254,7 +289,8 @@ pub fn setup(root: &std::path::Path, app: &str, state: &str, view: Option<&str>,
         doc["ui"]["app"] = toml_edit::value(v.as_str());
     }
     let package = app.replace('_', "-");
-    let rust = doc.entry("rust").or_insert(toml_edit::table()).as_table_mut().context("[rust] is not a table")?;
+    let rust =
+        doc.entry("rust").or_insert(toml_edit::table()).as_table_mut().context("[rust] is not a table")?;
     let mut inline = |key: &str, pairs: &[(&str, &str)]| {
         if !rust.contains_key(key) {
             let mut t = toml_edit::InlineTable::new();
@@ -275,15 +311,24 @@ pub fn setup(root: &std::path::Path, app: &str, state: &str, view: Option<&str>,
         a.push(package.as_str());
         rust["no_default_features"] = toml_edit::value(a);
     }
-    if root.join("Cargo.toml").is_file() && std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default().contains("[profile.fast]") && doc.get("build").and_then(|b| b.get("profile")).is_none() {
+    if root.join("Cargo.toml").is_file()
+        && std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default().contains("[profile.fast]")
+        && doc.get("build").and_then(|b| b.get("profile")).is_none()
+    {
         doc["build"]["profile"] = toml_edit::value("fast");
     }
     std::fs::write(&rules_path, doc.to_string())?;
-    done.push(format!("{}: the shipped Native Shell harness for {app}, its state {state}", rules_path.display()));
+    done.push(format!(
+        "{}: the shipped Native Shell harness for {app}, its state {state}",
+        rules_path.display()
+    ));
     let project = Project::open(root)?;
     let crates = crate::modules::crates(&project);
     let Some((_, c)) = crates.iter().find(|(n, _)| n == app) else {
-        bail!("no crate `{app}` in the workspace; the crates are {}", crates.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))
+        bail!(
+            "no crate `{app}` in the workspace; the crates are {}",
+            crates.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+        )
     };
     let dir = project.root.join(&c.dir);
     let build = dir.join("build.rs");
@@ -299,9 +344,13 @@ pub fn setup(root: &std::path::Path, app: &str, state: &str, view: Option<&str>,
         )),
     }
     let lib = dir.join("src/lib.rs");
-    let src = std::fs::read_to_string(&lib).with_context(|| format!("{app} has no src/lib.rs: the harness uses the app as a library"))?;
+    let src = std::fs::read_to_string(&lib)
+        .with_context(|| format!("{app} has no src/lib.rs: the harness uses the app as a library"))?;
     if !src.contains("mod nodewise_components") {
-        std::fs::write(&lib, format!("{}{MODULE}", if src.ends_with('\n') { src.clone() } else { format!("{src}\n") }))?;
+        std::fs::write(
+            &lib,
+            format!("{}{MODULE}", if src.ends_with('\n') { src.clone() } else { format!("{src}\n") }),
+        )?;
         done.push(format!("added the `nodewise_components` module to {}", lib.display()));
     }
     done.push("the harness is written and built by the first UI check or `nodewise picture` (headless; it needs GTK 4's development files: the system's, found by pkg-config, or on Fedora unpacked once per machine into ~/.cache/nodewise/gtk-dev)".into());

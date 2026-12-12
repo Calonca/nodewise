@@ -10,9 +10,9 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::check::{Records, Status, load_records};
+use crate::index::source_files;
 use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Node};
-use crate::index::source_files;
 use nodewise_core::rust;
 
 /// One line of a diff: `" "` same, `"+"` added, `"-"` removed.
@@ -77,7 +77,11 @@ pub fn base_commit(project: &Project, base: Option<&str>) -> Result<(String, Str
     let has_project = |c: &str| git(project, &["cat-file", "-e", &format!("{c}:./nodewise.toml")]).is_ok();
     if let Some(b) = base {
         let c = git(project, &["rev-parse", "--verify", &format!("{b}^{{commit}}")])?.trim().to_string();
-        let name = if has_project(&c) { b.to_string() } else { format!("{b} (it has no nodewise project here: every node counts as new)") };
+        let name = if has_project(&c) {
+            b.to_string()
+        } else {
+            format!("{b} (it has no nodewise project here: every node counts as new)")
+        };
         return Ok((name, c));
     }
     for main in ["main", "master"] {
@@ -89,7 +93,9 @@ pub fn base_commit(project: &Project, base: Option<&str>) -> Result<(String, Str
     }
     let current = git(project, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default().trim().to_string();
     let mut best: Option<(usize, String, String)> = None;
-    for b in git(project, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).unwrap_or_default().lines() {
+    for b in
+        git(project, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).unwrap_or_default().lines()
+    {
         if b == current {
             continue;
         }
@@ -98,7 +104,10 @@ pub fn base_commit(project: &Project, base: Option<&str>) -> Result<(String, Str
         if !has_project(&mb) {
             continue;
         }
-        let ahead: usize = git(project, &["rev-list", "--count", &format!("{mb}..HEAD")]).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(usize::MAX);
+        let ahead: usize = git(project, &["rev-list", "--count", &format!("{mb}..HEAD")])
+            .ok()
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(usize::MAX);
         if best.as_ref().is_none_or(|(a, _, _)| ahead < *a) {
             best = Some((ahead, b.to_string(), mb));
         }
@@ -158,9 +167,16 @@ fn mark_of(n: &Node, records: &Records) -> (&'static str, Vec<CheckView>) {
     let checks: Vec<CheckView> = r
         .results
         .iter()
-        .map(|c| CheckView { check: c.check.clone(), text: c.text.clone(), status: c.status, ms: c.ms, message: c.message.clone() })
+        .map(|c| CheckView {
+            check: c.check.clone(),
+            text: c.text.clone(),
+            status: c.status,
+            ms: c.ms,
+            message: c.message.clone(),
+        })
         .collect();
-    let current = r.fingerprint == n.fingerprint && r.contract == n.contract.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default();
+    let current = r.fingerprint == n.fingerprint
+        && r.contract == n.contract.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default();
     if !current {
         return ("unchecked", checks);
     }
@@ -184,12 +200,29 @@ pub fn build(project: &Project, db: &Db, base: Option<&str>) -> Result<View> {
         cur_src.insert(&f.path, std::fs::read_to_string(project.root.join(&f.path)).unwrap_or_default());
     }
     let text_of = |src: &BTreeMap<&str, String>, n: &Node| -> String {
-        src.get(n.file.as_str()).and_then(|s| s.get(n.span.start_byte..n.span.end_byte)).unwrap_or("").to_string()
+        src.get(n.file.as_str())
+            .and_then(|s| s.get(n.span.start_byte..n.span.end_byte))
+            .unwrap_or("")
+            .to_string()
     };
-    let old_text = |n: &Node| -> String { old_src.get(&n.file).and_then(|s| s.get(n.span.start_byte..n.span.end_byte)).unwrap_or("").to_string() };
-    let contract_text = |n: Option<&Node>| n.and_then(|n| n.contract.as_ref()).map(|c| c.text.clone()).unwrap_or_default();
-    let mut view = View { base: base_name, base_commit: commit.clone(), contracts_changed: vec![], bodies_changed: vec![], callers_affected: vec![] };
-    let make = |n: &Node, o: Option<&Node>, group: &'static str, change: &'static str, because: Vec<String>| -> NodeView {
+    let old_text = |n: &Node| -> String {
+        old_src.get(&n.file).and_then(|s| s.get(n.span.start_byte..n.span.end_byte)).unwrap_or("").to_string()
+    };
+    let contract_text =
+        |n: Option<&Node>| n.and_then(|n| n.contract.as_ref()).map(|c| c.text.clone()).unwrap_or_default();
+    let mut view = View {
+        base: base_name,
+        base_commit: commit.clone(),
+        contracts_changed: vec![],
+        bodies_changed: vec![],
+        callers_affected: vec![],
+    };
+    let make = |n: &Node,
+                o: Option<&Node>,
+                group: &'static str,
+                change: &'static str,
+                because: Vec<String>|
+     -> NodeView {
         let (mark, checks) = mark_of(n, &records);
         NodeView {
             id: n.id.clone(),
@@ -205,7 +238,11 @@ pub fn build(project: &Project, db: &Db, base: Option<&str>) -> Result<View> {
             checks,
             callers: db.callers(&n.id).iter().map(|l| l.from.clone()).collect(),
             callees: db.callees(&n.id).iter().map(|l| l.to.clone()).collect(),
-            body_diff: if group == "affected" { vec![] } else { diff(&o.map(&old_text).unwrap_or_default(), &text_of(&cur_src, n)) },
+            body_diff: if group == "affected" {
+                vec![]
+            } else {
+                diff(&o.map(&old_text).unwrap_or_default(), &text_of(&cur_src, n))
+            },
         }
     };
     let mut contract_changed: Vec<String> = vec![];
@@ -261,7 +298,13 @@ pub fn build(project: &Project, db: &Db, base: Option<&str>) -> Result<View> {
     }
     for (id, because) in affected {
         if let Some(n) = db.node(&id) {
-            view.callers_affected.push(make(n, old.get(id.as_str()).copied(), "affected", "affected", because));
+            view.callers_affected.push(make(
+                n,
+                old.get(id.as_str()).copied(),
+                "affected",
+                "affected",
+                because,
+            ));
         }
     }
     Ok(view)
@@ -281,7 +324,11 @@ pub fn text(v: &View, full: bool) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "against {} ({})", v.base, &v.base_commit[..v.base_commit.len().min(10)]);
     let _ = writeln!(s, "marks: ✓ checks pass, ✗ a check fails, ! slow, ? not checked since the change\n");
-    for (title, list) in [("contracts changed", &v.contracts_changed), ("bodies changed", &v.bodies_changed), ("callers affected", &v.callers_affected)] {
+    for (title, list) in [
+        ("contracts changed", &v.contracts_changed),
+        ("bodies changed", &v.bodies_changed),
+        ("callers affected", &v.callers_affected),
+    ] {
         let _ = writeln!(s, "{title} ({})", list.len());
         for n in list.iter() {
             let extra = match n.change {
@@ -290,7 +337,11 @@ pub fn text(v: &View, full: bool) -> String {
                 _ if !n.because.is_empty() => {
                     let more = n.because.len().saturating_sub(3);
                     let first = n.because.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-                    if more > 0 { format!(" (reaches {first} and {more} more)") } else { format!(" (reaches {first})") }
+                    if more > 0 {
+                        format!(" (reaches {first} and {more} more)")
+                    } else {
+                        format!(" (reaches {first})")
+                    }
                 }
                 _ => String::new(),
             };
@@ -299,7 +350,10 @@ pub fn text(v: &View, full: bool) -> String {
         let _ = writeln!(s);
     }
     if !full {
-        let _ = writeln!(s, "`nodewise view --full` adds each node's contract, checks, callers, callees and body diff");
+        let _ = writeln!(
+            s,
+            "`nodewise view --full` adds each node's contract, checks, callers, callees and body diff"
+        );
         return s;
     }
     for n in v.contracts_changed.iter().chain(&v.bodies_changed).chain(&v.callers_affected) {
@@ -313,14 +367,27 @@ pub fn text(v: &View, full: bool) -> String {
         if !n.checks.is_empty() {
             let _ = writeln!(s, "checks:");
             for c in &n.checks {
-                let _ = writeln!(s, "  {} {:<11} {}{}", sym(match c.status {
-                    Status::Passed => "passed",
-                    Status::Failed => "failed",
-                    Status::Slow => "slow",
-                }), c.check, c.text, c.message.as_ref().filter(|_| c.status != Status::Passed).map(|m| format!("  — {m}")).unwrap_or_default());
+                let _ = writeln!(
+                    s,
+                    "  {} {:<11} {}{}",
+                    sym(match c.status {
+                        Status::Passed => "passed",
+                        Status::Failed => "failed",
+                        Status::Slow => "slow",
+                    }),
+                    c.check,
+                    c.text,
+                    c.message
+                        .as_ref()
+                        .filter(|_| c.status != Status::Passed)
+                        .map(|m| format!("  — {m}"))
+                        .unwrap_or_default()
+                );
             }
         }
-        let short = |ids: &[String]| ids.iter().map(|i| i.rsplit("::").next().unwrap_or(i).to_string()).collect::<Vec<_>>().join(", ");
+        let short = |ids: &[String]| {
+            ids.iter().map(|i| i.rsplit("::").next().unwrap_or(i).to_string()).collect::<Vec<_>>().join(", ")
+        };
         let _ = writeln!(s, "callers: {}", short(&n.callers));
         let _ = writeln!(s, "callees: {}", short(&n.callees));
         let changed: Vec<&Line> = n.body_diff.iter().filter(|l| l.mark != " ").collect();
@@ -341,7 +408,8 @@ mod tests {
 
     #[test]
     fn line_diff() {
-        let d: Vec<String> = diff("a\nb\nc\n", "a\nx\nc\nd\n").iter().map(|l| format!("{}{}", l.mark, l.text)).collect();
+        let d: Vec<String> =
+            diff("a\nb\nc\n", "a\nx\nc\nd\n").iter().map(|l| format!("{}{}", l.mark, l.text)).collect();
         assert_eq!(d, vec![" a", "-b", "+x", " c", "+d"]);
     }
 }

@@ -36,7 +36,11 @@ impl Harness {
         let prog = if prog_path.exists() { prog_path.to_string_lossy().into_owned() } else { prog.clone() };
         let mut cmd = Command::new(&prog);
         cmd.args(args).current_dir(&project.root);
-        Self::spawn(cmd).with_context(|| format!("starting the harness `{prog}` (build it: `nodewise check` runs `[ui] harness_build` first)"))
+        Self::spawn(cmd).with_context(|| {
+            format!(
+                "starting the harness `{prog}` (build it: `nodewise check` runs `[ui] harness_build` first)"
+            )
+        })
     }
 
     /// Starts a harness that nodewise owns: in a process group of its own, which ends with it (Xvfb and
@@ -65,7 +69,8 @@ impl Harness {
         let read = stdout.read_line(&mut first);
         let h = Harness { child, stdin, stdout, start_ms };
         read?;
-        let v: Value = serde_json::from_str(first.trim()).map_err(|_| anyhow!("the harness said `{}` instead of ready", first.trim()))?;
+        let v: Value = serde_json::from_str(first.trim())
+            .map_err(|_| anyhow!("the harness said `{}` instead of ready", first.trim()))?;
         if v["ready"] != true {
             bail!("the harness did not start: {first}");
         }
@@ -88,7 +93,8 @@ impl Harness {
         if self.stdout.read_line(&mut line)? == 0 {
             bail!("the harness stopped (on {req})");
         }
-        let v: Value = serde_json::from_str(line.trim()).with_context(|| format!("the harness answered `{}`", line.trim()))?;
+        let v: Value = serde_json::from_str(line.trim())
+            .with_context(|| format!("the harness answered `{}`", line.trim()))?;
         if v["ok"] != true {
             bail!("{}", v["error"].as_str().unwrap_or("the harness failed"));
         }
@@ -135,7 +141,10 @@ pub fn build(project: &Project) -> Result<Option<(f64, usize)>> {
     crate::nshharness::write(project)?;
     nodewise_core::builddir::before(project, "main");
     let mut env = project.build_env();
-    env.push(("NODEWISE_PROFILE".into(), project.rules.build.profile.clone().unwrap_or_else(|| "dev".into())));
+    env.push((
+        "NODEWISE_PROFILE".into(),
+        project.rules.build.profile.clone().unwrap_or_else(|| "dev".into()),
+    ));
     if project.rules.ui.registry.is_some() {
         env.push(("NODEWISE_COMPONENTS".into(), components_path(project)));
     }
@@ -154,41 +163,54 @@ pub fn build(project: &Project) -> Result<Option<(f64, usize)>> {
             let _ = std::fs::remove_file(bin.join(n));
             std::fs::copy(kept.join(n), bin.join(n))?;
         }
-        let _ = std::fs::File::options().append(true).open(kept.join(names[0])).and_then(|f| f.set_modified(std::time::SystemTime::now()));
-                crate::checking::kept_program("the UI harness");
-                nodewise_core::builddir::after(project, "main");
+        let _ = std::fs::File::options()
+            .append(true)
+            .open(kept.join(names[0]))
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        crate::checking::kept_program("the UI harness");
+        nodewise_core::builddir::after(project, "main");
         return Ok(Some((0.0, 0)));
     }
     let queue = crate::work::queue_of(project);
     let args: Vec<&str> = cmd[1..].iter().map(String::as_str).collect();
     let run = || {
-            crate::work::run_queued(project, "build harness", !crate::work::is_warm(project, "harness"), |big| {
-                let mut c = crate::work::queued(&queue, big, &cmd[0], &args);
-                c.current_dir(&project.root).envs(env.iter().map(|(k, v)| (k, v)));
-                c
-            })
-        };
-        let (mut out, mut ms, _) = run()?;
-        // The app's library without its `nodewise_components`: one built by another build in this folder
-        // (cargo names a cdylib's library without a hash, and judges it by file times). Its own units
-        // are compiled again, once.
-        let text = |o: &std::process::Output| format!("{}{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout));
-        if !out.status.success() && text(&out).contains("nodewise_components") {
-            let gone = nodewise_core::builddir::forget_members(project, "main");
-            nodewise_core::log::record(project, "harness-stale-app", json!({"removed": gone}))?;
-            eprintln!("nodewise: the harness found the app built without its components (another build in its folder); the app is compiled again");
-            let (o, m, _) = run()?;
-            out = o;
-            ms += m;
-        }
+        crate::work::run_queued(project, "build harness", !crate::work::is_warm(project, "harness"), |big| {
+            let mut c = crate::work::queued(&queue, big, &cmd[0], &args);
+            c.current_dir(&project.root).envs(env.iter().map(|(k, v)| (k, v)));
+            c
+        })
+    };
+    let (mut out, mut ms, _) = run()?;
+    // The app's library without its `nodewise_components`: one built by another build in this folder
+    // (cargo names a cdylib's library without a hash, and judges it by file times). Its own units
+    // are compiled again, once.
+    let text = |o: &std::process::Output| {
+        format!("{}{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout))
+    };
+    if !out.status.success() && text(&out).contains("nodewise_components") {
+        let gone = nodewise_core::builddir::forget_members(project, "main");
+        nodewise_core::log::record(project, "harness-stale-app", json!({"removed": gone}))?;
+        eprintln!(
+            "nodewise: the harness found the app built without its components (another build in its folder); the app is compiled again"
+        );
+        let (o, m, _) = run()?;
+        out = o;
+        ms += m;
+    }
     nodewise_core::builddir::after(project, "main");
-    nodewise_core::log::record(project, "harness-build", json!({"ms": ms as u64, "ok": out.status.success()}))?;
+    nodewise_core::log::record(
+        project,
+        "harness-build",
+        json!({"ms": ms as u64, "ok": out.status.success()}),
+    )?;
     if !out.status.success() {
         // A queue in front of the build may pass its output on stdout: the end of both, less the
         // queue's own lines.
-        let err = format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        let err =
+            format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
         let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-        let first_error = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(20));
+        let first_error =
+            lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(20));
         bail!("the harness does not build:\n{}", lines[first_error..].join("\n"));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -212,7 +234,11 @@ pub fn build(project: &Project) -> Result<Option<(f64, usize)>> {
 fn components_path(project: &Project) -> String {
     let file = nodewise_core::registry::path(project);
     let krate = project.rules.ui.registry.as_ref().map(|r| r.krate.clone()).unwrap_or_default();
-    let dir = crate::modules::crates(project).into_iter().map(|(_, c)| c).find(|c| c.package.replace('-', "_") == krate).map(|c| c.dir);
+    let dir = crate::modules::crates(project)
+        .into_iter()
+        .map(|(_, c)| c)
+        .find(|c| c.package.replace('-', "_") == krate)
+        .map(|c| c.dir);
     match (dir, file.strip_prefix(&project.root)) {
         (Some(d), Ok(rel)) => {
             let ups = d.trim_matches('/').split('/').filter(|p| !p.is_empty()).count();
@@ -228,8 +254,14 @@ fn prune_kept(dir: &std::path::PathBuf, limit: u64) {
     let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
         .flatten()
         .map(|e| {
-            let files: Vec<std::fs::Metadata> = std::fs::read_dir(e.path()).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).collect();
-            let newest = files.iter().filter_map(|m| m.modified().ok()).max().unwrap_or(std::time::UNIX_EPOCH);
+            let files: Vec<std::fs::Metadata> = std::fs::read_dir(e.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|f| f.metadata().ok())
+                .collect();
+            let newest =
+                files.iter().filter_map(|m| m.modified().ok()).max().unwrap_or(std::time::UNIX_EPOCH);
             (newest, files.iter().map(|m| m.len()).sum(), e.path())
         })
         .collect();
@@ -365,7 +397,8 @@ fn walk<'a>(t: &'a Value, out: &mut Vec<&'a Value>) {
 }
 
 fn label_matches(have: &str, want: &str) -> bool {
-    have.trim() == want.trim() || have.split_whitespace().collect::<Vec<_>>() == want.split_whitespace().collect::<Vec<_>>()
+    have.trim() == want.trim()
+        || have.split_whitespace().collect::<Vec<_>>() == want.split_whitespace().collect::<Vec<_>>()
 }
 
 /// Whether the tree shows the element: `button("7")`, `text("= 5")`, `list(3)`, `row`.
@@ -382,7 +415,9 @@ fn shows(tree: &Value, e: &Elem) -> bool {
             Some(V::Num(n)) if e.kind == "list" => {
                 x["items"].as_f64().or_else(|| x["children"].as_array().map(|c| c.len() as f64)) == Some(n)
             }
-            Some(V::Num(n)) => x["label"].as_str().is_some_and(|l| label_matches(l, &nodewise_contract::format_number(n))),
+            Some(V::Num(n)) => {
+                x["label"].as_str().is_some_and(|l| label_matches(l, &nodewise_contract::format_number(n)))
+            }
             Some(_) => false,
         }
     })
@@ -396,27 +431,41 @@ fn layout_problems(project: &Project, tree: &Value, stage: &Value) -> Vec<String
         let a = x["bounds"].as_array()?;
         Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?, a.get(3)?.as_f64()?])
     };
-    let name = |x: &Value| format!("{}({})", x["kind"].as_str().unwrap_or("?"), x["label"].as_str().unwrap_or(""));
+    let name =
+        |x: &Value| format!("{}({})", x["kind"].as_str().unwrap_or("?"), x["label"].as_str().unwrap_or(""));
     fn inside(p: [f64; 4], c: [f64; 4]) -> bool {
-        c[0] + 0.5 >= p[0] && c[1] + 0.5 >= p[1] && c[0] + c[2] <= p[0] + p[2] + 0.5 && c[1] + c[3] <= p[1] + p[3] + 0.5
+        c[0] + 0.5 >= p[0]
+            && c[1] + 0.5 >= p[1]
+            && c[0] + c[2] <= p[0] + p[2] + 0.5
+            && c[1] + c[3] <= p[1] + p[3] + 0.5
     }
     // `within`: the box the element must lie in, and its name (its parent's, or for an overlay
     // the stage's).
     #[allow(clippy::too_many_arguments)]
-    fn check(x: &Value, within: ([f64; 4], String), stage: &([f64; 4], String), rules_inside: bool, out: &mut Vec<String>, b: &dyn Fn(&Value) -> Option<[f64; 4]>, name: &dyn Fn(&Value) -> String) {
+    fn check(
+        x: &Value,
+        within: ([f64; 4], String),
+        stage: &([f64; 4], String),
+        rules_inside: bool,
+        out: &mut Vec<String>,
+        b: &dyn Fn(&Value) -> Option<[f64; 4]>,
+        name: &dyn Fn(&Value) -> String,
+    ) {
         let Some(pb) = b(x) else { return };
         // A box of no size (a wrapper of an overlay) passes its own box down.
         let mine = if pb[2] > 0.0 && pb[3] > 0.0 { (pb, name(x)) } else { within };
         let Some(cs) = x["children"].as_array() else { return };
         let boxes: Vec<Option<[f64; 4]>> = cs.iter().map(b).collect();
         let overlaps = |a: [f64; 4], c: [f64; 4]| {
-            (a[0] + a[2]).min(c[0] + c[2]) - a[0].max(c[0]) > 0.5 && (a[1] + a[3]).min(c[1] + c[3]) - a[1].max(c[1]) > 0.5
+            (a[0] + a[2]).min(c[0] + c[2]) - a[0].max(c[0]) > 0.5
+                && (a[1] + a[3]).min(c[1] + c[3]) - a[1].max(c[1]) > 0.5
         };
         for (i, c) in cs.iter().enumerate() {
             let Some(cb) = boxes[i] else { continue };
             // Children in the flow never overlap one another: one that does lies over the others
             // (an absolute overlay, a dropdown), and is checked against the stage.
-            let overlay = x["kind"] != "list" && boxes.iter().enumerate().any(|(j, o)| j != i && o.is_some_and(|o| overlaps(cb, o)));
+            let overlay = x["kind"] != "list"
+                && boxes.iter().enumerate().any(|(j, o)| j != i && o.is_some_and(|o| overlaps(cb, o)));
             let (bx, bname) = if overlay { stage.clone() } else { mine.clone() };
             // A list scrolls: its items may lie outside it.
             if rules_inside && x["kind"] != "list" && cb[2] > 0.0 && cb[3] > 0.0 && !inside(bx, cb) {
@@ -427,14 +476,18 @@ fn layout_problems(project: &Project, tree: &Value, stage: &Value) -> Vec<String
             check(c, pass, stage, rules_inside, out, b, name);
         }
     }
-    let stage_box = stage.as_array().and_then(|a| Some([0.0, 0.0, a.first()?.as_f64()?, a.get(1)?.as_f64()?])).or_else(|| b(tree));
+    let stage_box = stage
+        .as_array()
+        .and_then(|a| Some([0.0, 0.0, a.first()?.as_f64()?, a.get(1)?.as_f64()?]))
+        .or_else(|| b(tree));
     if let Some(sb) = stage_box {
         let stage = (sb, "the stage".to_string());
         check(tree, stage.clone(), &stage, rules.inside_parent, &mut out, &b, &name);
     }
     let mut all = vec![];
     walk(tree, &mut all);
-    let buttons: Vec<(&Value, [f64; 4])> = all.iter().filter(|x| x["kind"] == "button").filter_map(|x| Some((*x, b(x)?))).collect();
+    let buttons: Vec<(&Value, [f64; 4])> =
+        all.iter().filter(|x| x["kind"] == "button").filter_map(|x| Some((*x, b(x)?))).collect();
     if let Some(min) = rules.min_button {
         for (x, bb) in &buttons {
             if bb[2] + 0.5 < min || bb[3] + 0.5 < min {
@@ -471,7 +524,10 @@ fn result(n: &Node, check: &str, text: &str, ok: Result<(), String>, ms: f64) ->
 /// A UI example's picture: named by its text, so moving the example in its contract keeps it.
 fn picture_name(ex: &UiExample) -> String {
     let text = ex.to_string();
-    format!("{}.png", &blake3::hash(text.split_whitespace().collect::<Vec<_>>().join(" ").as_bytes()).to_hex()[..12])
+    format!(
+        "{}.png",
+        &blake3::hash(text.split_whitespace().collect::<Vec<_>>().join(" ").as_bytes()).to_hex()[..12]
+    )
 }
 
 /// A component's folder of pictures, under `base`: its module path and name
@@ -491,7 +547,11 @@ fn picture_path(project: &Project, n: &Node, ex: &UiExample) -> PathBuf {
     if !p.exists() {
         // Kept as nodewise kept them before: under the name alone, or under the example's line.
         let flat = base.join(&n.name);
-        for old in [flat.join(picture_name(ex)), flat.join(format!("{}.png", ex.line)), dir.join(format!("{}.png", ex.line))] {
+        for old in [
+            flat.join(picture_name(ex)),
+            flat.join(format!("{}.png", ex.line)),
+            dir.join(format!("{}.png", ex.line)),
+        ] {
             if old.is_file() {
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = std::fs::rename(&old, &p);
@@ -511,7 +571,9 @@ fn json_value(v: &Value) -> V {
         Value::Number(n) => V::Num(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => V::Str(s.clone()),
         Value::Array(a) => V::List(a.iter().map(json_value).collect()),
-        Value::Object(o) => V::Struct(String::new(), o.iter().map(|(k, v)| (k.clone(), json_value(v))).collect()),
+        Value::Object(o) => {
+            V::Struct(String::new(), o.iter().map(|(k, v)| (k.clone(), json_value(v))).collect())
+        }
     }
 }
 
@@ -539,11 +601,13 @@ fn standin_spec(c: &Contract, min_button: Option<f64>) -> Value {
     };
     for ex in &c.ui {
         let emits = ex.outcomes.iter().find_map(|o| match o {
-            Outcome::Emits { event, args } => Some(json!({"event": event, "value": args.first().and_then(literal).map(|v| match v {
-                V::Str(s) => json!(s),
-                V::Num(n) => json!(n),
-                v => json!(v.to_string()),
-            })})),
+            Outcome::Emits { event, args } => {
+                Some(json!({"event": event, "value": args.first().and_then(literal).map(|v| match v {
+                    V::Str(s) => json!(s),
+                    V::Num(n) => json!(n),
+                    v => json!(v.to_string()),
+                })}))
+            }
             _ => None,
         });
         let last = ex.events.len().saturating_sub(1);
@@ -573,13 +637,17 @@ fn standin_spec(c: &Contract, min_button: Option<f64>) -> Value {
         }
     }
     // Items live in a list (the harness reads a list's children as items): all of them in one.
-    let items: Vec<Value> = elements.iter().filter(|e| e["kind"] == "item").map(|e| {
-        let mut i = json!({"label": e["label"].clone()});
-        if let Some(em) = e.get("emits") {
-            i["emits"] = em.clone();
-        }
-        i
-    }).collect();
+    let items: Vec<Value> = elements
+        .iter()
+        .filter(|e| e["kind"] == "item")
+        .map(|e| {
+            let mut i = json!({"label": e["label"].clone()});
+            if let Some(em) = e.get("emits") {
+                i["emits"] = em.clone();
+            }
+            i
+        })
+        .collect();
     elements.retain(|e| e["kind"] != "item");
     if !items.is_empty() {
         elements.push(json!({"kind": "list", "items": items}));
@@ -598,12 +666,22 @@ fn whole(project: &Project, n: &Node, ex: &UiExample) -> bool {
 /// One UI example against the harness.
 /// Renders `n` in the example's box and state, then plays its events: the harness's last answer
 /// and the slowest step's time, or why it could not.
-fn play(h: &mut Harness, project: &Project, n: &Node, c: &Contract, ex: &UiExample, stand_in: bool) -> Result<(Value, f64), String> {
+fn play(
+    h: &mut Harness,
+    project: &Project,
+    n: &Node,
+    c: &Contract,
+    ex: &UiExample,
+    stand_in: bool,
+) -> Result<(Value, f64), String> {
     let mut req = render_req(project, n);
     if stand_in {
         req = json!({"op": "render", "standin": standin_spec(c, project.rules.layout.min_button)});
         if ex.outcomes.iter().any(|o| matches!(o, Outcome::Then { .. })) || ex.state.is_some() {
-            return Err("no body yet: a stand-in has no state, so `state` and `then` wait for the real component".into());
+            return Err(
+                "no body yet: a stand-in has no state, so `state` and `then` wait for the real component"
+                    .into(),
+            );
         }
     } else if let Some(s) = &ex.state {
         match state_calls(s) {
@@ -642,7 +720,11 @@ fn play(h: &mut Harness, project: &Project, n: &Node, c: &Contract, ex: &UiExamp
             Ok(a) => {
                 ms = ms.max(a["ms"].as_f64().unwrap_or(0.0));
                 if let Some(p) = a["panicked"].as_str() {
-                    return Err(format!("the {} event's handler panicked: {}", ev.kind, panic_note(project, p)));
+                    return Err(format!(
+                        "the {} event's handler panicked: {}",
+                        ev.kind,
+                        panic_note(project, p)
+                    ));
                 }
                 ans = a;
             }
@@ -652,21 +734,35 @@ fn play(h: &mut Harness, project: &Project, n: &Node, c: &Contract, ex: &UiExamp
     Ok((ans, ms))
 }
 
-fn run_example(h: &mut Harness, project: &Project, n: &Node, c: &Contract, ex: &UiExample, approve: bool) -> Vec<CheckResult> {
+fn run_example(
+    h: &mut Harness,
+    project: &Project,
+    n: &Node,
+    c: &Contract,
+    ex: &UiExample,
+    approve: bool,
+) -> Vec<CheckResult> {
     let mut out = vec![];
     let check = format!("ui {}", ex.line);
     let text = format!("{} {ex}", if ex.recorded { "recorded" } else { "example" });
     let limit = project.rules.limits.render_ms as f64;
-    let stand_in = std::fs::read_to_string(project.root.join(&n.file)).is_ok_and(|src| crate::standin::has_no_body(&src, n));
+    let stand_in = std::fs::read_to_string(project.root.join(&n.file))
+        .is_ok_and(|src| crate::standin::has_no_body(&src, n));
     let (ans, ms) = match play(h, project, n, c, ex, stand_in) {
         Ok(x) => x,
         Err(e) => {
-                    // Its picture is still a check, not taken, with the example's reason (one waiting for a body
-                                // waits too): the total does not move with a failure.
-                                out.push(result(n, &format!("picture {}", ex.line), "the picture of this state", Err(format!("not taken: the example did not play: {e}")), 0.0));
-                                out.push(result(n, &check, &text, Err(e), 0.0));
-                    return out;
-                }
+            // Its picture is still a check, not taken, with the example's reason (one waiting for a body
+            // waits too): the total does not move with a failure.
+            out.push(result(
+                n,
+                &format!("picture {}", ex.line),
+                "the picture of this state",
+                Err(format!("not taken: the example did not play: {e}")),
+                0.0,
+            ));
+            out.push(result(n, &check, &text, Err(e), 0.0));
+            return out;
+        }
     };
     let tree = &ans["tree"];
     let mut problems = vec![];
@@ -718,7 +814,8 @@ fn run_example(h: &mut Harness, project: &Project, n: &Node, c: &Contract, ex: &
     if !layout.is_empty() {
         problems.push(format!("layout: {}", layout.join("; ")));
     }
-    let mut r = result(n, &check, &text, if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }, ms);
+    let mut r =
+        result(n, &check, &text, if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }, ms);
     if r.status == Status::Passed && ms > limit {
         r.status = Status::Slow;
         r.message = Some(format!("render {ms:.1} ms, the limit is {limit} ms"));
@@ -797,7 +894,14 @@ enum Kept {
     Changed,
 }
 
-fn picture_verdict(example_failed: bool, stand_in: bool, blank: bool, approve: bool, approved: Option<&[u8]>, new: &[u8]) -> Kept {
+fn picture_verdict(
+    example_failed: bool,
+    stand_in: bool,
+    blank: bool,
+    approve: bool,
+    approved: Option<&[u8]>,
+    new: &[u8],
+) -> Kept {
     if example_failed {
         Kept::NotApproved
     } else if blank {
@@ -844,14 +948,22 @@ fn size_check(h: &mut Harness, project: &Project, n: &Node, c: &Contract) -> Opt
             };
             let calls = match state_calls(state) {
                 Ok(calls) => calls,
-                Err(e2) => return Some(result(n, "size", &text, Err(format!("render failed: {e}; and {e2}")), 0.0)),
+                Err(e2) => {
+                    return Some(result(n, "size", &text, Err(format!("render failed: {e}; and {e2}")), 0.0));
+                }
             };
             let mut req = render_req(project, n);
             req["state"] = Value::Array(calls);
             match h.ask(&req) {
                 Ok(a) => a,
                 Err(e2) => {
-                    return Some(result(n, "size", &text, Err(format!("render failed: {e}; in the state `{state}`: {e2}")), 0.0));
+                    return Some(result(
+                        n,
+                        "size",
+                        &text,
+                        Err(format!("render failed: {e}; in the state `{state}`: {e2}")),
+                        0.0,
+                    ));
                 }
             }
         }
@@ -864,7 +976,13 @@ fn size_check(h: &mut Harness, project: &Project, n: &Node, c: &Contract) -> Opt
     if !size.height.fits(hh) {
         problems.push(format!("its height is {hh:.0}"));
     }
-    Some(result(n, "size", &text, if problems.is_empty() { Ok(()) } else { Err(problems.join(", ")) }, ans["ms"].as_f64().unwrap_or(0.0)))
+    Some(result(
+        n,
+        "size",
+        &text,
+        if problems.is_empty() { Ok(()) } else { Err(problems.join(", ")) },
+        ans["ms"].as_f64().unwrap_or(0.0),
+    ))
 }
 
 fn dim_text(d: Dim) -> String {
@@ -872,7 +990,9 @@ fn dim_text(d: Dim) -> String {
         Dim::Fill => "fill".into(),
         Dim::Px { value } => nodewise_contract::format_number(value),
         Dim::Min { value } => format!("min {}", nodewise_contract::format_number(value)),
-        Dim::Range { lo, hi } => format!("{}..{}", nodewise_contract::format_number(lo), nodewise_contract::format_number(hi)),
+        Dim::Range { lo, hi } => {
+            format!("{}..{}", nodewise_contract::format_number(lo), nodewise_contract::format_number(hi))
+        }
     }
 }
 
@@ -897,7 +1017,8 @@ pub fn run(project: &Project, db: &Db, nodes: &[String], approve: bool) -> Resul
     let own_marker = project.state_dir().join("built").join("harness-own");
     let own_changed = std::fs::read_to_string(&own_marker).ok().as_deref() != Some(own_key.as_str());
     let built = build(project)?;
-    let _ = std::fs::create_dir_all(own_marker.parent().unwrap()).and_then(|_| std::fs::write(&own_marker, &own_key));
+    let _ = std::fs::create_dir_all(own_marker.parent().unwrap())
+        .and_then(|_| std::fs::write(&own_marker, &own_key));
     let mut h = Harness::start(project)?;
     let mut out = vec![];
     if let Some((ms, deps)) = built {
@@ -907,7 +1028,10 @@ pub fn run(project: &Project, db: &Db, nodes: &[String], approve: bool) -> Resul
         }
         if own_changed && deps == 0 && ms > project.rules.limits.rebuild_ms as f64 {
             r.status = Status::Passed;
-            r.message = Some(format!("{:.1} s, after a change to the harness, a build file or nodewise's list of components and methods (not held to the limit)", ms / 1000.0));
+            r.message = Some(format!(
+                "{:.1} s, after a change to the harness, a build file or nodewise's list of components and methods (not held to the limit)",
+                ms / 1000.0
+            ));
         }
         out.push(r);
     }
@@ -923,7 +1047,8 @@ pub fn run(project: &Project, db: &Db, nodes: &[String], approve: bool) -> Resul
         if n.kind != Kind::Component && n.kind != Kind::Function {
             continue;
         }
-        let stand_in = std::fs::read_to_string(project.root.join(&n.file)).is_ok_and(|src| crate::standin::has_no_body(&src, n));
+        let stand_in = std::fs::read_to_string(project.root.join(&n.file))
+            .is_ok_and(|src| crate::standin::has_no_body(&src, n));
         if stand_in {
             // A stand-in takes its declared size by construction: nothing to measure.
         } else if let Some(r) = size_check(&mut h, project, n, c) {
@@ -976,7 +1101,9 @@ pub fn app_component<'a>(project: &Project, db: &'a Db) -> Result<&'a Node> {
     let roots: Vec<&Node> = comps
         .iter()
         .copied()
-        .filter(|n| !db.callers(&n.id).iter().any(|l| db.node(&l.from).is_some_and(|f| f.kind == Kind::Component)))
+        .filter(|n| {
+            !db.callers(&n.id).iter().any(|l| db.node(&l.from).is_some_and(|f| f.kind == Kind::Component))
+        })
         .collect();
     match roots.as_slice() {
         [one] => Ok(one),
@@ -995,15 +1122,22 @@ pub fn pictures(project: &Project, db: &Db, n: &Node, lines: &[String]) -> Resul
     nodewise_core::registry::write(project, db)?;
     build(project)?;
     let c = n.contract.as_ref().and_then(|c| parse_contract(&c.text).ok()).unwrap_or_default();
-    let stand_in = std::fs::read_to_string(project.root.join(&n.file)).is_ok_and(|src| crate::standin::has_no_body(&src, n));
+    let stand_in = std::fs::read_to_string(project.root.join(&n.file))
+        .is_ok_and(|src| crate::standin::has_no_body(&src, n));
     let dir = project.state_dir().join("pictures").join("app");
     std::fs::create_dir_all(&dir)?;
     let mut h = Harness::start(project)?;
     let mut out = vec![];
     let lines: Vec<String> = if lines.is_empty() { vec![String::new()] } else { lines.to_vec() };
     for (i, line) in lines.iter().enumerate() {
-        let text = format!("contract picture\nexample {} hides text(\"nodewise: nothing\")", line.trim().trim_start_matches("example").trim());
-        let ex = match parse_contract(&text).map_err(|e| e.to_string()).and_then(|c| c.ui.into_iter().next().ok_or_else(|| "not a UI example".to_string())) {
+        let text = format!(
+            "contract picture\nexample {} hides text(\"nodewise: nothing\")",
+            line.trim().trim_start_matches("example").trim()
+        );
+        let ex = match parse_contract(&text)
+            .map_err(|e| e.to_string())
+            .and_then(|c| c.ui.into_iter().next().ok_or_else(|| "not a UI example".to_string()))
+        {
             Ok(ex) => ex,
             Err(e) => {
                 out.push(Picture { line: line.clone(), path: Err(format!("`{line}` does not read as a UI example's start ({e}); write it as `[at W x H] [state <expr>] [on click(button(\"2\")), ...]`")), notes: vec![] });
@@ -1020,10 +1154,17 @@ pub fn pictures(project: &Project, db: &Db, n: &Node, lines: &[String]) -> Resul
         let notes = layout_problems(project, &ans["tree"], &ans["stage"]);
         let name = format!("{}-{}-{}", n.name, i + 1, &picture_name(&ex)[..8]);
         let path = dir.join(format!("{name}.png"));
-        let got = h.ask(&json!({"op": "picture", "path": path, "whole": whole(project, n, &ex)})).map_err(|e| format!("no picture: {e}")).and_then(|_| {
-            let bytes = std::fs::read(&path).unwrap_or_default();
-            if nodewise_core::registry::blank(&bytes) { Err("the picture is one color: nothing is drawn in this state".to_string()) } else { Ok(path.clone()) }
-        });
+        let got = h
+            .ask(&json!({"op": "picture", "path": path, "whole": whole(project, n, &ex)}))
+            .map_err(|e| format!("no picture: {e}"))
+            .and_then(|_| {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                if nodewise_core::registry::blank(&bytes) {
+                    Err("the picture is one color: nothing is drawn in this state".to_string())
+                } else {
+                    Ok(path.clone())
+                }
+            });
         out.push(Picture { line: line.clone(), path: got, notes });
     }
     h.stop();
@@ -1039,11 +1180,19 @@ mod picture_tests {
         // The first picture of a state, and `--approve`, keep it only when its example passed.
         assert_eq!(picture_verdict(true, false, false, false, None, b"p"), Kept::NotApproved);
         assert_eq!(picture_verdict(true, false, false, true, Some(b"o"), b"p"), Kept::NotApproved);
-        assert_eq!(picture_verdict(true, false, true, false, Some(b"o"), b"p"), Kept::NotApproved, "nor is an approved one removed");
+        assert_eq!(
+            picture_verdict(true, false, true, false, Some(b"o"), b"p"),
+            Kept::NotApproved,
+            "nor is an approved one removed"
+        );
         assert_eq!(picture_verdict(false, false, false, false, None, b"p"), Kept::Approve);
         assert_eq!(picture_verdict(false, false, false, false, Some(b"p"), b"p"), Kept::Same);
         assert_eq!(picture_verdict(false, false, false, false, Some(b"o"), b"p"), Kept::Changed);
-        assert_eq!(picture_verdict(false, false, false, true, Some(b"p"), b"p"), Kept::Same, "an approve run keeps an unchanged one as it is");
+        assert_eq!(
+            picture_verdict(false, false, false, true, Some(b"p"), b"p"),
+            Kept::Same,
+            "an approve run keeps an unchanged one as it is"
+        );
         assert_eq!(picture_verdict(false, false, false, true, Some(b"o"), b"p"), Kept::Approve);
     }
 }
@@ -1054,18 +1203,23 @@ mod owned_tests {
 
     /// Whether a process is gone (a zombie waiting for its reaper counts as gone).
     fn gone(pid: &str) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')))
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map_or(true, |s| s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')))
     }
 
     #[test]
     fn what_a_harness_starts_ends_with_it() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/harness-group");
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/harness-group");
         std::fs::create_dir_all(&dir).unwrap();
         let pidfile = dir.join("pid");
         let _ = std::fs::remove_file(&pidfile);
         // A harness that starts a child of its own (as it starts Xvfb) and never stops by itself.
         let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(format!("sleep 300 & echo $! > {}; echo '{{\"ready\": true}}'; exec sleep 300", pidfile.display()));
+        cmd.arg("-c").arg(format!(
+            "sleep 300 & echo $! > {}; echo '{{\"ready\": true}}'; exec sleep 300",
+            pidfile.display()
+        ));
         let h = Harness::spawn(cmd).unwrap();
         let child = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
         assert!(!gone(&child));

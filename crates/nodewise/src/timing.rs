@@ -61,7 +61,11 @@ pub fn add(part: &'static str, took: Duration) {
 /// Adds to a part's total only.
 fn credit(part: &'static str, took: Duration) {
     let main = *MAIN.lock().unwrap();
-    let mut p = if main.is_some_and(|m| m != std::thread::current().id()) { BACKGROUND.lock().unwrap() } else { PARTS.lock().unwrap() };
+    let mut p = if main.is_some_and(|m| m != std::thread::current().id()) {
+        BACKGROUND.lock().unwrap()
+    } else {
+        PARTS.lock().unwrap()
+    };
     match p.iter_mut().find(|(n, _)| *n == part) {
         Some((_, d)) => *d += took,
         None => p.push((part, took)),
@@ -94,20 +98,44 @@ pub fn line() -> Option<String> {
         return None;
     }
     let fine = total < Duration::from_secs(1);
-    let (least, other_least) = if fine { (Duration::from_millis(10), Duration::from_millis(10)) } else { (Duration::from_millis(50), Duration::from_millis(100)) };
+    let (least, other_least) = if fine {
+        (Duration::from_millis(10), Duration::from_millis(10))
+    } else {
+        (Duration::from_millis(50), Duration::from_millis(100))
+    };
     let counted: Duration = parts.iter().map(|(_, d)| *d).sum();
     if let Some(rest) = total.checked_sub(counted).filter(|r| *r >= other_least) {
         parts.push(("other", rest));
     }
     parts.retain(|(_, d)| *d >= least);
     parts.sort_by_key(|p| std::cmp::Reverse(p.1));
-    let mut list: Vec<String> = parts.iter().map(|(n, d)| if fine { format!("{n} {:.2}", d.as_secs_f64()) } else { format!("{n} {:.1}", d.as_secs_f64()) }).collect();
+    let mut list: Vec<String> =
+        parts
+            .iter()
+            .map(|(n, d)| {
+                if fine {
+                    format!("{n} {:.2}", d.as_secs_f64())
+                } else {
+                    format!("{n} {:.1}", d.as_secs_f64())
+                }
+            })
+            .collect();
     // Beside it, not in it: what ran on other threads.
-    let bg: Vec<String> = BACKGROUND.lock().unwrap().iter().filter(|(_, d)| *d >= least).map(|(n, d)| format!("{n} {:.1}", d.as_secs_f64())).collect();
+    let bg: Vec<String> = BACKGROUND
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, d)| *d >= least)
+        .map(|(n, d)| format!("{n} {:.1}", d.as_secs_f64()))
+        .collect();
     if !bg.is_empty() {
         list.push(format!("in parallel: {}", bg.join(", ")));
     }
-    Some(if fine { format!("time: {:.2} s ({})", total.as_secs_f64(), list.join(", ")) } else { format!("time: {:.1} s ({})", total.as_secs_f64(), list.join(", ")) })
+    Some(if fine {
+        format!("time: {:.2} s ({})", total.as_secs_f64(), list.join(", "))
+    } else {
+        format!("time: {:.1} s ({})", total.as_secs_f64(), list.join(", "))
+    })
 }
 
 /// The same as JSON: `{"seconds": 9.5, "parts": {"build checks": 7.6, ..., "other": 0.4},
@@ -118,9 +146,11 @@ pub fn json() -> Option<serde_json::Value> {
     let r = |d: Duration| serde_json::json!((d.as_secs_f64() * 100.0).round() / 100.0);
     let own = PARTS.lock().unwrap().clone();
     let counted: Duration = own.iter().map(|(_, d)| *d).sum();
-    let mut parts: serde_json::Map<String, serde_json::Value> = own.iter().map(|(n, d)| (n.to_string(), r(*d))).collect();
+    let mut parts: serde_json::Map<String, serde_json::Value> =
+        own.iter().map(|(n, d)| (n.to_string(), r(*d))).collect();
     parts.insert("other".into(), r(total.saturating_sub(counted)));
-    let background: serde_json::Map<String, serde_json::Value> = BACKGROUND.lock().unwrap().iter().map(|(n, d)| (n.to_string(), r(*d))).collect();
+    let background: serde_json::Map<String, serde_json::Value> =
+        BACKGROUND.lock().unwrap().iter().map(|(n, d)| (n.to_string(), r(*d))).collect();
     Some(serde_json::json!({"seconds": r(total), "parts": parts, "background": background}))
 }
 

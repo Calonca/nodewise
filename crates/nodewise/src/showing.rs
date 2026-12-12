@@ -33,14 +33,23 @@ fn code(src: &str, n: &Node) -> String {
     let head = crate::work::head_start(src, n);
     let start = src[..head].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let text = &src[start..n.span.end_byte];
-    let indent = text.lines().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
-    text.lines().map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() }).collect::<Vec<_>>().join("\n")
+    let indent = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    text.lines()
+        .map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn checks_of(project: &Project, n: &Node) -> Value {
     let records = load_records(project);
     let Some(r) = records.get(&n.id) else { return json!({"state": "never checked"}) };
-    let current = r.fingerprint == n.fingerprint && r.contract == n.contract.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default();
+    let current = r.fingerprint == n.fingerprint
+        && r.contract == n.contract.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default();
     let passed = r.results.iter().filter(|c| c.status == Status::Passed).count();
     let not: Vec<Value> = r
         .results
@@ -73,7 +82,12 @@ pub fn node_outline(src: &str, n: &Node) -> String {
         }
     }
 
-    fn collect_outline(src: &str, node: tree_sitter::Node, depth: usize, out: &mut Vec<(usize, usize, String)>) {
+    fn collect_outline(
+        src: &str,
+        node: tree_sitter::Node,
+        depth: usize,
+        out: &mut Vec<(usize, usize, String)>,
+    ) {
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             let sline = child.start_position().row + 1;
@@ -90,14 +104,17 @@ pub fn node_outline(src: &str, n: &Node) -> String {
                 "match_expression" => {
                     if let Some(body) = child.child_by_field_name("body") {
                         let mut c2 = body.walk();
-                        let arms: Vec<tree_sitter::Node> = body.named_children(&mut c2).filter(|x| x.kind() == "match_arm").collect();
+                        let arms: Vec<tree_sitter::Node> =
+                            body.named_children(&mut c2).filter(|x| x.kind() == "match_arm").collect();
                         if arms.len() >= 4 || span >= 20 {
                             for arm in arms {
                                 let a_s = arm.start_position().row + 1;
                                 let a_e = arm.end_position().row + 1;
                                 let pat = arm
                                     .child_by_field_name("pattern")
-                                    .map(|p| src[p.byte_range()].split_whitespace().collect::<Vec<_>>().join(" "))
+                                    .map(|p| {
+                                        src[p.byte_range()].split_whitespace().collect::<Vec<_>>().join(" ")
+                                    })
                                     .unwrap_or_else(|| head_label(src, arm));
                                 let pat = if pat.chars().count() > 74 {
                                     format!("{}...", pat.chars().take(71).collect::<String>())
@@ -116,7 +133,10 @@ pub fn node_outline(src: &str, n: &Node) -> String {
                 "if_expression" | "for_expression" | "while_expression" | "loop_expression" => {
                     if span >= 12 && depth < 3 {
                         out.push((sline, eline, head_label(src, child)));
-                        if let Some(b) = child.child_by_field_name("consequence").or_else(|| child.child_by_field_name("body")) {
+                        if let Some(b) = child
+                            .child_by_field_name("consequence")
+                            .or_else(|| child.child_by_field_name("body"))
+                        {
                             collect_outline(src, b, depth + 1, out);
                         }
                     }
@@ -146,12 +166,18 @@ pub fn node_outline(src: &str, n: &Node) -> String {
         }
     }
 
-    if let Some(root_item) = tree.root_node().descendant_for_byte_range(n.body.start_byte, n.body.end_byte.min(src.len())) {
+    if let Some(root_item) =
+        tree.root_node().descendant_for_byte_range(n.body.start_byte, n.body.end_byte.min(src.len()))
+    {
         collect_outline(src, root_item, 0, &mut entries);
     }
 
     let mut s = String::new();
-    let _ = writeln!(s, "outline ({total_lines} lines; `nodewise show {}:A-B`, `--match <text>`, or `--body`):", n.id);
+    let _ = writeln!(
+        s,
+        "outline ({total_lines} lines; `nodewise show {}:A-B`, `--match <text>`, or `--body`):",
+        n.id
+    );
     if entries.is_empty() {
         // Fallback: print line chunks / top comments every ~30 lines.
         let lines: Vec<&str> = text.lines().collect();
@@ -159,7 +185,12 @@ pub fn node_outline(src: &str, n: &Node) -> String {
             if i == 0 || i % 25 == 0 || l.trim_start().starts_with("// ") {
                 let t = l.trim();
                 if !t.is_empty() {
-                    let _ = writeln!(s, "  {:>4}  {}", n.span.start_line + i, t.chars().take(80).collect::<String>());
+                    let _ = writeln!(
+                        s,
+                        "  {:>4}  {}",
+                        n.span.start_line + i,
+                        t.chars().take(80).collect::<String>()
+                    );
                 }
             }
         }
@@ -174,7 +205,12 @@ pub fn node_outline(src: &str, n: &Node) -> String {
         }
     }
     if entries.len() > cap {
-        let _ = writeln!(s, "  ... +{} more entries (`nodewise show {} --body` or `--match <text>`)", entries.len() - cap, n.id);
+        let _ = writeln!(
+            s,
+            "  ... +{} more entries (`nodewise show {} --body` or `--match <text>`)",
+            entries.len() - cap,
+            n.id
+        );
     }
     s
 }
@@ -187,7 +223,9 @@ pub fn node_view(project: &Project, db: &Db, n: &Node, with_code: bool) -> Resul
     let src = std::fs::read_to_string(project.root.join(&n.file))?;
     let (doc, attrs) = head_lines(&src, n);
     let owner = match (&n.owner, n.kind) {
-        (Some(o), Kind::Method | Kind::Constant) => db.nodes.iter().find(|t| t.kind == Kind::Type && &t.name == o && t.krate == n.krate),
+        (Some(o), Kind::Method | Kind::Constant) => {
+            db.nodes.iter().find(|t| t.kind == Kind::Type && &t.name == o && t.krate == n.krate)
+        }
         _ => None,
     };
     let link = |id: &str, kind: LinkKind| {
@@ -226,7 +264,16 @@ pub fn node_brief(v: &Value) -> String {
     let start_line = n["span"]["start_line"].as_u64().unwrap_or(0);
     let end_line = n["span"]["end_line"].as_u64().unwrap_or(start_line);
     let line_count = end_line.saturating_sub(start_line) + 1;
-    let _ = writeln!(s, "{}  ({}, {}:{}-{}, {} lines)", st(&n["id"]), st(&n["kind"]), st(&n["file"]), start_line, end_line, line_count);
+    let _ = writeln!(
+        s,
+        "{}  ({}, {}:{}-{}, {} lines)",
+        st(&n["id"]),
+        st(&n["kind"]),
+        st(&n["file"]),
+        start_line,
+        end_line,
+        line_count
+    );
     if let Some(d) = v["doc"].as_array().and_then(|d| d.first()) {
         let _ = writeln!(s, "  /// {}", st(d));
     }
@@ -237,7 +284,12 @@ pub fn node_brief(v: &Value) -> String {
     let _ = writeln!(s, "  {}", st(&n["signature"]));
     if n["kind"] == "type" {
         if let Some(ms) = n["members"].as_array().filter(|m| !m.is_empty()) {
-            let list: Vec<String> = ms.iter().map(|m| if st(&m[1]).is_empty() { st(&m[0]) } else { format!("{}: {}", st(&m[0]), st(&m[1])) }).collect();
+            let list: Vec<String> =
+                ms.iter()
+                    .map(|m| {
+                        if st(&m[1]).is_empty() { st(&m[0]) } else { format!("{}: {}", st(&m[0]), st(&m[1])) }
+                    })
+                    .collect();
             let _ = writeln!(s, "  {{ {} }}", list.join(", "));
         }
     }
@@ -250,11 +302,22 @@ pub fn node_brief(v: &Value) -> String {
             let line = if state == "never checked" {
                 "never run".to_string()
             } else {
-                format!("{}/{} passed{}", ch["passed"], ch["total"], if state == "current" { "" } else { ", stale" })
+                format!(
+                    "{}/{} passed{}",
+                    ch["passed"],
+                    ch["total"],
+                    if state == "current" { "" } else { ", stale" }
+                )
             };
             let _ = writeln!(s, "checks: {line}");
             for c in ch["not_passed"].as_array().into_iter().flatten() {
-                let _ = writeln!(s, "  {} {}: {}", st(&c["status"]), st(&c["check"]), st(&c["message"]).lines().next().unwrap_or(""));
+                let _ = writeln!(
+                    s,
+                    "  {} {}: {}",
+                    st(&c["status"]),
+                    st(&c["check"]),
+                    st(&c["message"]).lines().next().unwrap_or("")
+                );
             }
         }
     }
@@ -275,7 +338,8 @@ pub fn node_brief(v: &Value) -> String {
         }
     }
     if let Some(src) = v["source"].as_str() {
-        let start_line = v["code_start_line"].as_u64().or_else(|| n["span"]["start_line"].as_u64()).unwrap_or(1) as usize;
+        let start_line =
+            v["code_start_line"].as_u64().or_else(|| n["span"]["start_line"].as_u64()).unwrap_or(1) as usize;
         let _ = writeln!(s, "code:");
         for (i, l) in src.lines().enumerate() {
             let _ = writeln!(s, "{:>4} | {l}", start_line + i);
@@ -288,7 +352,15 @@ pub fn node_text(v: &Value) -> String {
     let mut s = String::new();
     let n = &v["node"];
     let st = |x: &Value| x.as_str().unwrap_or("").to_string();
-    let _ = writeln!(s, "{}  ({}, {}:{}-{})", st(&n["id"]), st(&n["kind"]), st(&n["file"]), n["span"]["start_line"], n["span"]["end_line"]);
+    let _ = writeln!(
+        s,
+        "{}  ({}, {}:{}-{})",
+        st(&n["id"]),
+        st(&n["kind"]),
+        st(&n["file"]),
+        n["span"]["start_line"],
+        n["span"]["end_line"]
+    );
     for d in v["doc"].as_array().into_iter().flatten() {
         let _ = writeln!(s, "  /// {}", st(d));
     }
@@ -302,7 +374,8 @@ pub fn node_text(v: &Value) -> String {
     let members = |s: &mut String, ms: &Value| {
         for m in ms.as_array().into_iter().flatten() {
             let (name, ty) = (st(&m[0]), st(&m[1]));
-            let _ = writeln!(s, "    {name}{}", if ty.is_empty() { String::new() } else { format!(": {ty}") });
+            let _ =
+                writeln!(s, "    {name}{}", if ty.is_empty() { String::new() } else { format!(": {ty}") });
         }
     };
     if n["kind"] == "type" && n["members"].as_array().is_some_and(|m| !m.is_empty()) {
@@ -338,7 +411,13 @@ pub fn node_text(v: &Value) -> String {
                 if state == "current" { "" } else { " at the last run; the node changed since" }
             );
             for c in ch["not_passed"].as_array().into_iter().flatten() {
-                let _ = writeln!(s, "  {} {}: {}", st(&c["status"]), st(&c["check"]), st(&c["message"]).lines().next().unwrap_or(""));
+                let _ = writeln!(
+                    s,
+                    "  {} {}: {}",
+                    st(&c["status"]),
+                    st(&c["check"]),
+                    st(&c["message"]).lines().next().unwrap_or("")
+                );
             }
         }
         None => {}
@@ -359,7 +438,8 @@ pub fn node_text(v: &Value) -> String {
         }
     }
     if let Some(src) = v["source"].as_str() {
-        let start_line = v["code_start_line"].as_u64().or_else(|| n["span"]["start_line"].as_u64()).unwrap_or(1) as usize;
+        let start_line =
+            v["code_start_line"].as_u64().or_else(|| n["span"]["start_line"].as_u64()).unwrap_or(1) as usize;
         let _ = writeln!(s, "code:");
         for (i, l) in src.lines().enumerate() {
             let _ = writeln!(s, "{:>4} | {l}", start_line + i);
@@ -380,8 +460,12 @@ pub fn file_view(project: &Project, db: &Db, file: &str) -> Result<Value> {
         }
         let bare = t.trim_start_matches("pub(crate) ").trim_start_matches("pub ");
         let top = line.len() - line.trim_start().len() <= 4;
-        let decl = bare.starts_with("use ") || bare.starts_with("mod ") || bare.starts_with("extern crate ") || (file.ends_with(".js") && t.starts_with("import "));
-        let block = (t.starts_with("impl") || bare.starts_with("mod ") || bare.starts_with("trait ")) && t.ends_with('{');
+        let decl = bare.starts_with("use ")
+            || bare.starts_with("mod ")
+            || bare.starts_with("extern crate ")
+            || (file.ends_with(".js") && t.starts_with("import "));
+        let block = (t.starts_with("impl") || bare.starts_with("mod ") || bare.starts_with("trait "))
+            && t.ends_with('{');
         if top && (decl || block) {
             items.push(json!({"line": i + 1, "text": t}));
         }
@@ -426,7 +510,8 @@ pub fn file_text(v: &Value) -> String {
             sig
         };
         let mark = if n["contract"] == true { "c" } else { "-" };
-        let _ = writeln!(s, "  {:>4} {mark} {:<8} {:<22} {sig_short}", n["line"], st(&n["kind"]), st(&n["name"]));
+        let _ =
+            writeln!(s, "  {:>4} {mark} {:<8} {:<22} {sig_short}", n["line"], st(&n["kind"]), st(&n["name"]));
     }
     s
 }
@@ -485,8 +570,12 @@ pub fn resolve_rs_file(project: &Project, db: &Db, query: &str) -> Option<String
         let n = e.file_name().to_string_lossy();
         !(e.file_type().is_dir() && (n == "target" || n == ".nodewise" || n == ".git" || n == "node_modules"))
     });
-    for e in walker.flatten().filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "rs")) {
-        let rel = e.path().strip_prefix(&project.root).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
+    for e in walker
+        .flatten()
+        .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "rs"))
+    {
+        let rel =
+            e.path().strip_prefix(&project.root).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
         if rel == want || rel.ends_with(&suffix) {
             hits.push(rel);
         }
@@ -539,7 +628,10 @@ pub fn file_slice(
             let nodes: Vec<String> = db
                 .nodes
                 .iter()
-                .filter(|n| n.file == rel && shown_lines.iter().any(|&ln| n.span.start_line <= ln && ln <= n.span.end_line))
+                .filter(|n| {
+                    n.file == rel
+                        && shown_lines.iter().any(|&ln| n.span.start_line <= ln && ln <= n.span.end_line)
+                })
                 .map(|n| format!("{} ({}-{})", n.id, n.span.start_line, n.span.end_line))
                 .take(8)
                 .collect();
@@ -572,7 +664,12 @@ pub fn file_slice(
         let _ = writeln!(s, "  (to the end of the block: {lo}-{hi})");
     }
     if lines_range.is_none() && lines.len() > 120 {
-        let _ = writeln!(s, "  ... +{} more lines (`nodewise show {rel}:121-{}` or `--match <text>`)", lines.len() - 120, lines.len());
+        let _ = writeln!(
+            s,
+            "  ... +{} more lines (`nodewise show {rel}:121-{}` or `--match <text>`)",
+            lines.len() - 120,
+            lines.len()
+        );
     }
     let nodes: Vec<String> = db
         .nodes
@@ -589,12 +686,18 @@ pub fn file_slice(
 
 /// Targeted slice of a node's code: signature + either a line range (`--lines A-B`, file lines or
 /// 1-based node lines) or lines matching `match_text` with +/-3 context lines.
-pub fn node_slice(project: &Project, n: &Node, lines_range: Option<(usize, usize)>, match_text: Option<&str>) -> Result<String> {
+pub fn node_slice(
+    project: &Project,
+    n: &Node,
+    lines_range: Option<(usize, usize)>,
+    match_text: Option<&str>,
+) -> Result<String> {
     let src = std::fs::read_to_string(project.root.join(&n.file))?;
     let text = src.get(n.span.start_byte..n.span.end_byte.min(src.len())).unwrap_or("");
     let lines: Vec<&str> = text.lines().collect();
     let mut s = String::new();
-    let _ = writeln!(s, "{}  ({}, {}:{}-{})", n.id, n.kind.as_str(), n.file, n.span.start_line, n.span.end_line);
+    let _ =
+        writeln!(s, "{}  ({}, {}:{}-{})", n.id, n.kind.as_str(), n.file, n.span.start_line, n.span.end_line);
     let _ = writeln!(s, "  {}", n.signature);
     if let Some(pat) = match_text {
         let pl = pat.to_lowercase();
@@ -651,17 +754,25 @@ pub fn resolve_member<'a>(db: &'a Db, query: &str) -> Option<(&'a Node, String, 
 
 /// Usages of a struct field or enum variant: `(node_id_or_file, file, line_1based, trimmed_line)`, as
 /// rust-analyzer finds them (the error when it does not answer).
-pub fn member_usages(project: &Project, db: &Db, ty: &Node, member: &str) -> anyhow::Result<Vec<(String, String, usize, String)>> {
+pub fn member_usages(
+    project: &Project,
+    db: &Db,
+    ty: &Node,
+    member: &str,
+) -> anyhow::Result<Vec<(String, String, usize, String)>> {
     let Ok(src) = std::fs::read_to_string(project.root.join(&ty.file)) else { return Ok(vec![]) };
     let Some((s, e, line, col)) = crate::remove::member_range(&src, ty, member) else { return Ok(vec![]) };
     let mut out = vec![];
-    let occ = crate::index::symbol_occurrences_at(project, &ty.file, line, col, &format!("{}.{member}", ty.name))?;
+    let occ =
+        crate::index::symbol_occurrences_at(project, &ty.file, line, col, &format!("{}.{member}", ty.name))?;
     let mut file_cache: std::collections::HashMap<String, String> = Default::default();
     for (file, at, _) in occ {
         if file == ty.file && at >= s && at < e {
             continue;
         }
-        let fsrc = file_cache.entry(file.clone()).or_insert_with(|| std::fs::read_to_string(project.root.join(&file)).unwrap_or_default());
+        let fsrc = file_cache
+            .entry(file.clone())
+            .or_insert_with(|| std::fs::read_to_string(project.root.join(&file)).unwrap_or_default());
         let line_no = fsrc[..at.min(fsrc.len())].bytes().filter(|&b| b == b'\n').count() + 1;
         let text = fsrc.lines().nth(line_no.saturating_sub(1)).unwrap_or("").trim().to_string();
         let holder = db
@@ -677,7 +788,13 @@ pub fn member_usages(project: &Project, db: &Db, ty: &Node, member: &str) -> any
 }
 
 /// Text view for `nodewise show Type.field` / `nodewise show Enum.Variant`.
-pub fn member_text(project: &Project, db: &Db, ty: &Node, member: &str, ty_text: &str) -> anyhow::Result<String> {
+pub fn member_text(
+    project: &Project,
+    db: &Db,
+    ty: &Node,
+    member: &str,
+    ty_text: &str,
+) -> anyhow::Result<String> {
     let mut s = String::new();
     let what = if ty.owner.as_deref() == Some("enum") { "variant" } else { "field" };
     let src = std::fs::read_to_string(project.root.join(&ty.file)).unwrap_or_default();
@@ -717,7 +834,12 @@ pub fn member_text(project: &Project, db: &Db, ty: &Node, member: &str, ty_text:
 }
 
 /// Text view for `nodewise show <doc-or-non-code-file>`.
-pub fn doc_file_text(rel: &str, abs: &std::path::Path, lines_range: Option<(usize, usize)>, match_text: Option<&str>) -> Result<String> {
+pub fn doc_file_text(
+    rel: &str,
+    abs: &std::path::Path,
+    lines_range: Option<(usize, usize)>,
+    match_text: Option<&str>,
+) -> Result<String> {
     let src = std::fs::read_to_string(abs)?;
     let lines: Vec<&str> = src.lines().collect();
     let mut s = String::new();
@@ -757,7 +879,12 @@ pub fn doc_file_text(rel: &str, abs: &std::path::Path, lines_range: Option<(usiz
         let _ = writeln!(s, "{:>4} | {l}", i + 1);
     }
     if lines_range.is_none() && lines.len() > 120 {
-        let _ = writeln!(s, "  ... ({} more lines; use `--lines 121-{}` or `--match <text>`)", lines.len() - 120, lines.len());
+        let _ = writeln!(
+            s,
+            "  ... ({} more lines; use `--lines 121-{}` or `--match <text>`)",
+            lines.len() - 120,
+            lines.len()
+        );
     }
     Ok(s)
 }

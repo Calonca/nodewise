@@ -72,13 +72,20 @@ pub fn is_ready(project: &Project) -> bool {
 
 /// Starts the background daemon if it is not already running (returns immediately, non-blocking).
 pub fn ensure_running(project: &Project) {
-    if disabled() || crate::ecma::is_js(project) || nodewise_core::db::read_only() || crate::index::change_running(project) || is_running(project) {
+    if disabled()
+        || crate::ecma::is_js(project)
+        || nodewise_core::db::read_only()
+        || crate::index::change_running(project)
+        || is_running(project)
+    {
         return;
     }
     // A project in a temporary folder, or one held in memory: none unless asked (`nodewise daemon`,
     // `NODEWISE_DAEMON=1`, or a command that needs it: [`require`]).
     let asked = std::env::var("NODEWISE_DAEMON").is_ok_and(|v| v == "1");
-    let temp = project.root.starts_with(std::env::temp_dir()) || project.root.starts_with("/tmp") || nodewise_core::config::Project::in_memory(&project.root);
+    let temp = project.root.starts_with(std::env::temp_dir())
+        || project.root.starts_with("/tmp")
+        || nodewise_core::config::Project::in_memory(&project.root);
     if temp && !asked {
         return;
     }
@@ -118,7 +125,9 @@ fn spawn(project: &Project) {
 /// The longest a command waits for rust-analyzer to load the project (a first load builds the build
 /// scripts and procedural macros): `NODEWISE_RA_WAIT_SECS`, else 300 s.
 fn ready_limit() -> Duration {
-    Duration::from_secs(std::env::var("NODEWISE_RA_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300))
+    Duration::from_secs(
+        std::env::var("NODEWISE_RA_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300),
+    )
 }
 
 /// The error of a command that needs rust-analyzer's answer and did not get it. nodewise never
@@ -136,7 +145,13 @@ fn startable(project: &Project) -> std::result::Result<(), String> {
     if disabled() {
         return Err("the resident rust-analyzer is turned off (NODEWISE_NO_DAEMON)".into());
     }
-    match Command::new(crate::index::rust_analyzer()).arg("--version").current_dir(&project.root).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+    match Command::new(crate::index::rust_analyzer())
+        .arg("--version")
+        .current_dir(&project.root)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("`{} --version` failed ({s})", crate::index::rust_analyzer())),
         Err(e) => Err(format!("`{}` cannot be run: {e}", crate::index::rust_analyzer())),
@@ -157,7 +172,11 @@ pub fn require(project: &Project) -> Result<()> {
         if is_ready(project) {
             return Ok(());
         }
-        let starts = std::fs::metadata(&starting).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 10);
+        let starts = std::fs::metadata(&starting)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e.as_secs() < 10);
         let mut busy = false;
         if !is_running(project) && !starts {
             // Another project's resident one, in use, keeps the machine's room: wait for it.
@@ -170,9 +189,14 @@ pub fn require(project: &Project) -> Result<()> {
         if Instant::now() >= until {
             let secs = ready_limit().as_secs();
             return Err(refused(&if busy {
-                format!("another project's rust-analyzer stayed in use for {secs} s, and at most {} run at a time (NODEWISE_RESIDENT)", std::env::var("NODEWISE_RESIDENT").unwrap_or_else(|_| "1".into()))
+                format!(
+                    "another project's rust-analyzer stayed in use for {secs} s, and at most {} run at a time (NODEWISE_RESIDENT)",
+                    std::env::var("NODEWISE_RESIDENT").unwrap_or_else(|_| "1".into())
+                )
             } else if is_running(project) {
-                format!("it was still loading the project after {secs} s (NODEWISE_RA_WAIT_SECS waits longer)")
+                format!(
+                    "it was still loading the project after {secs} s (NODEWISE_RA_WAIT_SECS waits longer)"
+                )
             } else {
                 format!("it did not start within {secs} s")
             }));
@@ -221,13 +245,23 @@ pub fn residents() -> Vec<Value> {
 fn tree_rss_kb(pid: u32) -> u64 {
     let rss = std::fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+        })
         .unwrap_or(0);
     let children: Vec<u32> = std::fs::read_dir(format!("/proc/{pid}/task"))
         .into_iter()
         .flatten()
         .flatten()
-        .flat_map(|t| std::fs::read_to_string(t.path().join("children")).unwrap_or_default().split_whitespace().filter_map(|c| c.parse().ok()).collect::<Vec<u32>>())
+        .flat_map(|t| {
+            std::fs::read_to_string(t.path().join("children"))
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|c| c.parse().ok())
+                .collect::<Vec<u32>>()
+        })
         .collect();
     rss + children.into_iter().map(tree_rss_kb).sum::<u64>()
 }
@@ -238,7 +272,10 @@ fn tree_rss_kb(pid: u32) -> u64 {
 fn make_room(project: &Project) -> bool {
     let most: usize = std::env::var("NODEWISE_RESIDENT").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let mine = sock_path(project);
-    let mut others: Vec<Value> = residents().into_iter().filter(|d| d["sock"].as_str().map(PathBuf::from) != Some(mine.clone())).collect();
+    let mut others: Vec<Value> = residents()
+        .into_iter()
+        .filter(|d| d["sock"].as_str().map(PathBuf::from) != Some(mine.clone()))
+        .collect();
     others.sort_by_key(|d| std::cmp::Reverse(d["idle_secs"].as_u64().unwrap_or(0)));
     while others.len() >= most {
         let d = others.remove(0);
@@ -262,7 +299,11 @@ pub fn status_all() -> String {
     if r.is_empty() {
         return "resident: no language server\n".into();
     }
-    let mut out = format!("resident: {} language server(s) (at most {} at a time; NODEWISE_RESIDENT changes it)\n", r.len(), std::env::var("NODEWISE_RESIDENT").unwrap_or_else(|_| "1".into()));
+    let mut out = format!(
+        "resident: {} language server(s) (at most {} at a time; NODEWISE_RESIDENT changes it)\n",
+        r.len(),
+        std::env::var("NODEWISE_RESIDENT").unwrap_or_else(|_| "1".into())
+    );
     for d in r {
         out.push_str(&format!(
             "  rust-analyzer for {}: {} MB, pid {}, idle {} s (stops after 300 s idle)\n",
@@ -360,7 +401,12 @@ pub fn stop(project: &Project) -> String {
 }
 
 /// Queries exact symbol occurrences `(rel_file, start_byte, end_byte)` via the warm LSP daemon.
-pub fn references(project: &Project, file: &str, line: usize, col: usize) -> Result<Vec<(String, usize, usize)>> {
+pub fn references(
+    project: &Project,
+    file: &str,
+    line: usize,
+    col: usize,
+) -> Result<Vec<(String, usize, usize)>> {
     let data = crate::timing::part("lsp", || {
         rpc(project, &Req::References { file: file.to_string(), line, col }, 90)
     })?;
@@ -369,7 +415,10 @@ pub fn references(project: &Project, file: &str, line: usize, col: usize) -> Res
 }
 
 /// Queries exact symbol occurrences for many positions in one round-trip.
-pub fn batch_references(project: &Project, queries: &[(String, usize, usize)]) -> Result<Vec<Vec<(String, usize, usize)>>> {
+pub fn batch_references(
+    project: &Project,
+    queries: &[(String, usize, usize)],
+) -> Result<Vec<Vec<(String, usize, usize)>>> {
     if queries.is_empty() {
         return Ok(vec![]);
     }
@@ -400,7 +449,9 @@ pub fn tests(project: &Project) -> Result<Vec<FoundTest>> {
 /// Where what each place (file, byte) names is defined; a file outside the project is an empty
 /// path. No place: nothing rust-analyzer can tell.
 pub fn definitions(project: &Project, queries: Vec<(String, usize)>) -> Result<Vec<Vec<(String, usize)>>> {
-    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc(project, &Req::Definitions { queries }, 120))?)?)
+    Ok(serde_json::from_value(crate::timing::part("lsp", || {
+        rpc(project, &Req::Definitions { queries }, 120)
+    })?)?)
 }
 
 /// Queries exact callers `(target_id -> set of caller node ids)` for a specific set of target
@@ -478,12 +529,8 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
         }
     }
     // Nodes that previously had a link from or to a stale file.
-    let stale_node_ids: BTreeSet<&str> = db
-        .nodes
-        .iter()
-        .filter(|n| stale_files.contains(&n.file))
-        .map(|n| n.id.as_str())
-        .collect();
+    let stale_node_ids: BTreeSet<&str> =
+        db.nodes.iter().filter(|n| stale_files.contains(&n.file)).map(|n| n.id.as_str()).collect();
     let mut previously_linked: BTreeSet<&str> = BTreeSet::new();
     for l in &db.scip_links {
         if stale_node_ids.contains(l.from.as_str()) || stale_node_ids.contains(l.to.as_str()) {
@@ -573,9 +620,14 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Res
     // The names each node's code mentions: what it may use.
     let mut words: BTreeSet<String> = BTreeSet::new();
     for n in db.nodes.iter().filter(|n| ids.contains(&n.id)) {
-        let src = std::fs::read_to_string(project.root.join(&n.file)).with_context(|| format!("reading {}", n.file))?;
+        let src = std::fs::read_to_string(project.root.join(&n.file))
+            .with_context(|| format!("reading {}", n.file))?;
         let body = src.get(n.span.start_byte..n.span.end_byte.min(src.len())).unwrap_or("");
-        words.extend(body.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string));
+        words.extend(
+            body.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_string),
+        );
     }
     let targets: Vec<usize> = db
         .nodes
@@ -585,7 +637,10 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Res
         .filter(|(_, n)| ids.contains(&n.id) || words.contains(n.name.rsplit('.').next().unwrap_or(&n.name)))
         .map(|(i, _)| i)
         .collect();
-    let queries: Vec<(String, usize, usize)> = targets.iter().map(|&i| (db.nodes[i].file.clone(), db.nodes[i].name_at.0, db.nodes[i].name_at.1)).collect();
+    let queries: Vec<(String, usize, usize)> = targets
+        .iter()
+        .map(|&i| (db.nodes[i].file.clone(), db.nodes[i].name_at.0, db.nodes[i].name_at.1))
+        .collect();
     let refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, n) in db.nodes.iter().enumerate() {
@@ -600,7 +655,11 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Res
         };
         for (file, at, _) in occs {
             let Some(here) = by_file.get(file.as_str()) else { continue };
-            let from = here.iter().map(|&i| &db.nodes[i]).filter(|n| n.span.start_byte <= *at && *at < n.span.end_byte).min_by_key(|n| n.span.end_byte - n.span.start_byte);
+            let from = here
+                .iter()
+                .map(|&i| &db.nodes[i])
+                .filter(|n| n.span.start_byte <= *at && *at < n.span.end_byte)
+                .min_by_key(|n| n.span.end_byte - n.span.start_byte);
             let Some(from) = from else { continue };
             if from.id != to.id && (ids.contains(&from.id) || ids.contains(&to.id)) {
                 out.insert(Link { from: from.id.clone(), to: to.id.clone(), kind });
@@ -692,7 +751,9 @@ fn no_options() -> Value {
 
 /// Where nodewise keeps its own TypeScript (`~/.cache/nodewise/ts`), never installed globally.
 pub fn ts_home() -> PathBuf {
-    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
     cache.join("nodewise").join("ts")
 }
 
@@ -707,7 +768,8 @@ fn ts_present() -> bool {
 }
 
 fn ts_version() -> String {
-    let t = std::fs::read_to_string(ts_home().join("node_modules/typescript/package.json")).unwrap_or_default();
+    let t =
+        std::fs::read_to_string(ts_home().join("node_modules/typescript/package.json")).unwrap_or_default();
     let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
     format!("typescript {}", v["version"].as_str().unwrap_or("?"))
 }
@@ -718,9 +780,17 @@ fn ts_install() -> Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(ts_home())?;
-    let out = Command::new("npm").args(["install", "--no-audit", "--no-fund", "--prefix"]).arg(ts_home()).arg("typescript").output().map_err(|e| anyhow!("npm: {e}"))?;
+    let out = Command::new("npm")
+        .args(["install", "--no-audit", "--no-fund", "--prefix"])
+        .arg(ts_home())
+        .arg("typescript")
+        .output()
+        .map_err(|e| anyhow!("npm: {e}"))?;
     if !out.status.success() || ts_server().is_none() {
-        bail!("npm could not install typescript: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or(""));
+        bail!(
+            "npm could not install typescript: {}",
+            String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")
+        );
     }
     Ok(())
 }
@@ -803,8 +873,16 @@ pub fn load(project: &Project, lang: &Lang) -> Option<Answer> {
 
 /// Starts a background answer when the last one is missing or older than `hashes` (the files
 /// now). Never waits; one run at a time; after a failure, none for an hour.
-pub fn refresh_later(project: &Project, lang: &Lang, ans: Option<&Answer>, hashes: &std::collections::BTreeMap<String, String>) {
-    if nodewise_core::db::read_only() || lang.answer_command.is_empty() || ans.is_some_and(|a| &a.hashes == hashes) {
+pub fn refresh_later(
+    project: &Project,
+    lang: &Lang,
+    ans: Option<&Answer>,
+    hashes: &std::collections::BTreeMap<String, String>,
+) {
+    if nodewise_core::db::read_only()
+        || lang.answer_command.is_empty()
+        || ans.is_some_and(|a| &a.hashes == hashes)
+    {
         return;
     }
     let dir = project.state_dir();
@@ -852,7 +930,14 @@ fn byte_of(src: &str, line: usize, col: usize) -> Option<usize> {
 /// Asks a language's server for each declaration's uses and each name's definition, and keeps
 /// the answer (run in the background: `nodewise <answer_command>`). `srcs` are the files' texts and
 /// `hashes` how the caller hashes them.
-pub fn answer(project: &Project, lang: &'static Lang, srcs: &std::collections::BTreeMap<String, String>, hashes: std::collections::BTreeMap<String, String>, decls: &[(String, usize)], names: &[(String, usize)]) -> Result<()> {
+pub fn answer(
+    project: &Project,
+    lang: &'static Lang,
+    srcs: &std::collections::BTreeMap<String, String>,
+    hashes: std::collections::BTreeMap<String, String>,
+    decls: &[(String, usize)],
+    names: &[(String, usize)],
+) -> Result<()> {
     let err = project.state_dir().join(format!("{}.err", lang.answer_command));
     let r = answer_inner(project, lang, srcs, hashes, decls, names);
     match &r {
@@ -866,7 +951,14 @@ pub fn answer(project: &Project, lang: &'static Lang, srcs: &std::collections::B
     r
 }
 
-fn answer_inner(project: &Project, lang: &'static Lang, srcs: &std::collections::BTreeMap<String, String>, hashes: std::collections::BTreeMap<String, String>, decls: &[(String, usize)], names: &[(String, usize)]) -> Result<()> {
+fn answer_inner(
+    project: &Project,
+    lang: &'static Lang,
+    srcs: &std::collections::BTreeMap<String, String>,
+    hashes: std::collections::BTreeMap<String, String>,
+    decls: &[(String, usize)],
+    names: &[(String, usize)],
+) -> Result<()> {
     let mut srv = Server::start(project, lang)?;
     srv.wait_ready(Duration::from_secs(120))?;
     srv.sync_files(project)?;
@@ -894,7 +986,12 @@ fn answer_inner(project: &Project, lang: &'static Lang, srcs: &std::collections:
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let rel = path.strip_prefix(&root).ok()?.to_string_lossy().to_string();
         let src = srcs.get(&rel)?;
-        byte_of(src, range["start"]["line"].as_u64()? as usize, range["start"]["character"].as_u64()? as usize).map(|b| (rel, b))
+        byte_of(
+            src,
+            range["start"]["line"].as_u64()? as usize,
+            range["start"]["character"].as_u64()? as usize,
+        )
+        .map(|b| (rel, b))
     };
     let mut ans = Answer { stamp: now_secs(), server: (lang.version)(), hashes, ..Answer::default() };
     for (i, a) in answers.iter().enumerate() {
@@ -953,7 +1050,8 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let b = rest.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len()
+        if b[i] == b'%'
+            && i + 2 < b.len()
             && let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3])
             && let Ok(v) = u8::from_str_radix(hex, 16)
         {
@@ -994,7 +1092,10 @@ struct Texts {
 
 impl Texts {
     fn new(root: &Path) -> Self {
-        Texts { roots: [root.to_path_buf(), std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())], read: HashMap::new() }
+        Texts {
+            roots: [root.to_path_buf(), std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())],
+            read: HashMap::new(),
+        }
     }
 
     fn get(&mut self, rel: &str) -> &(String, Vec<usize>) {
@@ -1018,10 +1119,16 @@ impl Texts {
         let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
         let range = v.get("range").or_else(|| v.get("targetSelectionRange"))?;
         let path = uri_to_path(uri)?;
-        let Some(rel) = self.roots.iter().find_map(|r| path.strip_prefix(r).ok()).map(|r| r.to_string_lossy().to_string()) else {
+        let Some(rel) = self
+            .roots
+            .iter()
+            .find_map(|r| path.strip_prefix(r).ok())
+            .map(|r| r.to_string_lossy().to_string())
+        else {
             return Some((String::new(), 0));
         };
-        let (line, col) = (range["start"]["line"].as_u64()? as usize, range["start"]["character"].as_u64()? as usize);
+        let (line, col) =
+            (range["start"]["line"].as_u64()? as usize, range["start"]["character"].as_u64()? as usize);
         let (text, starts) = self.get(&rel);
         let at = starts.get(line).copied().unwrap_or(0);
         let byte = at + utf16_col_to_byte(text[at..].split('\n').next().unwrap_or(""), col);
@@ -1048,20 +1155,20 @@ impl Server {
             anyhow::bail!("read-only: no {} started", lang.name);
         }
         // A folder that holds none of its root markers (within three levels) is not its project.
-            let marked = walkdir::WalkDir::new(&project.root)
-                .max_depth(3)
-                .into_iter()
-                .filter_entry(|e| !matches!(e.file_name().to_str(), Some("target" | "node_modules" | ".git" | ".nodewise")))
-                .flatten()
-                .any(|e| lang.root_markers.iter().any(|m| e.file_name() == *m));
-            if !marked {
-                bail!("{} has no {} for {}", project.root.display(), lang.root_markers.join(" or "), lang.name);
-            }
-            (lang.install)()?;
+        let marked = walkdir::WalkDir::new(&project.root)
+            .max_depth(3)
+            .into_iter()
+            .filter_entry(|e| {
+                !matches!(e.file_name().to_str(), Some("target" | "node_modules" | ".git" | ".nodewise"))
+            })
+            .flatten()
+            .any(|e| lang.root_markers.iter().any(|m| e.file_name() == *m));
+        if !marked {
+            bail!("{} has no {} for {}", project.root.display(), lang.root_markers.join(" or "), lang.name);
+        }
+        (lang.install)()?;
         let mut cmd = (lang.command)(project)?;
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         // SAFETY: PR_SET_PDEATHSIG ensures the server dies if the client exits or is killed.
         unsafe {
             use std::os::unix::process::CommandExt;
@@ -1225,7 +1332,7 @@ impl Server {
         Ok(out)
     }
 
-        fn is_ready(&self) -> bool {
+    fn is_ready(&self) -> bool {
         let (lock, _) = &*self.state;
         lock.lock().map(|s| s.ready).unwrap_or(false)
     }
@@ -1250,7 +1357,10 @@ impl Server {
 
     /// Syncs any added, changed, or removed `.rs` files into rust-analyzer's VFS.
     fn sync_files(&mut self, project: &Project) -> Result<()> {
-        let files: Vec<String> = (self.lang.files)(project).into_iter().filter(|f| self.lang.endings.iter().any(|e| f.ends_with(e))).collect();
+        let files: Vec<String> = (self.lang.files)(project)
+            .into_iter()
+            .filter(|f| self.lang.endings.iter().any(|e| f.ends_with(e)))
+            .collect();
         let mut current: BTreeSet<String> = BTreeSet::new();
         let mut watched_changes: Vec<Value> = vec![];
         for rel in files.iter().cloned() {
@@ -1304,7 +1414,12 @@ impl Server {
         Ok(())
     }
 
-    fn query_references(&mut self, file: &str, line: usize, col: usize) -> Result<Vec<(String, usize, usize)>> {
+    fn query_references(
+        &mut self,
+        file: &str,
+        line: usize,
+        col: usize,
+    ) -> Result<Vec<(String, usize, usize)>> {
         let abs = self.root.join(file);
         let src = std::fs::read_to_string(&abs).with_context(|| format!("reading {file}"))?;
         let line0 = line.saturating_sub(1);
@@ -1340,7 +1455,8 @@ impl Server {
             };
             let entry = cache.entry(rel_s.clone()).or_insert_with(|| {
                 let text = std::fs::read_to_string(self.root.join(&rel_s)).unwrap_or_default();
-                let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+                let starts: Vec<usize> =
+                    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
                 (text, starts)
             });
             let (text, starts) = (&entry.0, &entry.1);
@@ -1373,7 +1489,9 @@ impl Server {
                 for &i in &todo {
                     let id = self.next_id;
                     self.next_id += 1;
-                    self.send(&json!({"jsonrpc": "2.0", "id": id, "method": part[i].0, "params": part[i].1}))?;
+                    self.send(
+                        &json!({"jsonrpc": "2.0", "id": id, "method": part[i].0, "params": part[i].1}),
+                    )?;
                 }
                 let deadline = Instant::now() + Duration::from_secs(60);
                 let (lock, cv) = &*self.state;
@@ -1432,24 +1550,41 @@ impl Server {
 
     fn query_tests(&mut self, project: &Project) -> Result<Vec<FoundTest>> {
         let files = (self.lang.files)(project);
-        let reqs: Vec<(&str, Value)> = files.iter().map(|f| ("experimental/runnables", json!({"textDocument": {"uri": file_uri(&self.root.join(f))}}))).collect();
+        let reqs: Vec<(&str, Value)> = files
+            .iter()
+            .map(|f| {
+                ("experimental/runnables", json!({"textDocument": {"uri": file_uri(&self.root.join(f))}}))
+            })
+            .collect();
         let answers = self.ask(&reqs)?;
         let mut texts = Texts::new(&self.root);
         let mut out = vec![];
         for r in answers.iter().filter_map(Value::as_array).flatten() {
-            let text = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+            let text = |v: &Value| -> Vec<String> {
+                v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+            };
             let (cargo, exe) = (text(&r["args"]["cargoArgs"]), text(&r["args"]["executableArgs"]));
-            let Some((file, byte)) = r["label"].as_str().filter(|l| l.starts_with("test ")).and_then(|_| texts.place(&r["location"])) else { continue };
+            let Some((file, byte)) = r["label"]
+                .as_str()
+                .filter(|l| l.starts_with("test "))
+                .and_then(|_| texts.place(&r["location"]))
+            else {
+                continue;
+            };
             if !exe.iter().any(|a| a == "--exact") || file.is_empty() {
                 continue;
             }
-            let Some(package) = cargo.iter().position(|a| a == "--package").and_then(|i| cargo.get(i + 1)) else { continue };
-            let target: Vec<String> = match cargo.iter().position(|a| matches!(a.as_str(), "--lib" | "--bin" | "--test")) {
-                Some(i) if cargo[i] == "--lib" => vec!["--lib".into()],
-                Some(i) => cargo[i..(i + 2).min(cargo.len())].to_vec(),
-                // An example's, a benchmark's.
-                None => continue,
+            let Some(package) = cargo.iter().position(|a| a == "--package").and_then(|i| cargo.get(i + 1))
+            else {
+                continue;
             };
+            let target: Vec<String> =
+                match cargo.iter().position(|a| matches!(a.as_str(), "--lib" | "--bin" | "--test")) {
+                    Some(i) if cargo[i] == "--lib" => vec!["--lib".into()],
+                    Some(i) => cargo[i..(i + 2).min(cargo.len())].to_vec(),
+                    // An example's, a benchmark's.
+                    None => continue,
+                };
             out.push(FoundTest { file, byte, path: exe[0].clone(), package: package.clone(), target });
         }
         Ok(out)
@@ -1486,10 +1621,8 @@ pub fn serve(project: &Project) -> Result<()> {
         }
     };
 
-    let idle_secs: u64 = std::env::var("NODEWISE_DAEMON_IDLE_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(300);
+    let idle_secs: u64 =
+        std::env::var("NODEWISE_DAEMON_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
     let mut last_activity = Instant::now();
     let stop_flag = AtomicBool::new(false);
 
@@ -1558,7 +1691,8 @@ fn handle_client(
             Resp { ok: true, error: None, data: json!("stopping") }
         }
         Ok(Req::References { file, line, col }) => {
-            match ra.wait_ready(Duration::from_secs(1))
+            match ra
+                .wait_ready(Duration::from_secs(1))
                 .and_then(|_| ra.sync_files(project))
                 .and_then(|_| ra.query_references(&file, line, col))
             {
@@ -1567,12 +1701,20 @@ fn handle_client(
             }
         }
         Ok(Req::Definitions { queries }) => {
-            match ra.wait_ready(Duration::from_secs(1)).and_then(|_| ra.sync_files(project)).and_then(|_| ra.query_definitions(&queries)) {
+            match ra
+                .wait_ready(Duration::from_secs(1))
+                .and_then(|_| ra.sync_files(project))
+                .and_then(|_| ra.query_definitions(&queries))
+            {
                 Ok(v) => Resp { ok: true, error: None, data: json!(v) },
                 Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
             }
         }
-        Ok(Req::Tests) => match ra.wait_ready(Duration::from_secs(1)).and_then(|_| ra.sync_files(project)).and_then(|_| ra.query_tests(project)) {
+        Ok(Req::Tests) => match ra
+            .wait_ready(Duration::from_secs(1))
+            .and_then(|_| ra.sync_files(project))
+            .and_then(|_| ra.query_tests(project))
+        {
             Ok(v) => Resp { ok: true, error: None, data: json!(v) },
             Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
         },

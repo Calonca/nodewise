@@ -17,7 +17,12 @@ pub fn dir(p: &Project) -> PathBuf {
 
 /// The files changed since the last verdict.
 pub fn pending(p: &Project) -> Vec<String> {
-    std::fs::read_to_string(dir(p).join("pending")).unwrap_or_default().lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
+    std::fs::read_to_string(dir(p).join("pending"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 pub fn pending_add(p: &Project, files: &[String]) -> Result<()> {
@@ -48,7 +53,11 @@ pub fn stamp(p: &Project) -> String {
 
 /// Whether a background run is going.
 pub fn running(p: &Project) -> bool {
-    let Some(pid) = std::fs::read_to_string(dir(p).join("pid")).ok().and_then(|t| t.trim().parse::<i32>().ok()) else { return false };
+    let Some(pid) =
+        std::fs::read_to_string(dir(p).join("pid")).ok().and_then(|t| t.trim().parse::<i32>().ok())
+    else {
+        return false;
+    };
     // SAFETY: signal 0 sends nothing; it asks whether the process is there.
     unsafe { libc::kill(pid, 0) == 0 }
 }
@@ -66,10 +75,19 @@ pub fn start(p: &Project) -> Result<bool> {
     }
     std::fs::write(d.join("stamp"), stamp(p))?;
     let exe = std::env::current_exe()?;
-    let script = format!("\"$0\" check > '{0}/out' 2>&1; echo $? > '{0}/status.tmp'; mv '{0}/status.tmp' '{0}/status'", d.display());
+    let script = format!(
+        "\"$0\" check > '{0}/out' 2>&1; echo $? > '{0}/status.tmp'; mv '{0}/status.tmp' '{0}/status'",
+        d.display()
+    );
     let mut c = std::process::Command::new("sh");
-    c.args(["-c", &script]).arg(&exe).current_dir(&p.root).env("NODEWISE_BG_CHECK", "1").env("NODEWISE_KEEP_CHANGED", "1");
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c.args(["-c", &script])
+        .arg(&exe)
+        .current_dir(&p.root)
+        .env("NODEWISE_BG_CHECK", "1")
+        .env("NODEWISE_KEEP_CHANGED", "1");
+    c.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     // SAFETY: setsid in the child before exec: the run outlives the shell that made the change.
     unsafe {
         use std::os::unix::process::CommandExt;

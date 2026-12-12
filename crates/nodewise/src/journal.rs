@@ -32,7 +32,8 @@ pub fn begin() {
 fn note(path: &Path) {
     let mut j = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(j) = j.as_mut() {
-        j.entry(path.to_path_buf()).or_insert_with(|| if path.is_dir() { Some(vec![]) } else { std::fs::read(path).ok() });
+        j.entry(path.to_path_buf())
+            .or_insert_with(|| if path.is_dir() { Some(vec![]) } else { std::fs::read(path).ok() });
     }
 }
 
@@ -151,7 +152,11 @@ pub fn originals() -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 
 /// The files the open change has written so far (empty when none is open).
 pub fn written_now() -> Vec<PathBuf> {
-    OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+    OPEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -182,7 +187,10 @@ pub fn save_undo(project: &nodewise_core::config::Project) {
     if files.is_empty() {
         return;
     }
-    let _ = std::fs::write(project.state_dir().join("undo.json"), serde_json::json!({"files": files}).to_string());
+    let _ = std::fs::write(
+        project.state_dir().join("undo.json"),
+        serde_json::json!({"files": files}).to_string(),
+    );
 }
 
 /// `nodewise undo`: puts back every file the last change script wrote, as it was before (a file it made
@@ -190,7 +198,9 @@ pub fn save_undo(project: &nodewise_core::config::Project) {
 pub fn undo(project: &nodewise_core::config::Project) -> Result<String> {
     let at = project.state_dir().join("undo.json");
     let Ok(text) = std::fs::read_to_string(&at) else {
-        anyhow::bail!("no change to undo: the last change script was undone already, or none was made here yet")
+        anyhow::bail!(
+            "no change to undo: the last change script was undone already, or none was made here yet"
+        )
     };
     let v: serde_json::Value = serde_json::from_str(&text)?;
     let files = v["files"].as_array().cloned().unwrap_or_default();
@@ -198,7 +208,10 @@ pub fn undo(project: &nodewise_core::config::Project) -> Result<String> {
         let path = PathBuf::from(f["path"].as_str().unwrap_or(""));
         let now = std::fs::read(&path).ok().map(|b| digest(&b));
         if now.as_deref() != f["after"].as_str() {
-            anyhow::bail!("{} changed since the last change script: nothing was undone", path.strip_prefix(&project.root).unwrap_or(&path).display());
+            anyhow::bail!(
+                "{} changed since the last change script: nothing was undone",
+                path.strip_prefix(&project.root).unwrap_or(&path).display()
+            );
         }
     }
     let mut out = vec![];
@@ -215,7 +228,10 @@ pub fn undo(project: &nodewise_core::config::Project) -> Result<String> {
                 // Folders the change made, left empty (up to the project's root).
                 let mut d = path.parent();
                 while let Some(dir) = d {
-                    if dir == project.root || !dir.starts_with(&project.root) || std::fs::remove_dir(dir).is_err() {
+                    if dir == project.root
+                        || !dir.starts_with(&project.root)
+                        || std::fs::remove_dir(dir).is_err()
+                    {
                         break;
                     }
                     d = dir.parent();
@@ -233,14 +249,20 @@ pub fn undo(project: &nodewise_core::config::Project) -> Result<String> {
 pub fn git_diff(project: &nodewise_core::config::Project, base: Option<&str>) -> Result<String> {
     let base = base.unwrap_or("HEAD");
     let run = |args: &[&str]| -> Result<String> {
-        let o = std::process::Command::new("git").args(args).current_dir(&project.root).output().context("running git")?;
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&project.root)
+            .output()
+            .context("running git")?;
         if !o.status.success() && o.status.code() != Some(1) {
             anyhow::bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim());
         }
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     };
     let mut out = run(&["diff", base, "--", "."])?;
-    for f in run(&["ls-files", "--others", "--exclude-standard", "--", "."])?.lines().filter(|l| !l.is_empty()) {
+    for f in
+        run(&["ls-files", "--others", "--exclude-standard", "--", "."])?.lines().filter(|l| !l.is_empty())
+    {
         out.push_str(&run(&["diff", "--no-index", "--", "/dev/null", f])?);
     }
     if out.trim().is_empty() {

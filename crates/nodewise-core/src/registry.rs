@@ -28,13 +28,19 @@ pub fn write(project: &Project, db: &Db) -> Result<Skipped> {
     // Components, and functions with UI examples (one that sets up the window and returns `()`).
     let has_ui = |n: &Node| {
         n.kind == Kind::Function
-            && n.contract.as_ref().and_then(|c| nodewise_contract::parse_contract(&c.text).ok()).is_some_and(|c| !c.ui.is_empty() || c.size.is_some())
+            && n.contract
+                .as_ref()
+                .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+                .is_some_and(|c| !c.ui.is_empty() || c.size.is_some())
     };
     let mut comps: Vec<&Node> = db.nodes.iter().filter(|n| n.kind == Kind::Component || has_ui(n)).collect();
     comps.sort_by(|a, b| a.id.cmp(&b.id));
     for n in comps {
         if n.krate != reg.krate {
-            skipped.insert(n.id.clone(), format!("it is in {}; the harness's list holds the components of {}", n.krate, reg.krate));
+            skipped.insert(
+                n.id.clone(),
+                format!("it is in {}; the harness's list holds the components of {}", n.krate, reg.krate),
+            );
             continue;
         }
         match arm(project, n, reg, &want_ret) {
@@ -73,7 +79,9 @@ fn state_code(db: &Db, reg: &crate::config::Registry, ids: &[String]) -> String 
         return String::new();
     }
     let short = ty.rsplit("::").next().unwrap_or(&ty).to_string();
-    let has_new = db.nodes.iter().any(|n| n.owner.as_deref() == Some(short.as_str()) && n.name == format!("{short}.new") && n.params.is_empty());
+    let has_new = db.nodes.iter().any(|n| {
+        n.owner.as_deref() == Some(short.as_str()) && n.name == format!("{short}.new") && n.params.is_empty()
+    });
     format!(
         "/// The state the components take.\npub type State = {ty};\n\
          /// A fresh state, as a scene starts with.\npub fn new_state() -> State {{ {} }}\n\
@@ -100,7 +108,9 @@ fn state_code(db: &Db, reg: &crate::config::Registry, ids: &[String]) -> String 
 pub fn is_window(project: &Project, n: &Node) -> bool {
     std::fs::read(project.root.join(&n.file))
         .ok()
-        .and_then(|b| b.get(n.body.start_byte..n.body.end_byte).map(|s| String::from_utf8_lossy(s).into_owned()))
+        .and_then(|b| {
+            b.get(n.body.start_byte..n.body.end_byte).map(|s| String::from_utf8_lossy(s).into_owned())
+        })
         .is_some_and(|body| opens_window(&body))
 }
 
@@ -108,7 +118,11 @@ pub fn is_window(project: &Project, n: &Node) -> bool {
 fn opens_window(body: &str) -> bool {
     body.match_indices("window()").any(|(i, _)| {
         let before = &body[..i];
-        before.ends_with("desktop::") || !before.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '.')
+        before.ends_with("desktop::")
+            || !before
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':' || c == '.')
     })
 }
 
@@ -120,7 +134,10 @@ fn arm(project: &Project, n: &Node, reg: &crate::config::Registry, want_ret: &st
     }
     let wrapped = !unit && head_args(strip_ref(ret)).0.rsplit("::").next() != Some(want_ret);
     if wrapped && (reg.wrap.is_empty() || !ret.trim().starts_with("impl ")) {
-        return Err(format!("it returns `{ret}`, and the harness's list gives `{}` (or an `impl` of what it holds)", reg.returns));
+        return Err(format!(
+            "it returns `{ret}`, and the harness's list gives `{}` (or an `impl` of what it holds)",
+            reg.returns
+        ));
     }
     if !reachable(project, n) {
         return Err(format!(
@@ -134,7 +151,8 @@ fn arm(project: &Project, n: &Node, reg: &crate::config::Registry, want_ret: &st
         let last = head_args(t).0.rsplit("::").next().unwrap_or(t).to_string();
         // By the whole type (`&'static str`, `ReadSignal<Entry>`), then by its last name.
         let whole: String = p.ty.split_whitespace().collect::<Vec<_>>().join(" ");
-        let found = reg.values.get(&whole).or_else(|| reg.values.get(t.trim())).or_else(|| reg.values.get(&last));
+        let found =
+            reg.values.get(&whole).or_else(|| reg.values.get(t.trim())).or_else(|| reg.values.get(&last));
         let Some(v) = found else {
             return Err(format!(
                 "it takes `{}: {}`, which the harness has no value for (`[ui.registry] values` names {})",
@@ -146,7 +164,11 @@ fn arm(project: &Project, n: &Node, reg: &crate::config::Registry, want_ret: &st
         let by_whole = reg.values.contains_key(&whole) || reg.values.contains_key(t.trim());
         vals.push(if p.ty.trim().starts_with('&') && !by_whole { format!("&{v}") } else { v.clone() });
     }
-    let call = if n.module.is_empty() { format!("crate::{}", n.name) } else { format!("crate::{}::{}", n.module, n.name) };
+    let call = if n.module.is_empty() {
+        format!("crate::{}", n.name)
+    } else {
+        format!("crate::{}::{}", n.module, n.name)
+    };
     let call = format!("{call}({})", vals.join(", "));
     let root = project.rules.ui.app.as_deref().is_some_and(|a| a == n.id || a == n.name);
     let call = match (wrapped, root && !reg.wrap_root.is_empty()) {
@@ -154,7 +176,8 @@ fn arm(project: &Project, n: &Node, reg: &crate::config::Registry, want_ret: &st
         (true, true) => reg.wrap_root.replacen("{}", &call, 1),
         (true, false) => reg.wrap.replacen("{}", &call, 1),
     };
-    let around = reg.around.get(&n.id).map(|a| format!("{}; ", a.trim().trim_end_matches(';'))).unwrap_or_default();
+    let around =
+        reg.around.get(&n.id).map(|a| format!("{}; ", a.trim().trim_end_matches(';'))).unwrap_or_default();
     Ok(if unit {
         format!("{:?} => {{ {around}{call}; {} }},", n.id, reg.empty)
     } else if around.is_empty() {
@@ -171,7 +194,9 @@ pub fn reachable(project: &Project, n: &Node) -> bool {
         return true;
     }
     let sig = n.signature.trim_start();
-    let visible = sig.starts_with("pub ") || sig.starts_with("pub(crate)") || (sig.starts_with("pub(super)") && !n.module.contains("::"));
+    let visible = sig.starts_with("pub ")
+        || sig.starts_with("pub(crate)")
+        || (sig.starts_with("pub(super)") && !n.module.contains("::"));
     if !visible {
         return false;
     }
@@ -188,11 +213,18 @@ pub fn reachable(project: &Project, n: &Node) -> bool {
     let mut dir = project.root.join(src).join(parts[0]);
     for m in &parts[1..] {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let ok = text.lines().map(str::trim).any(|l| l == format!("pub mod {m};") || l == format!("pub(crate) mod {m};"));
+        let ok = text
+            .lines()
+            .map(str::trim)
+            .any(|l| l == format!("pub mod {m};") || l == format!("pub(crate) mod {m};"));
         if !ok {
             return false;
         }
-        file = if dir.join(format!("{m}.rs")).is_file() { dir.join(format!("{m}.rs")) } else { dir.join(m).join("mod.rs") };
+        file = if dir.join(format!("{m}.rs")).is_file() {
+            dir.join(format!("{m}.rs"))
+        } else {
+            dir.join(m).join("mod.rs")
+        };
         dir = dir.join(m);
     }
     true

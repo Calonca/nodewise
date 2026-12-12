@@ -8,12 +8,12 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 
 use nodewise_core::config::Project;
-use nodewise_core::db::{Db, DB_VERSION, FileInfo, Kind, Link, LinkKind, Node, hash_hex};
-use nodewise_core::log;
-use nodewise_core::rust::{self, FileRead, RefKind};
 use nodewise_core::db::HELD_DB;
 use nodewise_core::db::READ_ONLY;
 use nodewise_core::db::read_only;
+use nodewise_core::db::{DB_VERSION, Db, FileInfo, Kind, Link, LinkKind, Node, hash_hex};
+use nodewise_core::log;
+use nodewise_core::rust::{self, FileRead, RefKind};
 
 /// A Rust source file of the project and where it sits.
 #[derive(Debug, Clone)]
@@ -38,7 +38,9 @@ pub fn source_files(project: &Project) -> Result<Vec<SourceFile>> {
         }
         let text = std::fs::read_to_string(entry.path())?;
         let Ok(value) = text.parse::<toml::Table>() else { continue };
-        let Some(name) = value.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) else { continue };
+        let Some(name) = value.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) else {
+            continue;
+        };
         let crate_dir = entry.path().parent().unwrap();
         let krate = name.replace('-', "_");
         let src = crate_dir.join("src");
@@ -49,7 +51,11 @@ pub fn source_files(project: &Project) -> Result<Vec<SourceFile>> {
             }
             let rel_in_src = f.path().strip_prefix(&src)?.to_string_lossy().replace('\\', "/");
             // A program-only crate's `main.rs` is its root; beside a `lib.rs` it is another crate.
-            let module = if rel_in_src == "main.rs" && !src.join("lib.rs").is_file() { String::new() } else { module_of(&rel_in_src) };
+            let module = if rel_in_src == "main.rs" && !src.join("lib.rs").is_file() {
+                String::new()
+            } else {
+                module_of(&rel_in_src)
+            };
             let rel = f.path().strip_prefix(&project.root)?.to_string_lossy().into_owned();
             if project.is_excluded(Path::new(&rel)) {
                 continue;
@@ -57,7 +63,11 @@ pub fn source_files(project: &Project) -> Result<Vec<SourceFile>> {
             out.push(SourceFile { rel, krate: krate.clone(), module });
         }
         for f in integration_tests(&crate_dir.join("tests")) {
-            let module = format!("tests::{}", module_of(&f.strip_prefix(crate_dir.join("tests"))?.to_string_lossy().replace('\\', "/")).trim_end_matches("::main"));
+            let module = format!(
+                "tests::{}",
+                module_of(&f.strip_prefix(crate_dir.join("tests"))?.to_string_lossy().replace('\\', "/"))
+                    .trim_end_matches("::main")
+            );
             let rel = f.strip_prefix(&project.root)?.to_string_lossy().into_owned();
             if !project.is_excluded(Path::new(&rel)) {
                 tests.push(SourceFile { rel, krate: krate.clone(), module });
@@ -87,7 +97,10 @@ fn integration_tests(dir: &Path) -> BTreeSet<PathBuf> {
         }
         for line in src.lines() {
             let line = line.trim_start().trim_start_matches("pub(crate) ").trim_start_matches("pub ");
-            let Some(name) = line.strip_prefix("mod ").and_then(|r| r.split_once(';')).map(|(n, _)| n.trim()) else { continue };
+            let Some(name) = line.strip_prefix("mod ").and_then(|r| r.split_once(';')).map(|(n, _)| n.trim())
+            else {
+                continue;
+            };
             let own = folder.join(name);
             todo.push((folder.join(format!("{name}.rs")), own.clone()));
             todo.push((own.join("mod.rs"), own));
@@ -140,7 +153,11 @@ pub fn change_running(project: &Project) -> bool {
         .ok()
         .and_then(|p| p.trim().parse::<u32>().ok())
         // The change itself and what it started (its link refresh) are not reads beside it.
-        .is_some_and(|pid| pid != std::process::id() && pid != std::os::unix::process::parent_id() && Path::new(&format!("/proc/{pid}")).exists())
+        .is_some_and(|pid| {
+            pid != std::process::id()
+                && pid != std::os::unix::process::parent_id()
+                && Path::new(&format!("/proc/{pid}")).exists()
+        })
 }
 
 /// The database, current with the files; files found changed are logged with `why`.
@@ -201,10 +218,14 @@ pub fn exact(project: &Project, db: &mut Db) -> Result<()> {
 /// its links too, so a later reload does not take an older run's links over these).
 fn scip_now(project: &Project, db: &mut Db) -> Result<()> {
     let links = run_scip(project, db).map_err(|e| crate::lsp::refused(&format!("{e:#}")))?;
-    let hashes: BTreeMap<String, String> = db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+    let hashes: BTreeMap<String, String> =
+        db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
     let stamp = format!("{:?}", std::time::SystemTime::now());
     let tmp = scip_file(project).with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({"stamp": stamp, "hashes": hashes, "links": links}))?)?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec(&serde_json::json!({"stamp": stamp, "hashes": hashes, "links": links}))?,
+    )?;
     std::fs::rename(&tmp, scip_file(project))?;
     db.scip_stamp = stamp;
     db.scip_hashes = hashes;
@@ -222,7 +243,11 @@ pub fn refresh_links_later(project: &Project) {
     }
     // One started a moment ago may not hold the lock yet: never two of the same run.
     let pid_file = project.state_dir().join("scip-bg.pid");
-    if std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse().ok()).is_some_and(crate::warm::alive) {
+    if std::fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .is_some_and(crate::warm::alive)
+    {
         return;
     }
     let Ok(me) = std::env::current_exe() else { return };
@@ -246,7 +271,12 @@ pub fn background_scip(project: &Project) -> Result<()> {
     std::fs::create_dir_all(project.state_dir())?;
     if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_err() {
         // Another run is going; a lock older than ten minutes is from a run that died.
-        let old = lock.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() > 600);
+        let old = lock
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e.as_secs() > 600);
         if !old {
             return Ok(());
         }
@@ -257,14 +287,21 @@ pub fn background_scip(project: &Project) -> Result<()> {
             let files = source_files(project)?;
             let db = build_names(project, &files)?;
             let links = run_scip(project, &db)?;
-            let hashes: BTreeMap<String, String> = db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+            let hashes: BTreeMap<String, String> =
+                db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
             let stamp = format!("{:?}", std::time::SystemTime::now());
             let tmp = scip_file(project).with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({"stamp": stamp, "hashes": hashes, "links": links}))?)?;
+            std::fs::write(
+                &tmp,
+                serde_json::to_vec(&serde_json::json!({"stamp": stamp, "hashes": hashes, "links": links}))?,
+            )?;
             std::fs::rename(&tmp, scip_file(project))?;
             let now = source_files(project)?;
             let same = now.len() == hashes.len()
-                && now.iter().all(|f| std::fs::read(project.root.join(&f.rel)).is_ok_and(|b| hashes.get(&f.rel) == Some(&hash_hex(&b))));
+                && now.iter().all(|f| {
+                    std::fs::read(project.root.join(&f.rel))
+                        .is_ok_and(|b| hashes.get(&f.rel) == Some(&hash_hex(&b)))
+                });
             if same {
                 break;
             }
@@ -285,7 +322,12 @@ fn take_scip(project: &Project, db: &mut Db) -> Result<bool> {
     if stamp == db.scip_stamp {
         if db.scip_hashes.is_empty() && !hashes.is_empty() {
             db.scip_hashes = hashes;
-            db.scip_stale = db.files.iter().filter(|f| db.scip_hashes.get(&f.path) != Some(&f.hash)).map(|f| f.path.clone()).collect();
+            db.scip_stale = db
+                .files
+                .iter()
+                .filter(|f| db.scip_hashes.get(&f.path) != Some(&f.hash))
+                .map(|f| f.path.clone())
+                .collect();
             db.merge_links();
             return Ok(true);
         }
@@ -296,7 +338,12 @@ fn take_scip(project: &Project, db: &mut Db) -> Result<bool> {
     db.scip_ran = true;
     db.scip_stamp = stamp;
     db.scip_hashes = hashes;
-    db.scip_stale = db.files.iter().filter(|f| db.scip_hashes.get(&f.path) != Some(&f.hash)).map(|f| f.path.clone()).collect();
+    db.scip_stale = db
+        .files
+        .iter()
+        .filter(|f| db.scip_hashes.get(&f.path) != Some(&f.hash))
+        .map(|f| f.path.clone())
+        .collect();
     db.merge_links();
     Ok(true)
 }
@@ -347,7 +394,12 @@ fn open_after_inner(project: &Project, why: &str) -> Result<Db> {
     fresh.scip_stamp = scip_stamp;
     fresh.scip_hashes = scip_hashes;
     if !fresh.scip_hashes.is_empty() {
-        fresh.scip_stale = fresh.files.iter().filter(|f| fresh.scip_hashes.get(&f.path) != Some(&f.hash)).map(|f| f.path.clone()).collect();
+        fresh.scip_stale = fresh
+            .files
+            .iter()
+            .filter(|f| fresh.scip_hashes.get(&f.path) != Some(&f.hash))
+            .map(|f| f.path.clone())
+            .collect();
     } else {
         stale.extend(changed.iter().cloned());
         fresh.scip_stale = stale;
@@ -431,11 +483,18 @@ fn rules_parse_hash(project: &Project) -> String {
 fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
     let rhash = rules_parse_hash(project);
     let cache_path = parse_cache_path(project);
-    let held = HELD_CACHE.lock().ok().and_then(|mut h| h.take()).filter(|(p, _)| *p == cache_path).map(|(_, c)| c);
+    let held =
+        HELD_CACHE.lock().ok().and_then(|mut h| h.take()).filter(|(p, _)| *p == cache_path).map(|(_, c)| c);
     let mut cache: ParseCache = held
-        .or_else(|| std::fs::read(&cache_path).ok().and_then(|b| serde_json::from_slice::<ParseCache>(&b).ok()))
+        .or_else(|| {
+            std::fs::read(&cache_path).ok().and_then(|b| serde_json::from_slice::<ParseCache>(&b).ok())
+        })
         .filter(|c| c.version == PARSE_CACHE_VERSION && c.rules_hash == rhash)
-        .unwrap_or_else(|| ParseCache { version: PARSE_CACHE_VERSION, rules_hash: rhash.clone(), files: HashMap::new() });
+        .unwrap_or_else(|| ParseCache {
+            version: PARSE_CACHE_VERSION,
+            rules_hash: rhash.clone(),
+            files: HashMap::new(),
+        });
 
     let mut db = Db { version: DB_VERSION, ..Default::default() };
     let mut reads: Vec<(SourceFile, FileRead)> = Vec::with_capacity(files.len());
@@ -446,18 +505,32 @@ fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
         keep.insert(f.rel.as_str());
         let bytes = std::fs::read(project.root.join(&f.rel)).with_context(|| f.rel.clone())?;
         let hash = hash_hex(&bytes);
-        let hit = cache.files.get(&f.rel).filter(|c| c.hash == hash && c.krate == f.krate && c.module == f.module);
+        let hit =
+            cache.files.get(&f.rel).filter(|c| c.hash == hash && c.krate == f.krate && c.module == f.module);
         let read = match hit {
             Some(c) => c.read.clone(),
             None => {
                 let src = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", f.rel))?;
                 let r = rust::read_file(&src, &f.rel, &f.krate, &f.module, &project.rules);
-                cache.files.insert(f.rel.clone(), CachedFile { hash: hash.clone(), krate: f.krate.clone(), module: f.module.clone(), read: r.clone() });
+                cache.files.insert(
+                    f.rel.clone(),
+                    CachedFile {
+                        hash: hash.clone(),
+                        krate: f.krate.clone(),
+                        module: f.module.clone(),
+                        read: r.clone(),
+                    },
+                );
                 dirty = true;
                 r
             }
         };
-        db.files.push(FileInfo { path: f.rel.clone(), krate: f.krate.clone(), module: f.module.clone(), hash });
+        db.files.push(FileInfo {
+            path: f.rel.clone(),
+            krate: f.krate.clone(),
+            module: f.module.clone(),
+            hash,
+        });
         db.nodes.extend(read.nodes.iter().cloned());
         db.roots.extend(read.roots.iter().cloned());
         db.orphans.extend(read.orphans.iter().map(|(name, line)| (name.clone(), f.rel.clone(), *line)));
@@ -521,9 +594,14 @@ pub fn build_file_nodes(project: &Project) -> Vec<nodewise_core::db::Node> {
         let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
         let Ok(value) = text.parse::<toml::Table>() else { continue };
         let package = value.get("package");
-        let krate = package.and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(|n| n.replace('-', "_"))
+        let krate = package
+            .and_then(|p| p.get("name"))
+            .and_then(|n| n.as_str())
+            .map(|n| n.replace('-', "_"))
             // A manifest with no package (a workspace's): a name no crate can have.
-            .unwrap_or_else(|| if value.contains_key("workspace") { "(workspace)".to_string() } else { String::new() });
+            .unwrap_or_else(|| {
+                if value.contains_key("workspace") { "(workspace)".to_string() } else { String::new() }
+            });
         out.push(file_node(project, entry.path(), &text, nodewise_core::db::Kind::Manifest, &krate));
         if package.is_some() {
             let build = package.and_then(|p| p.get("build")).and_then(|b| b.as_str()).unwrap_or("build.rs");
@@ -537,9 +615,20 @@ pub fn build_file_nodes(project: &Project) -> Vec<nodewise_core::db::Node> {
 }
 
 /// A node that is a whole file.
-fn file_node(project: &Project, path: &Path, text: &str, kind: nodewise_core::db::Kind, krate: &str) -> nodewise_core::db::Node {
+fn file_node(
+    project: &Project,
+    path: &Path,
+    text: &str,
+    kind: nodewise_core::db::Kind,
+    krate: &str,
+) -> nodewise_core::db::Node {
     let rel = path.strip_prefix(&project.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-    let whole = nodewise_core::db::Span { start_line: 1, end_line: text.lines().count().max(1), start_byte: 0, end_byte: text.len() };
+    let whole = nodewise_core::db::Span {
+        start_line: 1,
+        end_line: text.lines().count().max(1),
+        start_byte: 0,
+        end_byte: text.len(),
+    };
     nodewise_core::db::Node {
         id: rel.clone(),
         name: rel.clone(),
@@ -566,9 +655,13 @@ fn file_node(project: &Project, path: &Path, text: &str, kind: nodewise_core::db
 
 /// Puts the file nodes as the files are now; whether they changed.
 fn refresh_file_nodes(project: &Project, db: &mut Db) -> bool {
-    let is_file = |k: nodewise_core::db::Kind| matches!(k, nodewise_core::db::Kind::Manifest | nodewise_core::db::Kind::BuildScript);
+    let is_file = |k: nodewise_core::db::Kind| {
+        matches!(k, nodewise_core::db::Kind::Manifest | nodewise_core::db::Kind::BuildScript)
+    };
     let now = build_file_nodes(project);
-    let key = |ns: Vec<&nodewise_core::db::Node>| ns.iter().map(|n| format!("{}={}", n.id, n.fingerprint)).collect::<Vec<_>>();
+    let key = |ns: Vec<&nodewise_core::db::Node>| {
+        ns.iter().map(|n| format!("{}={}", n.id, n.fingerprint)).collect::<Vec<_>>()
+    };
     if key(db.nodes.iter().filter(|n| is_file(n.kind)).collect()) == key(now.iter().collect()) {
         return false;
     }
@@ -597,16 +690,22 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
     let unique = |cands: Vec<&Node>| -> Option<String> { (cands.len() == 1).then(|| cands[0].id.clone()) };
     let mut out: BTreeSet<Link> = BTreeSet::new();
     for (f, read) in reads {
-        let imported: BTreeSet<&str> = read.imports.values().filter_map(|p| p.first()).map(String::as_str).collect();
+        let imported: BTreeSet<&str> =
+            read.imports.values().filter_map(|p| p.first()).map(String::as_str).collect();
         let is_test = |f: &str, m: &str| rust::is_integration_test(f, m);
         // An integration test is named only in itself and what it is a module of.
         let seen = |n: &Node| {
             !is_test(&n.file, &n.module)
                 || is_test(&f.rel, &f.module)
                     && n.krate == f.krate
-                    && (n.module == f.module || n.module.starts_with(&format!("{}::", f.module)) || read.mods.iter().any(|(_, name, _)| n.module.split("::").any(|s| s == name)))
+                    && (n.module == f.module
+                        || n.module.starts_with(&format!("{}::", f.module))
+                        || read.mods.iter().any(|(_, name, _)| n.module.split("::").any(|s| s == name)))
         };
-        let has_local_glob = read.globs.iter().any(|g| matches!(g.first().map(String::as_str), Some("super" | "crate" | "self")));
+        let has_local_glob = read
+            .globs
+            .iter()
+            .any(|g| matches!(g.first().map(String::as_str), Some("super" | "crate" | "self")));
         let free = |name: &str| -> Option<String> {
             let cands: Vec<&Node> = non_methods.get(name)?.iter().copied().filter(|n| seen(n)).collect();
             // Same module, then an import, then the same crate, then anywhere.
@@ -635,7 +734,8 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
                 return Some(id);
             }
             // Another crate of the project, when the file imports from it.
-            let elsewhere: Vec<&Node> = cands.iter().copied().filter(|n| imported.contains(n.krate.as_str())).collect();
+            let elsewhere: Vec<&Node> =
+                cands.iter().copied().filter(|n| imported.contains(n.krate.as_str())).collect();
             unique(elsewhere)
         };
         for r in &read.refs {
@@ -644,14 +744,17 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
             };
             let target: Option<String> = match &r.what {
                 RefKind::Name(n) | RefKind::Type(n) => free(n),
-                RefKind::Method(m) => methods_by_short.get(m.as_str()).and_then(|v| unique(v.iter().copied().filter(|n| seen(n)).collect())),
+                RefKind::Method(m) => methods_by_short
+                    .get(m.as_str())
+                    .and_then(|v| unique(v.iter().copied().filter(|n| seen(n)).collect())),
                 RefKind::Path(segs) => {
                     let n = segs.len();
                     if n < 2 {
                         segs.first().and_then(|s| free(s))
                     } else {
                         let (q, last) = (&segs[n - 2], &segs[n - 1]);
-                        let owner = if q == "Self" { from.owner.clone().unwrap_or_default() } else { q.clone() };
+                        let owner =
+                            if q == "Self" { from.owner.clone().unwrap_or_default() } else { q.clone() };
                         let method = format!("{owner}.{last}");
                         if let Some(v) = by_name.get(method.as_str()) {
                             unique(v.iter().copied().filter(|n| seen(n)).collect()).or_else(|| free(&owner))
@@ -674,8 +777,15 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
                                         .filter(|n| match q.as_str() {
                                             "crate" => n.krate == f.krate && n.module.is_empty(),
                                             "self" => n.krate == f.krate && n.module == f.module,
-                                            "super" => n.krate == f.krate && f.module.rsplit_once("::").map_or("", |(p, _)| p) == n.module,
-                                            m => n.module.rsplit("::").next() == Some(m) || (n.module.is_empty() && n.krate == m),
+                                            "super" => {
+                                                n.krate == f.krate
+                                                    && f.module.rsplit_once("::").map_or("", |(p, _)| p)
+                                                        == n.module
+                                            }
+                                            m => {
+                                                n.module.rsplit("::").next() == Some(m)
+                                                    || (n.module.is_empty() && n.krate == m)
+                                            }
                                         })
                                         .collect()
                                 })
@@ -691,7 +801,9 @@ fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> 
             {
                 let kind = match t.kind {
                     Kind::Function | Kind::Method | Kind::Component | Kind::Test => LinkKind::Calls,
-                    Kind::Type | Kind::Constant | Kind::Manifest | Kind::BuildScript | Kind::Macro => LinkKind::Uses,
+                    Kind::Type | Kind::Constant | Kind::Manifest | Kind::BuildScript | Kind::Macro => {
+                        LinkKind::Uses
+                    }
                 };
                 out.insert(Link { from: from.id.clone(), to, kind });
             }
@@ -738,9 +850,16 @@ pub fn symbol_occurrences(project: &Project, n: &Node) -> Result<Vec<(String, us
 
 /// Every place the item named at `file`:`line`:`col` is written, as the project's rust-analyzer sees
 /// the files now: the error ([`crate::lsp::refused`]) when it cannot be asked.
-pub fn symbol_occurrences_at(project: &Project, file: &str, line: usize, col: usize, what: &str) -> Result<Vec<(String, usize, usize)>> {
+pub fn symbol_occurrences_at(
+    project: &Project,
+    file: &str,
+    line: usize,
+    col: usize,
+    what: &str,
+) -> Result<Vec<(String, usize, usize)>> {
     crate::lsp::require(project)?;
-    let occ = crate::lsp::references(project, file, line, col).map_err(|e| crate::lsp::refused(&format!("{e:#}")))?;
+    let occ = crate::lsp::references(project, file, line, col)
+        .map_err(|e| crate::lsp::refused(&format!("{e:#}")))?;
     if occ.is_empty() {
         anyhow::bail!("rust-analyzer has no symbol at {what}'s name ({file}:{line})");
     }
@@ -776,12 +895,17 @@ fn run_scip_inner(project: &Project, db: &Db) -> Result<Vec<Link>> {
         let log_path = dir.join(format!("scip-{i}.log"));
         let run = || -> Result<std::process::ExitStatus> {
             let log_file = std::fs::File::create(&log_path)?;
-            crate::work::queued(&queue, true, &rust_analyzer(), &["scip", &root_s, "--output", &out_s, "--exclude-vendored-libraries"])
-                .envs(project.build_env_for("scip"))
-                .stdout(log_file.try_clone()?)
-                .stderr(log_file)
-                .status()
-                .with_context(|| format!("starting {}", rust_analyzer()))
+            crate::work::queued(
+                &queue,
+                true,
+                &rust_analyzer(),
+                &["scip", &root_s, "--output", &out_s, "--exclude-vendored-libraries"],
+            )
+            .envs(project.build_env_for("scip"))
+            .stdout(log_file.try_clone()?)
+            .stderr(log_file)
+            .status()
+            .with_context(|| format!("starting {}", rust_analyzer()))
         };
         let mut status = run()?;
         // 75: the machine's queue stopped it. rust-analyzer loads the project quietly first, then
@@ -794,13 +918,21 @@ fn run_scip_inner(project: &Project, db: &Db) -> Result<Vec<Link>> {
             let log = std::fs::read_to_string(&log_path).unwrap_or_default();
             let tail: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
             let tail = tail[tail.len().saturating_sub(6)..].join("\n  ");
-            anyhow::bail!("rust-analyzer scip failed on {} ({status}); the end of {}:\n  {tail}", root.display(), log_path.display());
+            anyhow::bail!(
+                "rust-analyzer scip failed on {} ({status}); the end of {}:\n  {tail}",
+                root.display(),
+                log_path.display()
+            );
         }
         let index = scip::types::Index::parse_from_bytes(&std::fs::read(&out)?)?;
         let rel_root = root.strip_prefix(&project.root).unwrap_or(Path::new("")).to_path_buf();
         links.extend(scip_links(db, &index, &rel_root));
     }
-    log::record(project, "scip", serde_json::json!({"ms": t0.elapsed().as_millis() as u64, "links": links.len()}))?;
+    log::record(
+        project,
+        "scip",
+        serde_json::json!({"ms": t0.elapsed().as_millis() as u64, "links": links.len()}),
+    )?;
     Ok(links.into_iter().collect())
 }
 
@@ -811,7 +943,8 @@ fn scip_links(db: &Db, index: &scip::types::Index, rel_root: &Path) -> Vec<Link>
         at_name.insert((n.file.clone(), n.name_at.0, n.name_at.1), n);
     }
     let mut symbol_node: HashMap<&str, &Node> = HashMap::new();
-    let path_of = |doc: &scip::types::Document| rel_root.join(&doc.relative_path).to_string_lossy().into_owned();
+    let path_of =
+        |doc: &scip::types::Document| rel_root.join(&doc.relative_path).to_string_lossy().into_owned();
     for doc in &index.documents {
         let file = path_of(doc);
         for occ in &doc.occurrences {
@@ -848,7 +981,9 @@ fn scip_links(db: &Db, index: &scip::types::Index, rel_root: &Path) -> Vec<Link>
             }
             let kind = match to.kind {
                 Kind::Function | Kind::Method | Kind::Component | Kind::Test => LinkKind::Calls,
-                Kind::Type | Kind::Constant | Kind::Manifest | Kind::BuildScript | Kind::Macro => LinkKind::Uses,
+                Kind::Type | Kind::Constant | Kind::Manifest | Kind::BuildScript | Kind::Macro => {
+                    LinkKind::Uses
+                }
             };
             out.push(Link { from: from.id.clone(), to: to.id.clone(), kind });
         }

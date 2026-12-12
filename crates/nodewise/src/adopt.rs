@@ -95,7 +95,8 @@ struct Tr<'a> {
 impl Tr<'_> {
     /// The name a contract calls a function node by, when the call names one.
     fn node_call(&self, last: &str) -> Option<String> {
-        let found: Vec<&Node> = self.db.nodes.iter().filter(|n| n.kind == Kind::Function && n.name == last).collect();
+        let found: Vec<&Node> =
+            self.db.nodes.iter().filter(|n| n.kind == Kind::Function && n.name == last).collect();
         (found.len() == 1).then(|| last.to_string())
     }
 
@@ -108,10 +109,11 @@ impl Tr<'_> {
         Some(match n.kind() {
             "integer_literal" | "float_literal" => {
                 let t = t.replace('_', "");
-                let t = ["f64", "f32", "i64", "i32", "u64", "u32", "usize", "isize", "u8", "i8", "u16", "i16"]
-                    .iter()
-                    .find_map(|s| t.strip_suffix(s))
-                    .map_or(t.clone(), str::to_string);
+                let t =
+                    ["f64", "f32", "i64", "i32", "u64", "u32", "usize", "isize", "u8", "i8", "u16", "i16"]
+                        .iter()
+                        .find_map(|s| t.strip_suffix(s))
+                        .map_or(t.clone(), str::to_string);
                 let t = t.strip_suffix('.').map_or(t.clone(), |x| x.to_string());
                 match t.strip_suffix(".0") {
                     Some(i) if !i.contains(['e', 'E']) => i.to_string(),
@@ -141,10 +143,20 @@ impl Tr<'_> {
                 if !["+", "-", "*", "/"].contains(&op) {
                     return None;
                 }
-                format!("{} {op} {}", self.tr(n.child_by_field_name("left")?, src)?, self.tr(n.child_by_field_name("right")?, src)?)
+                format!(
+                    "{} {op} {}",
+                    self.tr(n.child_by_field_name("left")?, src)?,
+                    self.tr(n.child_by_field_name("right")?, src)?
+                )
             }
-            "tuple_expression" => format!("({})", named(n).into_iter().map(|x| self.tr(x, src)).collect::<Option<Vec<_>>>()?.join(", ")),
-            "array_expression" => format!("[{}]", named(n).into_iter().map(|x| self.tr(x, src)).collect::<Option<Vec<_>>>()?.join(", ")),
+            "tuple_expression" => format!(
+                "({})",
+                named(n).into_iter().map(|x| self.tr(x, src)).collect::<Option<Vec<_>>>()?.join(", ")
+            ),
+            "array_expression" => format!(
+                "[{}]",
+                named(n).into_iter().map(|x| self.tr(x, src)).collect::<Option<Vec<_>>>()?.join(", ")
+            ),
             "macro_invocation" => {
                 let name = text(n.child_by_field_name("macro")?, src);
                 if name != "vec" {
@@ -170,7 +182,11 @@ impl Tr<'_> {
                     "f64::NEG_INFINITY" | "f32::NEG_INFINITY" => "-inf".into(),
                     "f64::NAN" | "f32::NAN" => "nan".into(),
                     "std::f64::consts::PI" | "f64::consts::PI" | "PI" => "3.141592653589793".into(),
-                    _ if last.starts_with(char::is_uppercase) && !last.chars().all(|c| c.is_uppercase() || c == '_') => snake(last),
+                    _ if last.starts_with(char::is_uppercase)
+                        && !last.chars().all(|c| c.is_uppercase() || c == '_') =>
+                    {
+                        snake(last)
+                    }
                     _ => return None,
                 }
             }
@@ -181,15 +197,25 @@ impl Tr<'_> {
                 let mut fields = vec![];
                 for f in named(body) {
                     match f.kind() {
-                        "field_initializer" => fields.push((text(f.child_by_field_name("field")?, src).to_string(), self.tr(f.child_by_field_name("value")?, src)?)),
+                        "field_initializer" => fields.push((
+                            text(f.child_by_field_name("field")?, src).to_string(),
+                            self.tr(f.child_by_field_name("value")?, src)?,
+                        )),
                         _ => return None,
                     }
                 }
                 // A variant with named fields is written with its values in order; a struct as a record.
                 if name.contains("::") {
-                    format!("{}({})", snake(last), fields.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(", "))
+                    format!(
+                        "{}({})",
+                        snake(last),
+                        fields.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(", ")
+                    )
                 } else {
-                    format!("{{{}}}", fields.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", "))
+                    format!(
+                        "{{{}}}",
+                        fields.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", ")
+                    )
                 }
             }
             "call_expression" => {
@@ -284,7 +310,13 @@ fn translate(db: &Db, code: &str, calls: bool) -> Option<(Option<String>, String
 }
 
 /// The test functions of a file, and the examples their asserts give.
-fn tests_of(db: &Db, file: &str, src: &str, tests: &mut Vec<TestFn>, lines: &mut BTreeMap<String, Vec<Line>>) {
+fn tests_of(
+    db: &Db,
+    file: &str,
+    src: &str,
+    tests: &mut Vec<TestFn>,
+    lines: &mut BTreeMap<String, Vec<Line>>,
+) {
     let tree = nodewise_core::rust::parse(src);
     let mut stack = vec![tree.root_node()];
     while let Some(x) = stack.pop() {
@@ -317,7 +349,10 @@ fn tests_of(db: &Db, file: &str, src: &str, tests: &mut Vec<TestFn>, lines: &mut
                 continue;
             }
             let Some(m) = y.child_by_field_name("macro").map(|m| text(m, src)) else { continue };
-            let Some(tt) = named(y).into_iter().find(|z| z.kind() == "token_tree").map(|z| text(z, src)) else { continue };
+            let Some(tt) = named(y).into_iter().find(|z| z.kind() == "token_tree").map(|z| text(z, src))
+            else {
+                continue;
+            };
             if m != "assert_eq" && m != "assert" {
                 continue;
             }
@@ -325,13 +360,17 @@ fn tests_of(db: &Db, file: &str, src: &str, tests: &mut Vec<TestFn>, lines: &mut
             let args = macro_args(tt);
             let found = if m == "assert_eq" && args.len() >= 2 {
                 match (translate(db, &args[0], true), translate(db, &args[1], true)) {
-                    (Some((Some(f), call)), Some((None, value))) | (Some((None, value)), Some((Some(f), call))) => Some((f, format!("{call} = {value}"))),
+                    (Some((Some(f), call)), Some((None, value)))
+                    | (Some((None, value)), Some((Some(f), call))) => Some((f, format!("{call} = {value}"))),
                     _ => None,
                 }
             } else if m == "assert" && args.first().is_some_and(|a| a.starts_with("matches!(")) {
                 let a = &args[0];
                 let margs = macro_args(&a["matches!".len()..]);
-                match (margs.first().and_then(|c| translate(db, c, true)), margs.get(1).and_then(|p| pattern(p))) {
+                match (
+                    margs.first().and_then(|c| translate(db, c, true)),
+                    margs.get(1).and_then(|p| pattern(p)),
+                ) {
                     (Some((Some(f), call)), Some(value)) => Some((f, format!("{call} = {value}"))),
                     _ => None,
                 }
@@ -340,7 +379,11 @@ fn tests_of(db: &Db, file: &str, src: &str, tests: &mut Vec<TestFn>, lines: &mut
             };
             if let Some((f, line)) = found {
                 if let Some(n) = db.nodes.iter().find(|n| n.kind == Kind::Function && n.name == f) {
-                    lines.entry(n.id.clone()).or_default().push(Line { origin: Origin::Test, text: line, test: Some(id.clone()) });
+                    lines.entry(n.id.clone()).or_default().push(Line {
+                        origin: Origin::Test,
+                        text: line,
+                        test: Some(id.clone()),
+                    });
                 }
             }
         }
@@ -351,15 +394,54 @@ fn tests_of(db: &Db, file: &str, src: &str, tests: &mut Vec<TestFn>, lines: &mut
 /// Types a recorded call can take as written values.
 fn simple(ty: &str) -> bool {
     let t = ty.trim().trim_start_matches('&').trim_start_matches("mut ").trim();
-    ["f64", "f32", "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "usize", "isize", "bool", "char", "str", "String", "'static str"].contains(&t)
+    [
+        "f64",
+        "f32",
+        "i64",
+        "i32",
+        "i16",
+        "i8",
+        "u64",
+        "u32",
+        "u16",
+        "u8",
+        "usize",
+        "isize",
+        "bool",
+        "char",
+        "str",
+        "String",
+        "'static str",
+    ]
+    .contains(&t)
         || t.starts_with("'") && t.ends_with(" str")
 }
 
 /// Whether a body reaches outside the program (files, network, processes, the clock, printing).
 fn touches_io(body: &str) -> bool {
-    ["std::fs", "fs::", "std::io", "io::", "std::net", "net::", "Command", "std::env", "env::", "println!", "print!", "eprintln!", "eprint!", "thread::", "Instant", "SystemTime", "rand", "process::", ".lock()"]
-        .iter()
-        .any(|w| body.contains(w))
+    [
+        "std::fs",
+        "fs::",
+        "std::io",
+        "io::",
+        "std::net",
+        "net::",
+        "Command",
+        "std::env",
+        "env::",
+        "println!",
+        "print!",
+        "eprintln!",
+        "eprint!",
+        "thread::",
+        "Instant",
+        "SystemTime",
+        "rand",
+        "process::",
+        ".lock()",
+    ]
+    .iter()
+    .any(|w| body.contains(w))
 }
 
 /// Whether the node's body, or what it calls (three steps down), touches the outside world.
@@ -406,7 +488,9 @@ fn literal_calls(db: &Db, src: &str, name: &str, arity: usize, out: &mut BTreeSe
             continue;
         }
         let Some(f) = x.child_by_field_name("function") else { continue };
-        if !matches!(f.kind(), "identifier" | "scoped_identifier") || text(f, src).rsplit("::").next() != Some(name) {
+        if !matches!(f.kind(), "identifier" | "scoped_identifier")
+            || text(f, src).rsplit("::").next() != Some(name)
+        {
             continue;
         }
         let Some(args) = x.child_by_field_name("arguments") else { continue };
@@ -435,14 +519,18 @@ fn doc_code(src: &str) -> String {
 fn custom_profile(root: &Path) -> Option<String> {
     let ws: toml_edit::DocumentMut = std::fs::read_to_string(root.join("Cargo.toml")).ok()?.parse().ok()?;
     let profiles = ws.get("profile")?.as_table()?;
-    profiles.iter().map(|(k, _)| k.to_string()).find(|k| !["dev", "release", "test", "bench"].contains(&k.as_str()))
+    profiles
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .find(|k| !["dev", "release", "test", "bench"].contains(&k.as_str()))
 }
 
 /// For a Native Shell app: its crate, and its state type (the first argument most of its components take).
 fn nsh_app(root: &Path) -> Option<(String, String)> {
     let project = Project::open(root).ok()?;
     for (code, c) in crate::modules::crates(&project) {
-        let manifest = std::fs::read_to_string(project.root.join(&c.dir).join("Cargo.toml")).unwrap_or_default();
+        let manifest =
+            std::fs::read_to_string(project.root.join(&c.dir).join("Cargo.toml")).unwrap_or_default();
         if c.bin || !manifest.contains("nsh-core") {
             continue;
         }
@@ -468,13 +556,19 @@ fn line_of(check: &str) -> Option<usize> {
 
 /// Writes each node's contract: its own lines kept, adopt's after them. Returns, per node, the block
 /// line number of each of adopt's lines.
-fn write_contracts(project: &Project, own_lines: &BTreeMap<String, Vec<String>>, lines: &BTreeMap<String, Vec<Line>>) -> Result<BTreeMap<String, Vec<usize>>> {
+fn write_contracts(
+    project: &Project,
+    own_lines: &BTreeMap<String, Vec<String>>,
+    lines: &BTreeMap<String, Vec<Line>>,
+) -> Result<BTreeMap<String, Vec<usize>>> {
     let mut at = BTreeMap::new();
     // One reading of the code per file: a file's contracts are written from its end up, so the
     // places of those above stay as read.
     let first = crate::index::open(project)?;
-    let mut order: Vec<(String, usize, &String, &Vec<Line>)> =
-        lines.iter().filter_map(|(id, ls)| first.node(id).map(|n| (n.file.clone(), n.span.start_byte, id, ls))).collect();
+    let mut order: Vec<(String, usize, &String, &Vec<Line>)> = lines
+        .iter()
+        .filter_map(|(id, ls)| first.node(id).map(|n| (n.file.clone(), n.span.start_byte, id, ls)))
+        .collect();
     order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     let mut db = first;
     let mut file = String::new();
@@ -502,7 +596,8 @@ fn write_contracts(project: &Project, own_lines: &BTreeMap<String, Vec<String>>,
             nums.push(line);
             line += 1;
         }
-        crate::edit::contract_set(project, &db, id, &text).with_context(|| format!("the contract of {}", n.name))?;
+        crate::edit::contract_set(project, &db, id, &text)
+            .with_context(|| format!("the contract of {}", n.name))?;
         at.insert(id.clone(), nums);
     }
     Ok(at)
@@ -567,8 +662,13 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
             }
             if x.kind() == "call_expression" {
                 // By the function the test hands the text to: its name, as the code writes it.
-                let callee = x.child_by_field_name("function").map(|f| text(f, code).rsplit(['.', ':']).next().unwrap_or("").to_string()).unwrap_or_default();
-                if let Some(first) = x.child_by_field_name("arguments").and_then(|a| named(a).into_iter().next()) {
+                let callee = x
+                    .child_by_field_name("function")
+                    .map(|f| text(f, code).rsplit(['.', ':']).next().unwrap_or("").to_string())
+                    .unwrap_or_default();
+                if let Some(first) =
+                    x.child_by_field_name("arguments").and_then(|a| named(a).into_iter().next())
+                {
                     if first.kind() == "string_literal" {
                         if let Some(v) = (Tr { db: &db, calls: false }).tr(first, code) {
                             test_texts.entry(format!("{krate}\u{1f}{callee}")).or_default().insert(v);
@@ -582,8 +682,14 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
 
     // Recorded behaviour: public pure functions on the inputs the code itself uses.
     let mut skipped: Vec<String> = vec![];
-    let all_src: Vec<String> = db.files.iter().map(|f| std::fs::read_to_string(project.root.join(&f.path)).unwrap_or_default()).collect();
-    for n in db.nodes.iter().filter(|n| n.kind == Kind::Function && n.public && n.returns.as_deref().is_some_and(|r| r.trim() != "()")) {
+    let all_src: Vec<String> = db
+        .files
+        .iter()
+        .map(|f| std::fs::read_to_string(project.root.join(&f.path)).unwrap_or_default())
+        .collect();
+    for n in db.nodes.iter().filter(|n| {
+        n.kind == Kind::Function && n.public && n.returns.as_deref().is_some_and(|r| r.trim() != "()")
+    }) {
         if !n.params.iter().all(|p| simple(&p.ty)) || n.name == "main" {
             continue;
         }
@@ -602,7 +708,8 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
         let one_text = n.params.len() == 1 && ["&str", "String", "&String"].contains(&n.params[0].ty.trim());
         if one_text {
             // The texts tests hand to it, or to what calls it (two steps up): what it is meant for.
-            let mut names: BTreeSet<String> = BTreeSet::from([n.name.rsplit('.').next().unwrap_or(&n.name).to_string()]);
+            let mut names: BTreeSet<String> =
+                BTreeSet::from([n.name.rsplit('.').next().unwrap_or(&n.name).to_string()]);
             for l in db.callers(&n.id) {
                 if let Some(c) = db.node(&l.from) {
                     names.insert(c.name.rsplit('.').next().unwrap_or(&c.name).to_string());
@@ -614,15 +721,23 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
                 }
             }
             for name in &names {
-                inputs.extend(test_texts.get(&format!("{}\u{1f}{name}", n.krate)).cloned().unwrap_or_default());
+                inputs
+                    .extend(test_texts.get(&format!("{}\u{1f}{name}", n.krate)).cloned().unwrap_or_default());
             }
             text_inputs.extend(inputs.iter().cloned());
         }
-        let have: BTreeSet<String> = lines.get(&n.id).map(|ls| ls.iter().map(|l| l.text.split(" = ").next().unwrap_or("").to_string()).collect()).unwrap_or_default();
+        let have: BTreeSet<String> = lines
+            .get(&n.id)
+            .map(|ls| ls.iter().map(|l| l.text.split(" = ").next().unwrap_or("").to_string()).collect())
+            .unwrap_or_default();
         for i in inputs.into_iter().take(48) {
             let call = format!("{}({i})", n.name);
             if !have.contains(&call) {
-                lines.entry(n.id.clone()).or_default().push(Line { origin: Origin::Recorded, text: format!("{call} = none"), test: None });
+                lines.entry(n.id.clone()).or_default().push(Line {
+                    origin: Origin::Recorded,
+                    text: format!("{call} = none"),
+                    test: None,
+                });
             }
         }
     }
@@ -640,7 +755,11 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
         let private: Vec<String> = db
             .nodes
             .iter()
-            .filter(|n| n.kind == Kind::Component && !nodewise_core::registry::reachable(&project, n) && !nodewise_core::registry::is_window(&project, n))
+            .filter(|n| {
+                n.kind == Kind::Component
+                    && !nodewise_core::registry::reachable(&project, n)
+                    && !nodewise_core::registry::is_window(&project, n)
+            })
             .map(|n| n.id.clone())
             .collect();
         for id in private {
@@ -655,10 +774,22 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
         let short = state.rsplit("::").next().unwrap_or(state);
         let has_new = db.nodes.iter().any(|m| m.name == format!("{short}.new") && m.params.is_empty());
         let start = if has_new { "new()" } else { "default()" };
-        for n in db.nodes.iter().filter(|n| n.kind == Kind::Component && !nodewise_core::registry::is_window(&project, n)) {
-            let has_ui = n.contract.as_ref().and_then(|c| nodewise_contract::parse_contract(&c.text).ok()).is_some_and(|c| !c.ui.is_empty());
+        for n in db
+            .nodes
+            .iter()
+            .filter(|n| n.kind == Kind::Component && !nodewise_core::registry::is_window(&project, n))
+        {
+            let has_ui = n
+                .contract
+                .as_ref()
+                .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+                .is_some_and(|c| !c.ui.is_empty());
             if !has_ui {
-                lines.entry(n.id.clone()).or_default().push(Line { origin: Origin::Ui, text: format!("state {start}"), test: None });
+                lines.entry(n.id.clone()).or_default().push(Line {
+                    origin: Origin::Ui,
+                    text: format!("state {start}"),
+                    test: None,
+                });
             }
         }
     }
@@ -668,7 +799,14 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
     let own_lines: BTreeMap<String, Vec<String>> = db
         .nodes
         .iter()
-        .filter_map(|n| n.contract.as_ref().map(|c| (n.id.clone(), c.text.lines().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())))
+        .filter_map(|n| {
+            n.contract.as_ref().map(|c| {
+                (
+                    n.id.clone(),
+                    c.text.lines().skip(1).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
+                )
+            })
+        })
         .collect();
     // A line the contract language cannot say (a byte string, a closure) is not written: its test
     // stays a test.
@@ -692,27 +830,47 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
         let nums = at.get(id).cloned().unwrap_or_default();
         let mut keep = vec![];
         for (l, num) in ls.drain(..).zip(nums) {
-            let res: Vec<_> = results.iter().filter(|r| &r.node == id && line_of(&r.check) == Some(num)).collect();
+            let res: Vec<_> =
+                results.iter().filter(|r| &r.node == id && line_of(&r.check) == Some(num)).collect();
             let failed = res.iter().find(|r| r.status == Status::Failed);
             match (l.origin, failed) {
                 (_, None) if !res.is_empty() => keep.push(l),
                 (Origin::Recorded, Some(r)) => {
                     let msg = r.message.clone().unwrap_or_default();
-                    let got = msg.strip_prefix("got ").and_then(|m| m.strip_suffix(", expected none")).map(unnamed_records);
+                    let got = msg
+                        .strip_prefix("got ")
+                        .and_then(|m| m.strip_suffix(", expected none"))
+                        .map(unnamed_records);
                     match got.as_deref() {
-                        Some(v) if !v.contains('\n') && !v.contains("__Opaque") && nodewise_contract::parse_contract(&format!("contract x\n  recorded {} = {v}\n", l.text.trim_end_matches(" = none"))).is_ok() => {
+                        Some(v)
+                            if !v.contains('\n')
+                                && !v.contains("__Opaque")
+                                && nodewise_contract::parse_contract(&format!(
+                                    "contract x\n  recorded {} = {v}\n",
+                                    l.text.trim_end_matches(" = none")
+                                ))
+                                .is_ok() =>
+                        {
                             let call = l.text.trim_end_matches(" = none");
                             keep.push(Line { text: format!("{call} = {v}"), ..l });
                             changed = true;
                         }
                         _ => {
-                            skipped.push(format!("{} ({})", l.text.trim_end_matches(" = none"), msg.lines().next().unwrap_or("it failed")));
+                            skipped.push(format!(
+                                "{} ({})",
+                                l.text.trim_end_matches(" = none"),
+                                msg.lines().next().unwrap_or("it failed")
+                            ));
                             changed = true;
                         }
                     }
                 }
                 (Origin::Ui, Some(r)) => {
-                    skipped.push(format!("the picture of {} ({})", db.node(id).map_or(id.as_str(), |n| n.name.as_str()), r.message.as_deref().unwrap_or("it failed").lines().next().unwrap_or("")));
+                    skipped.push(format!(
+                        "the picture of {} ({})",
+                        db.node(id).map_or(id.as_str(), |n| n.name.as_str()),
+                        r.message.as_deref().unwrap_or("it failed").lines().next().unwrap_or("")
+                    ));
                     changed = true;
                 }
                 _ => changed = true,
@@ -735,7 +893,9 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
             ls.retain(|l| {
                 let num = nums.get(i).copied();
                 i += 1;
-                let bad = results.iter().any(|r| &r.node == id && line_of(&r.check) == num && r.status == Status::Failed);
+                let bad = results
+                    .iter()
+                    .any(|r| &r.node == id && line_of(&r.check) == num && r.status == Status::Failed);
                 if bad {
                     skipped.push(format!("{} (its value does not read back)", l.text));
                 }
@@ -752,11 +912,15 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
     }
 
     // Tests every assert of which is now an example (that passes) are redundant.
-    let translated: BTreeMap<String, usize> = lines.values().flatten().filter_map(|l| l.test.clone()).fold(BTreeMap::new(), |mut m, t| {
-        *m.entry(t).or_default() += 1;
-        m
-    });
-    let redundant: Vec<&TestFn> = tests.iter().filter(|t| t.asserts > 0 && translated.get(&t.id).copied().unwrap_or(0) >= t.asserts).collect();
+    let translated: BTreeMap<String, usize> =
+        lines.values().flatten().filter_map(|l| l.test.clone()).fold(BTreeMap::new(), |mut m, t| {
+            *m.entry(t).or_default() += 1;
+            m
+        });
+    let redundant: Vec<&TestFn> = tests
+        .iter()
+        .filter(|t| t.asserts > 0 && translated.get(&t.id).copied().unwrap_or(0) >= t.asserts)
+        .collect();
     if opts.drop_tests {
         let mut by_file: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
         for t in &redundant {
@@ -787,7 +951,12 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
     let with_examples: BTreeSet<&str> = db
         .nodes
         .iter()
-        .filter(|n| n.contract.as_ref().and_then(|c| nodewise_contract::parse_contract(&c.text).ok()).is_some_and(|c| !c.examples.is_empty() || !c.ui.is_empty() || !c.rules.is_empty()))
+        .filter(|n| {
+            n.contract
+                .as_ref()
+                .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+                .is_some_and(|c| !c.examples.is_empty() || !c.ui.is_empty() || !c.rules.is_empty())
+        })
         .map(|n| n.id.as_str())
         .collect();
     let state_short = app.as_deref().map(|s| s.rsplit("::").next().unwrap_or(s).to_string());
@@ -813,7 +982,11 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
         .map(|l| l.text.clone())
         .collect();
     let mut r = String::new();
-    r.push_str(&format!("nodewise adopt: {} in {:.1} s\n", project.root.display(), t0.elapsed().as_secs_f64()));
+    r.push_str(&format!(
+        "nodewise adopt: {} in {:.1} s\n",
+        project.root.display(),
+        t0.elapsed().as_secs_f64()
+    ));
     for l in &out {
         r.push_str(&format!("  {l}\n"));
     }
@@ -824,9 +997,14 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
         shape_only
     ));
     if !opened.is_empty() {
-        r.push_str(&format!("opened to the crate (pub(crate)) so their pictures are recorded: {}\n", opened.join(", ")));
+        r.push_str(&format!(
+            "opened to the crate (pub(crate)) so their pictures are recorded: {}\n",
+            opened.join(", ")
+        ));
     }
-    if let Some(w) = db.nodes.iter().find(|n| n.kind == Kind::Component && nodewise_core::registry::is_window(&project, n)) {
+    if let Some(w) =
+        db.nodes.iter().find(|n| n.kind == Kind::Component && nodewise_core::registry::is_window(&project, n))
+    {
         r.push_str(&format!("{} is the program's window: `nodewise picture --window` shoots the real program; the view in it is pictured as a component\n", w.name));
     }
     r.push_str(&format!("contracts by origin: from tests {} examples on {} nodes; recorded {} on {} nodes; pictures recorded {} on {} components\n", count(Origin::Test), nodes_with(Origin::Test), count(Origin::Recorded), nodes_with(Origin::Recorded), count(Origin::Ui), nodes_with(Origin::Ui)));
@@ -835,7 +1013,11 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
         "tests: {} found; {} wholly examples now{}; the others stay and run with cargo test as before\n",
         tests.len(),
         redundant.len(),
-        if opts.drop_tests { " (removed)" } else { " (redundant: `nodewise adopt --drop-tests` removes them)" }
+        if opts.drop_tests {
+            " (removed)"
+        } else {
+            " (redundant: `nodewise adopt --drop-tests` removes them)"
+        }
     ));
     for t in &redundant {
         r.push_str(&format!("  redundant: {}\n", t.id));
@@ -862,29 +1044,55 @@ pub fn adopt(root: &Path, opts: &Options) -> Result<String> {
 /// uses (texts the functions of a text were recorded on, the enum values the code writes), and after
 /// a text is entered, each method that takes nothing or a value of an enum; then the same entered
 /// twice with a step between (the order of what piles up). The public fields after each run.
-fn record_state(project: &Project, db: &Db, state: &str, texts: &BTreeSet<String>, lines: &mut BTreeMap<String, Vec<Line>>) {
+fn record_state(
+    project: &Project,
+    db: &Db,
+    state: &str,
+    texts: &BTreeSet<String>,
+    lines: &mut BTreeMap<String, Vec<Line>>,
+) {
     let short = state.rsplit("::").next().unwrap_or(state).to_string();
     let Some(ty) = db.nodes.iter().find(|n| n.kind == Kind::Type && n.name == short) else { return };
     let src = std::fs::read_to_string(project.root.join(&ty.file)).unwrap_or_default();
     let decl = &src[ty.span.start_byte..ty.span.end_byte];
-    let fields: Vec<String> = ty.members.iter().map(|(m, _)| m.clone()).filter(|m| decl.contains(&format!("pub {m}:"))).collect();
+    let fields: Vec<String> =
+        ty.members.iter().map(|(m, _)| m.clone()).filter(|m| decl.contains(&format!("pub {m}:"))).collect();
     if fields.is_empty() {
         return;
     }
-    let start = if db.nodes.iter().any(|m| m.name == format!("{short}.new") && m.params.is_empty()) { "new()" } else { "default()" };
+    let start = if db.nodes.iter().any(|m| m.name == format!("{short}.new") && m.params.is_empty()) {
+        "new()"
+    } else {
+        "default()"
+    };
     let methods: Vec<&Node> = db
         .nodes
         .iter()
-        .filter(|m| m.kind == Kind::Method && m.owner.as_deref() == Some(short.as_str()) && m.public && m.params.first().is_some_and(|p| p.name == "self"))
+        .filter(|m| {
+            m.kind == Kind::Method
+                && m.owner.as_deref() == Some(short.as_str())
+                && m.public
+                && m.params.first().is_some_and(|p| p.name == "self")
+        })
         .filter(|m| m.returns.as_deref().is_none_or(|r| r.trim() == "()"))
         .collect();
     // Short texts first, a few of them.
     let mut ts: Vec<&String> = texts.iter().filter(|t| t.len() > 2).collect();
     ts.sort_by_key(|t| (t.len(), (*t).clone()));
     // Spread over the lengths: a short one, a long one and those between.
-    let ts: Vec<String> = if ts.len() <= 5 { ts.into_iter().cloned().collect() } else { (0..5).map(|i| ts[i * (ts.len() - 1) / 4].clone()).collect() };
+    let ts: Vec<String> = if ts.len() <= 5 {
+        ts.into_iter().cloned().collect()
+    } else {
+        (0..5).map(|i| ts[i * (ts.len() - 1) / 4].clone()).collect()
+    };
     // Values of each enum the code writes, by enum name.
-    let all_src: String = db.files.iter().filter(|f| f.krate == ty.krate).map(|f| std::fs::read_to_string(project.root.join(&f.path)).unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    let all_src: String = db
+        .files
+        .iter()
+        .filter(|f| f.krate == ty.krate)
+        .map(|f| std::fs::read_to_string(project.root.join(&f.path)).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
     let enum_values = |name: &str| -> Vec<String> {
         let tree = nodewise_core::rust::parse(&all_src);
         let mut out = BTreeSet::new();
@@ -896,9 +1104,16 @@ fn record_state(project: &Project, db: &Db, state: &str, texts: &BTreeSet<String
             let t = &all_src[x.byte_range()];
             let hit = match x.kind() {
                 "scoped_identifier" => {
-                    t.starts_with(&format!("{name}::")) && x.parent().is_none_or(|p| !p.kind().contains("pattern") && p.kind() != "call_expression" && p.kind() != "match_arm")
+                    t.starts_with(&format!("{name}::"))
+                        && x.parent().is_none_or(|p| {
+                            !p.kind().contains("pattern")
+                                && p.kind() != "call_expression"
+                                && p.kind() != "match_arm"
+                        })
                 }
-                "call_expression" => x.child_by_field_name("function").is_some_and(|f| all_src[f.byte_range()].starts_with(&format!("{name}::"))),
+                "call_expression" => x
+                    .child_by_field_name("function")
+                    .is_some_and(|f| all_src[f.byte_range()].starts_with(&format!("{name}::"))),
                 _ => false,
             };
             if hit {
@@ -913,16 +1128,30 @@ fn record_state(project: &Project, db: &Db, state: &str, texts: &BTreeSet<String
         let ps = &m.params[1..];
         match ps {
             [] => Some(vec![String::new()]),
-            [p] if p.ty.contains("str") || p.ty.contains("String") => Some(ts.iter().map(|t| t.to_string()).collect()),
+            [p] if p.ty.contains("str") || p.ty.contains("String") => {
+                Some(ts.iter().map(|t| t.to_string()).collect())
+            }
             [p] => {
                 let name = p.ty.trim_start_matches('&').trim();
-                db.nodes.iter().any(|n| n.kind == Kind::Type && n.name == name).then(|| enum_values(name)).filter(|v| !v.is_empty())
+                db.nodes
+                    .iter()
+                    .any(|n| n.kind == Kind::Type && n.name == name)
+                    .then(|| enum_values(name))
+                    .filter(|v| !v.is_empty())
             }
             _ => None,
         }
     };
     let mut runs: Vec<(String, String)> = vec![]; // (the method's node id, the run)
-    let entered: Vec<(&Node, String)> = methods.iter().filter(|m| m.params.len() == 2 && (m.params[1].ty.contains("str") || m.params[1].ty.contains("String"))).flat_map(|m| ts.iter().map(move |t| (*m, format!("{start} |> {}({t})", m.name.rsplit('.').next().unwrap())))).collect();
+    let entered: Vec<(&Node, String)> = methods
+        .iter()
+        .filter(|m| {
+            m.params.len() == 2 && (m.params[1].ty.contains("str") || m.params[1].ty.contains("String"))
+        })
+        .flat_map(|m| {
+            ts.iter().map(move |t| (*m, format!("{start} |> {}({t})", m.name.rsplit('.').next().unwrap())))
+        })
+        .collect();
     for m in &methods {
         let short_m = m.name.rsplit('.').next().unwrap();
         let Some(args) = args_of(m) else { continue };
@@ -956,7 +1185,11 @@ fn record_state(project: &Project, db: &Db, state: &str, texts: &BTreeSet<String
         for f in &fields {
             let text = format!("({run}).{f} = none");
             if seen.insert(text.clone()) {
-                lines.entry(id.clone()).or_default().push(Line { origin: Origin::Recorded, text, test: None });
+                lines.entry(id.clone()).or_default().push(Line {
+                    origin: Origin::Recorded,
+                    text,
+                    test: None,
+                });
             }
         }
     }
@@ -975,7 +1208,10 @@ pub(crate) fn unnamed_records(v: &str) -> String {
         if c == b'"' && (i == 0 || b[i - 1] != b'\\') {
             in_str = !in_str;
         }
-        if !in_str && (c.is_ascii_alphabetic() || c == b'_') && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
+        if !in_str
+            && (c.is_ascii_alphabetic() || c == b'_')
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        {
             let mut j = i;
             while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
                 j += 1;
@@ -1002,14 +1238,26 @@ mod tests {
 
     #[test]
     fn values_and_calls_read_as_contracts_write_them() {
-        assert_eq!(unnamed_records(r#"[entry {id: 0, expression: "a {b", result: "5"}]"#), r#"[{id: 0, expression: "a {b", result: "5"}]"#);
+        assert_eq!(
+            unnamed_records(r#"[entry {id: 0, expression: "a {b", result: "5"}]"#),
+            r#"[{id: 0, expression: "a {b", result: "5"}]"#
+        );
         assert_eq!(unnamed_records("\"“)” is out of place\""), "\"“)” is out of place\"");
         assert_eq!(pattern("Err(Error::Domain(_))").as_deref(), Some("error(domain)"));
-        assert_eq!(macro_args(r#"(f("a, b"), Ok(1.0), "msg {}")"#), vec![r#"f("a, b")"#, "Ok(1.0)", r#""msg {}""#]);
+        assert_eq!(
+            macro_args(r#"(f("a, b"), Ok(1.0), "msg {}")"#),
+            vec![r#"f("a, b")"#, "Ok(1.0)", r#""msg {}""#]
+        );
         let db = Db::default();
         let t = |c: &str| translate(&db, c, false).map(|(_, x)| x);
-        assert_eq!(t(r#"Err(Error::Unexpected { token: ")".into(), at: 5 })"#).as_deref(), Some(r#"error(unexpected(")", 5))"#));
-        assert_eq!(t("vec![Number(0.5), Ident(\"pi\".into()), Plus]").as_deref(), Some(r#"[number(0.5), ident("pi"), plus]"#));
+        assert_eq!(
+            t(r#"Err(Error::Unexpected { token: ")".into(), at: 5 })"#).as_deref(),
+            Some(r#"error(unexpected(")", 5))"#)
+        );
+        assert_eq!(
+            t("vec![Number(0.5), Ident(\"pi\".into()), Plus]").as_deref(),
+            Some(r#"[number(0.5), ident("pi"), plus]"#)
+        );
         assert_eq!(t("Ok(14.0)").as_deref(), Some("14"));
         assert_eq!(t("-2.5f64").as_deref(), Some("-2.5"));
         assert_eq!(t("Some(x)"), None, "a variable is not a value");

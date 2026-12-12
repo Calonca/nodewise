@@ -11,21 +11,21 @@ mod notes;
 mod own_tests;
 mod reach;
 use nodewise_core::profile;
-mod promote;
-mod prose;
-mod split;
-mod stale_tests;
-mod store;
-mod timing;
 mod api;
+mod apidoc;
 mod check;
 mod journal;
 mod modules;
 mod nshharness;
+mod promote;
+mod prose;
 mod remove;
-mod window;
-mod apidoc;
+mod split;
+mod stale_tests;
+mod store;
+mod timing;
 mod warm;
+mod window;
 use nodewise_core::registry;
 mod checking;
 mod cratecmd;
@@ -38,17 +38,17 @@ use nodewise_core::db;
 mod index;
 mod js;
 use nodewise_core::log;
-mod record;
 mod lsp;
 mod middleware;
 mod query;
+mod record;
 use nodewise_core::rust;
 mod semantic;
 mod sessions_cmd;
 mod showing;
 mod standin;
-mod view;
 mod uicheck;
+mod view;
 mod web;
 mod work;
 use nodewise_core::worktree;
@@ -61,7 +61,12 @@ use clap::{Parser, Subcommand};
 use nodewise_core::config::Project;
 
 #[derive(Parser)]
-#[command(name = "nodewise", version, about = "A codebase as a database of nodes with contracts", disable_help_subcommand = true)]
+#[command(
+    name = "nodewise",
+    version,
+    about = "A codebase as a database of nodes with contracts",
+    disable_help_subcommand = true
+)]
 struct Cli {
     /// The project's folder (where nodewise.toml is). Default: found from the current folder.
     #[arg(long, global = true, env = "NODEWISE_PROJECT")]
@@ -150,9 +155,13 @@ enum Command {
         lines: bool,
     },
     /// What a node calls or uses.
-    Callees { node: String },
+    Callees {
+        node: String,
+    },
     /// Nodes by shape: `(text) -> number`, `(&str, ..) -> Result`, `-> View`.
-    Shape { pattern: String },
+    Shape {
+        pattern: String,
+    },
     /// How the language server's links and the name resolver's links differ.
     Links,
     /// A web viewer of every project with nodewise active on this machine: the changes agents make,
@@ -279,9 +288,13 @@ enum Command {
         calls: usize,
     },
     /// Time a node and what it calls while its checks run (in a generated copy).
-    Time { node: String },
+    Time {
+        node: String,
+    },
     /// Run a node's checks with everything it calls replaced by stand-ins from their contracts.
-    Isolate { node: String },
+    Isolate {
+        node: String,
+    },
     /// This checkout's build folder and build environment, as `export` lines: for a cargo
     /// run of your own, `eval "$(nodewise target)"` first, so it shares the dependencies.
     Target,
@@ -324,7 +337,9 @@ enum Command {
     /// caller, then those used only by such code).
     Unused,
     /// What only these nodes use (it would go with them): `nodewise only <node>...`.
-    Only { nodes: Vec<String> },
+    Only {
+        nodes: Vec<String>,
+    },
     /// The project at a glance: its modules, and the nodes most called, a line each, within a size
     /// limit (`nodewise map`, `nodewise map --budget 4000`).
     Map {
@@ -379,11 +394,11 @@ enum Command {
     /// The dependency build in the background (setup and adopt start it): `--status` tells where
     /// it is; with neither flag, starts it unless one runs.
     Warm {
-            #[arg(long)]
-            status: bool,
-            /// Wait for the background build to end (one call with a long time limit).
-            #[arg(long)]
-            wait: bool,
+        #[arg(long)]
+        status: bool,
+        /// Wait for the background build to end (one call with a long time limit).
+        #[arg(long)]
+        wait: bool,
         /// The build itself (what the background process runs).
         #[arg(long, hide = true)]
         run: bool,
@@ -422,7 +437,9 @@ enum Command {
     /// Print the TypeScript definitions of what a script can call; with a name, a page of that
     /// dependency's API from its source (`nodewise api nsh`: Native Shell's builders, style methods
     /// and events), also kept in .nodewise/api/<name>.md.
-    Api { name: Option<String> },
+    Api {
+        name: Option<String>,
+    },
     /// The coding agent's saved sessions: calls, failures, repeated work, tokens, time.
     #[command(subcommand)]
     Sessions(sessions_cmd::SessionsCmd),
@@ -435,13 +452,19 @@ enum SpecCmd {
 }
 
 fn shell_quote(v: &str) -> String {
-    if v.chars().all(|c| c.is_alphanumeric() || "/._-=:,".contains(c)) { v.to_string() } else { format!("'{}'", v.replace('\'', "'\\''")) }
+    if v.chars().all(|c| c.is_alphanumeric() || "/._-=:,".contains(c)) {
+        v.to_string()
+    } else {
+        format!("'{}'", v.replace('\'', "'\\''"))
+    }
 }
 
 /// Contract blocks that belong to no node, with what to do.
 fn print_orphans(db: &db::Db) {
     for (name, file, line) in &db.orphans {
-        println!("{file}:{line}: the contract block `{name}` belongs to no node: no fn, type or method of that name is in the file without a contract. Put it right above the item it names (`nodewise contract set <node>` writes it there)");
+        println!(
+            "{file}:{line}: the contract block `{name}` belongs to no node: no fn, type or method of that name is in the file without a contract. Put it right above the item it names (`nodewise contract set <node>` writes it there)"
+        );
     }
 }
 
@@ -452,9 +475,16 @@ static AFTER_CHANGE: std::sync::OnceLock<(Option<PathBuf>, bool)> = std::sync::O
 /// harness, built from the real code. Said, so an empty result is not read as "nothing to check".
 fn ui_not_run(db: &db::Db, node: &str, cmd: &str) {
     let Ok(n) = db.resolve(node) else { return };
-    let ui = n.contract.as_ref().and_then(|c| nodewise_contract::parse_contract(&c.text).ok()).is_some_and(|c| !c.ui.is_empty() || c.size.is_some());
+    let ui = n
+        .contract
+        .as_ref()
+        .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+        .is_some_and(|c| !c.ui.is_empty() || c.size.is_some());
     if ui {
-        println!("UI examples: not run by `nodewise {cmd}` (they need the harness, built from the real code); `nodewise check {}` runs them", n.name);
+        println!(
+            "UI examples: not run by `nodewise {cmd}` (they need the harness, built from the real code); `nodewise check {}` runs them",
+            n.name
+        );
     }
 }
 
@@ -464,7 +494,30 @@ static RUN_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 static RUN_BIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The changes whose checks run after them.
-const CHECKED_OPS: &[&str] = &["contract_set", "example_add", "example_set", "example_remove", "body_set", "node_add", "node_remove", "node_move", "rename", "contract_trim", "use_add", "use_remove", "body_replace", "replace_in", "file_set", "signature_set", "visibility_set", "crate_dep", "crate_dep_remove", "copies_join", "placements_from_use", "crate_split"];
+const CHECKED_OPS: &[&str] = &[
+    "contract_set",
+    "example_add",
+    "example_set",
+    "example_remove",
+    "body_set",
+    "node_add",
+    "node_remove",
+    "node_move",
+    "rename",
+    "contract_trim",
+    "use_add",
+    "use_remove",
+    "body_replace",
+    "replace_in",
+    "file_set",
+    "signature_set",
+    "visibility_set",
+    "crate_dep",
+    "crate_dep_remove",
+    "copies_join",
+    "placements_from_use",
+    "crate_split",
+];
 
 /// A change as one line.
 fn change_line(ch: &edit::Change) -> String {
@@ -527,7 +580,10 @@ fn after_script(changes: &[edit::Change]) -> Result<()> {
         // Always a verdict line, so a change never ends in silence.
         let mut ops: Vec<&str> = changes.iter().map(|c| c.op.as_str()).collect();
         ops.dedup();
-        record::say(record::verdict_line("passed", &format!("check: none needed ({} changes no code that runs)", ops.join(", "))));
+        record::say(record::verdict_line(
+            "passed",
+            &format!("check: none needed ({} changes no code that runs)", ops.join(", ")),
+        ));
     }
     // rust-analyzer's links follow the change in the background, for the next one: after the
     // verdict, never holding the queue its build needs.
@@ -568,8 +624,16 @@ fn verdict(files: &[String]) -> Result<()> {
         // compiled here, so a verdict never passes code the program build skipped.
         let compiled = timing::part("compile rest", || checking::compile_unbuilt(&p, &db, files, &r));
         r.extend(compiled);
-        let broken = r.iter().any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str()));
-        let ask = if broken { own_tests::Ask::Broken(files) } else if run_all { own_tests::Ask::All } else { own_tests::Ask::Change(files) };
+        let broken = r
+            .iter()
+            .any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str()));
+        let ask = if broken {
+            own_tests::Ask::Broken(files)
+        } else if run_all {
+            own_tests::Ask::All
+        } else {
+            own_tests::Ask::Change(files)
+        };
         let (tests, line) = own_tests::run(&p, &db, ask);
         r.extend(tests);
         tests_line = line;
@@ -602,12 +666,19 @@ fn verdict(files: &[String]) -> Result<()> {
         }
         // Not a fault of the design (a type, a helper): only that nothing checks them yet.
         if !bare.is_empty() {
-            println!("no contract, so nothing checks them until their callers' examples run: {}", bare.join(", "));
+            println!(
+                "no contract, so nothing checks them until their callers' examples run: {}",
+                bare.join(", ")
+            );
         }
-        let stand_ins = results.iter().filter(|r| r.status == check::Status::Passed && r.check.starts_with("example")).count();
+        let stand_ins = results
+            .iter()
+            .filter(|r| r.status == check::Status::Passed && r.check.starts_with("example"))
+            .count();
         // Examples that need a case of a callee its contract does not give, or a value a stand-in
         // cannot write (`error(domain)` with no message): they wait for the bodies.
-        let mut needs: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
+        let mut needs: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+            Default::default();
         let mut own_wait = 0;
         let mut no_stand_in = 0;
         results.retain(|r| {
@@ -619,7 +690,14 @@ fn verdict(files: &[String]) -> Result<()> {
             if let Some(rest) = m.split("the stand-in for ").nth(1)
                 && let Some((callee, call)) = rest.split_once(" has no example for ")
             {
-                let call = call.split(" (its stand-in").next().unwrap_or(call).split(". Add one").next().unwrap_or(call).to_string();
+                let call = call
+                    .split(" (its stand-in")
+                    .next()
+                    .unwrap_or(call)
+                    .split(". Add one")
+                    .next()
+                    .unwrap_or(call)
+                    .to_string();
                 if callee != own {
                     needs.entry(callee.to_string()).or_default().insert(call);
                 } else {
@@ -627,7 +705,9 @@ fn verdict(files: &[String]) -> Result<()> {
                 }
                 return false;
             }
-            if (m.contains("nodewise stand-in:") && m.contains("has no example for")) || m.contains("no body yet") {
+            if (m.contains("nodewise stand-in:") && m.contains("has no example for"))
+                || m.contains("no body yet")
+            {
                 own_wait += 1;
                 return false;
             }
@@ -639,7 +719,9 @@ fn verdict(files: &[String]) -> Result<()> {
             }
             true
         });
-        println!("spec: {stand_ins} examples answered by stand-ins; {waiting} node(s) with rules that run once their bodies are written");
+        println!(
+            "spec: {stand_ins} examples answered by stand-ins; {waiting} node(s) with rules that run once their bodies are written"
+        );
         if no_stand_in > 0 {
             // The nodes with no body and no contract: what those checks reached.
             let bare: Vec<String> = standin::missing(&p, &fresh)
@@ -660,7 +742,11 @@ fn verdict(files: &[String]) -> Result<()> {
             );
             for (callee, calls) in &needs {
                 let list: Vec<&str> = calls.iter().map(String::as_str).take(6).collect();
-                println!("  {callee}: {}{} (examples of {callee} for these check them now)", list.join(", "), if calls.len() > 6 { format!(" and {} more", calls.len() - 6) } else { String::new() });
+                println!(
+                    "  {callee}: {}{} (examples of {callee} for these check them now)",
+                    list.join(", "),
+                    if calls.len() > 6 { format!(" and {} more", calls.len() - 6) } else { String::new() }
+                );
             }
         }
     }
@@ -705,8 +791,12 @@ fn verdict(files: &[String]) -> Result<()> {
         let line = if results.is_empty() {
             format!("check: ok{trial_note}")
         } else {
-            format!("check: {} passed ({} nodes{}){trial_note}", results.len(), scope.nodes.len(),
-                if scope.reused > 0 { format!(", {} reused", scope.reused) } else { String::new() })
+            format!(
+                "check: {} passed ({} nodes{}){trial_note}",
+                results.len(),
+                scope.nodes.len(),
+                if scope.reused > 0 { format!(", {} reused", scope.reused) } else { String::new() }
+            )
         };
         record::say(value("passed", line, None));
     } else {
@@ -764,7 +854,9 @@ fn removed_command(args: &[String]) -> Option<String> {
         rest.first().map_or("<code>".to_string(), |c| c.to_string())
     } else {
         let mut parts: Vec<String> = match op {
-            "node_remove" | "contract_trim" => vec![format!("[{}]", rest.iter().map(|r| quote(r)).collect::<Vec<_>>().join(", "))],
+            "node_remove" | "contract_trim" => {
+                vec![format!("[{}]", rest.iter().map(|r| quote(r)).collect::<Vec<_>>().join(", "))]
+            }
             _ => rest.iter().map(|r| quote(r)).collect(),
         };
         if args.iter().any(|a| a == "--with-callers") {
@@ -810,15 +902,18 @@ fn main() {
 
 fn project(cli: &Cli) -> Result<Project> {
     let p = Project::find(cli.project.as_deref())?;
-        // A new worktree of a project kept on this machine starts from the state of another.
-        if let Some(line) = timing::part("worktree", || worktree::start(&p)) {
-            eprintln!("{line}");
-        }
+    // A new worktree of a project kept on this machine starts from the state of another.
+    if let Some(line) = timing::part("worktree", || worktree::start(&p)) {
+        eprintln!("{line}");
+    }
     // The first command in a project whose dependencies were never built starts that build.
     if !matches!(cli.command, Command::Warm { .. } | Command::Daemon { .. }) {
         warm::start_if_cold(&p);
         // Not for a command that runs checks itself: it would only stop them, or run them twice.
-        if !matches!(cli.command, Command::Check { .. } | Command::Run { .. } | Command::Spec(_) | Command::Promote { .. }) {
+        if !matches!(
+            cli.command,
+            Command::Check { .. } | Command::Run { .. } | Command::Spec(_) | Command::Promote { .. }
+        ) {
             warm::checks_if_cold(&p);
         }
         lsp::ensure_running(&p);
@@ -847,9 +942,19 @@ fn run(cli: Cli) -> Result<()> {
             }
             let t0 = std::time::Instant::now();
             let files = index::source_files(&p)?;
-            let db = if *wait { index::build(&p, &files, true)? } else if *names_only { index::build(&p, &files, false)? } else { index::index_now(&p)? };
+            let db = if *wait {
+                index::build(&p, &files, true)?
+            } else if *names_only {
+                index::build(&p, &files, false)?
+            } else {
+                index::index_now(&p)?
+            };
             let (only_scip, only_names) = db.link_diff();
-            log::record(&p, "index", serde_json::json!({"ms": t0.elapsed().as_millis() as u64, "nodes": db.nodes.len()}))?;
+            log::record(
+                &p,
+                "index",
+                serde_json::json!({"ms": t0.elapsed().as_millis() as u64, "nodes": db.nodes.len()}),
+            )?;
             if cli.json {
                 return print_json(&serde_json::json!({
                     "files": db.files.len(), "nodes": db.nodes.len(), "links": db.links.len(),
@@ -857,13 +962,30 @@ fn run(cli: Cli) -> Result<()> {
                     "counts": db.counts(),
                 }));
             }
-            println!("{} files, {} nodes, {} links ({})", db.files.len(), db.nodes.len(), db.links.len(),
-                if *wait && db.scip_ran { "from rust-analyzer" } else if db.scip_ran { "from rust-analyzer's last run; a new run goes on in the background" } else if *names_only { "from names" } else { "from names; rust-analyzer's run goes on in the background" });
+            println!(
+                "{} files, {} nodes, {} links ({})",
+                db.files.len(),
+                db.nodes.len(),
+                db.links.len(),
+                if *wait && db.scip_ran {
+                    "from rust-analyzer"
+                } else if db.scip_ran {
+                    "from rust-analyzer's last run; a new run goes on in the background"
+                } else if *names_only {
+                    "from names"
+                } else {
+                    "from names; rust-analyzer's run goes on in the background"
+                }
+            );
             for (kind, (n, c)) in db.counts() {
                 println!("  {kind:<10} {n:>3}  {c:>3} with a contract");
             }
             if db.scip_ran {
-                println!("links only rust-analyzer found: {}, only the name resolver found: {} (nodewise links)", only_scip.len(), only_names.len());
+                println!(
+                    "links only rust-analyzer found: {}, only the name resolver found: {} (nodewise links)",
+                    only_scip.len(),
+                    only_names.len()
+                );
             }
             println!("in {} ms", t0.elapsed().as_millis());
         }
@@ -877,7 +999,11 @@ fn run(cli: Cli) -> Result<()> {
                 .filter(|n| !missing || (n.needs_more_than_shape() && n.contract.is_none()))
                 .filter(|n| {
                     module.as_deref().map(|m| m.trim_start_matches("crate::")).is_none_or(|m| {
-                        let full = if n.module.is_empty() { n.krate.clone() } else { format!("{}::{}", n.krate, n.module) };
+                        let full = if n.module.is_empty() {
+                            n.krate.clone()
+                        } else {
+                            format!("{}::{}", n.krate, n.module)
+                        };
                         full == m || full.starts_with(&format!("{m}::"))
                     })
                 })
@@ -890,7 +1016,11 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", query::node_line(n));
             }
             if list.len() > cap {
-                println!("... +{} more ({} nodes total; filter with --module, --kind, --missing, or --all)", list.len() - cap, list.len());
+                println!(
+                    "... +{} more ({} nodes total; filter with --module, --kind, --missing, or --all)",
+                    list.len() - cap,
+                    list.len()
+                );
             } else {
                 println!("{} nodes (c: contract, !: parse error, -: none)", list.len());
             }
@@ -933,7 +1063,11 @@ fn run(cli: Cli) -> Result<()> {
                 for (ty, m, mty) in members.iter().take(10) {
                     let kind = if ty.owner.as_deref() == Some("enum") { "variant" } else { "field" };
                     let suffix = if mty.is_empty() { String::new() } else { format!(": {mty}") };
-                    let _ = writeln!(out, "- {kind:<9} {}.{}{suffix}  ({}:{})", ty.name, m, ty.file, ty.span.start_line);
+                    let _ = writeln!(
+                        out,
+                        "- {kind:<9} {}.{}{suffix}  ({}:{})",
+                        ty.name, m, ty.file, ty.span.start_line
+                    );
                 }
                 if members.len() > 10 {
                     let _ = writeln!(out, "  ... +{} more fields/variants", members.len() - 10);
@@ -1033,7 +1167,9 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     let text = showing::member_text(&p, &db, ty, &m, &mty)?;
                     if cli.json {
-                        return print_json(&serde_json::json!({"type": ty.id, "member": m, "member_type": mty, "text": text}));
+                        return print_json(
+                            &serde_json::json!({"type": ty.id, "member": m, "member_type": mty, "text": text}),
+                        );
                     }
                     print!("{text}");
                     continue;
@@ -1052,7 +1188,8 @@ fn run(cli: Cli) -> Result<()> {
                         print!("{text}");
                     } else {
                         let mut v = showing::file_view(&p, &db, &f)?;
-                        v["module"] = serde_json::json!(modules::of_file(&p, &f).unwrap_or_else(|| f.clone()));
+                        v["module"] =
+                            serde_json::json!(modules::of_file(&p, &f).unwrap_or_else(|| f.clone()));
                         if cli.json {
                             return print_json(&v);
                         }
@@ -1065,7 +1202,13 @@ fn run(cli: Cli) -> Result<()> {
                     if node.contains('/') || node.ends_with(".rs") {
                         modules::parts(node)?;
                     }
-                    modules::file_of(&p, node).ok().or_else(|| if ecma::is_js(&p) { ecma::layout(&p).file_of(node).map(|f| f.rel.clone()) } else { None })
+                    modules::file_of(&p, node).ok().or_else(|| {
+                        if ecma::is_js(&p) {
+                            ecma::layout(&p).file_of(node).map(|f| f.rel.clone())
+                        } else {
+                            None
+                        }
+                    })
                 } else {
                     None
                 };
@@ -1146,7 +1289,14 @@ fn run(cli: Cli) -> Result<()> {
                         println!("{l}");
                     }
                 }
-                let maybe: Vec<String> = db.unknown_links.iter().filter(|l| l.to == n.id).map(|l| l.from.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                let maybe: Vec<String> = db
+                    .unknown_links
+                    .iter()
+                    .filter(|l| l.to == n.id)
+                    .map(|l| l.from.clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
                 if ls.is_empty() && maybe.is_empty() {
                     println!("nothing calls or uses {}", n.id);
                 } else if ls.is_empty() {
@@ -1217,13 +1367,13 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 (Some("nsh"), Some(app), Some(state)) => {
                     for l in nshharness::setup(&root, app, state, root_view.as_deref(), title.as_deref())? {
-                                            println!("{l}");
-                                        }
-                                        // The profile before the background build: it builds with it.
-                                        for l in profile::ensure(&root) {
-                                            println!("{l}");
-                                        }
-                                        if let Some(l) = warm::start(&Project::open(&root)?)? {
+                        println!("{l}");
+                    }
+                    // The profile before the background build: it builds with it.
+                    for l in profile::ensure(&root) {
+                        println!("{l}");
+                    }
+                    if let Some(l) = warm::start(&Project::open(&root)?)? {
                         println!("{l}");
                     }
                 }
@@ -1232,8 +1382,12 @@ fn run(cli: Cli) -> Result<()> {
                         println!("{l}");
                     }
                 }
-                (Some("nsh"), _, _) => anyhow::bail!("`--ui nsh` needs `--app <crate>` (`calc_app`) and `--state <Type>` (`Calculator`)"),
-                (Some(other), _, _) => anyhow::bail!("no UI harness `{other}`: nodewise ships `nsh` (Native Shell) and `mods` (JavaScript mods)"),
+                (Some("nsh"), _, _) => anyhow::bail!(
+                    "`--ui nsh` needs `--app <crate>` (`calc_app`) and `--state <Type>` (`Calculator`)"
+                ),
+                (Some(other), _, _) => anyhow::bail!(
+                    "no UI harness `{other}`: nodewise ships `nsh` (Native Shell) and `mods` (JavaScript mods)"
+                ),
             }
             if *sidecar {
                 println!("{}", store::to_sidecar(&Project::open(&root)?)?);
@@ -1246,7 +1400,13 @@ fn run(cli: Cli) -> Result<()> {
                 None => std::env::current_dir()?,
             };
             let root = root.canonicalize()?;
-            print!("{}", adopt::adopt(&root, &adopt::Options { settings_dir: settings_dir.as_deref(), drop_tests: *drop_tests })?);
+            print!(
+                "{}",
+                adopt::adopt(
+                    &root,
+                    &adopt::Options { settings_dir: settings_dir.as_deref(), drop_tests: *drop_tests }
+                )?
+            );
             for l in profile::ensure(&root) {
                 println!("{l}");
             }
@@ -1259,7 +1419,9 @@ fn run(cli: Cli) -> Result<()> {
             match to.as_str() {
                 "sidecar" => println!("{}", store::to_sidecar(&p)?),
                 "comments" => println!("{}", store::to_comments(&p)?),
-                other => anyhow::bail!("`--to {other}`: give `sidecar` (contracts in .nodewise/, plain code in the files) or `comments`"),
+                other => anyhow::bail!(
+                    "`--to {other}`: give `sidecar` (contracts in .nodewise/, plain code in the files) or `comments`"
+                ),
             }
             if *no_trace {
                 println!("{}", store::no_trace(&p)?);
@@ -1270,11 +1432,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Target => {
             let p = project(&cli)?;
             // A build folder of its own: a build nodewise does not start (a project's script) may build the
-                        // app with other features, and a cdylib's library has no hash to keep the two apart.
-                        // Not filled from the shared folders: units taken from builds with other features and
-                        // environments did not hold together there (rustc refused them, E0463); it builds its
-                        // own, once.
-                        for (k, v) in p.build_env_for("outside") {
+            // app with other features, and a cdylib's library has no hash to keep the two apart.
+            // Not filled from the shared folders: units taken from builds with other features and
+            // environments did not hold together there (rustc refused them, E0463); it builds its
+            // own, once.
+            for (k, v) in p.build_env_for("outside") {
                 println!("export {k}={}", shell_quote(&v));
             }
         }
@@ -1287,13 +1449,18 @@ fn run(cli: Cli) -> Result<()> {
             } else if d.is_empty() {
                 println!("dups: no example repeats a callee's example through its caller");
             } else {
-                println!("dups: {} examples repeat a callee's example through their caller; each callee says it already, and one example per caller proves the wiring:", d.len());
+                println!(
+                    "dups: {} examples repeat a callee's example through their caller; each callee says it already, and one example per caller proves the wiring:",
+                    d.len()
+                );
                 for x in &d {
                     let short = db.node(&x.node).map(|n| n.name.clone()).unwrap_or_else(|| x.node.clone());
                     println!("  {short} {}: {}", x.check, x.text.trim());
                     println!("      repeats {}({}) (kept: {})", x.callee, x.input, x.kept.trim());
                 }
-                println!("drop them in one script: nodewise.example_remove(\"<node>\", \"<the example's text>\") for each");
+                println!(
+                    "drop them in one script: nodewise.example_remove(\"<node>\", \"<the example's text>\") for each"
+                );
             }
         }
         Command::Notes { nodes, all, rule } => {
@@ -1345,7 +1512,14 @@ fn run(cli: Cli) -> Result<()> {
             if cli.json {
                 return print_json(&serde_json::json!({"standins": stood, "real": real, "results": results}));
             }
-            println!("stand-ins for: {}", if stood.is_empty() { "nothing (it calls no node with a contract)".into() } else { stood.iter().map(|s| s.rsplit("::").next().unwrap_or(s)).collect::<Vec<_>>().join(", ") });
+            println!(
+                "stand-ins for: {}",
+                if stood.is_empty() {
+                    "nothing (it calls no node with a contract)".into()
+                } else {
+                    stood.iter().map(|s| s.rsplit("::").next().unwrap_or(s)).collect::<Vec<_>>().join(", ")
+                }
+            );
             if !real.is_empty() {
                 println!("real (no contract, so no stand-in): {}", real.join(", "));
             }
@@ -1362,15 +1536,15 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", view::text(&v, *full));
         }
         Command::Check { nodes, all, fresh, verbose, approve, bin } => {
-        let p = project(&cli)?;
-        if ecma::is_js(&p) {
-            ecma::check_all(&p)?;
-            return Ok(());
-        }
-        if let Some(line) = warm::too_long(&p) {
-            eprintln!("{line}");
-            timing::exit(3);
-        }
+            let p = project(&cli)?;
+            if ecma::is_js(&p) {
+                ecma::check_all(&p)?;
+                return Ok(());
+            }
+            if let Some(line) = warm::too_long(&p) {
+                eprintln!("{line}");
+                timing::exit(3);
+            }
             // The verdict of the last changes: the background run's, when the files are as it saw them.
             let bg = std::env::var_os("NODEWISE_BG_CHECK").is_some();
             if bg && std::env::var_os("NODEWISE_KEEP_CHANGED").is_some() {
@@ -1387,12 +1561,31 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
             let db = index::open(&p)?;
-            let (scope, results) = checking::check_scoped_with(&p, &db, nodes, *all || *approve && nodes.is_empty(), *approve, *fresh)?;
+            let (scope, results) = checking::check_scoped_with(
+                &p,
+                &db,
+                nodes,
+                *all || *approve && nodes.is_empty(),
+                *approve,
+                *fresh,
+            )?;
             // The files changed since the last verdict: a crate no check built is compiled.
             let pending = if nodes.is_empty() { background::pending(&p) } else { vec![] };
-            let mut compiled = if pending.is_empty() { vec![] } else { checking::compile_unbuilt(&p, &db, &pending, &results) };
+            let mut compiled = if pending.is_empty() {
+                vec![]
+            } else {
+                checking::compile_unbuilt(&p, &db, &pending, &results)
+            };
             let every = *all || *approve && nodes.is_empty();
-            let ask = if *fresh && every { Some(own_tests::Ask::Fresh) } else if every { Some(own_tests::Ask::All) } else if !pending.is_empty() { Some(own_tests::Ask::Change(&pending)) } else { None };
+            let ask = if *fresh && every {
+                Some(own_tests::Ask::Fresh)
+            } else if every {
+                Some(own_tests::Ask::All)
+            } else if !pending.is_empty() {
+                Some(own_tests::Ask::Change(&pending))
+            } else {
+                None
+            };
             let mut tests_line = None;
             if let Some(ask) = ask {
                 let (tests, line) = own_tests::run(&p, &db, ask);
@@ -1412,11 +1605,11 @@ fn run(cli: Cli) -> Result<()> {
                     return print_json(&serde_json::json!({"scope": scope, "results": []}));
                 }
                 println!("nothing changed since the last check");
-                                return Ok(());
-                            }
-                            let mut results = results;
-                            apidoc::add_hints(&p, &mut results);
-                            let count = |st: check::Status| results.iter().filter(|r| r.status == st).count();
+                return Ok(());
+            }
+            let mut results = results;
+            apidoc::add_hints(&p, &mut results);
+            let count = |st: check::Status| results.iter().filter(|r| r.status == st).count();
             if cli.json {
                 return print_json(&serde_json::json!({"scope": scope, "results": results}));
             }
@@ -1426,11 +1619,15 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{l}");
             }
             if scope.reused > 0 {
-                            println!("{} of {} nodes reused their last results: nothing they reach changed", scope.reused, scope.nodes.len());
-                        }
-                        if *fresh {
-                            println!("{}", checking::fresh_line());
-                        }
+                println!(
+                    "{} of {} nodes reused their last results: nothing they reach changed",
+                    scope.reused,
+                    scope.nodes.len()
+                );
+            }
+            if *fresh {
+                println!("{}", checking::fresh_line());
+            }
             if count(check::Status::Failed) + count(check::Status::Slow) > 0 {
                 timing::exit(2);
             }
@@ -1446,12 +1643,19 @@ fn run(cli: Cli) -> Result<()> {
             let db = index::open(&p)?;
             let (only_scip, only_names) = db.link_diff();
             if cli.json {
-                return print_json(&serde_json::json!({"only_scip": only_scip, "only_names": only_names, "scip": db.scip_ran}));
+                return print_json(
+                    &serde_json::json!({"only_scip": only_scip, "only_names": only_names, "scip": db.scip_ran}),
+                );
             }
             if !db.scip_ran {
                 println!("rust-analyzer has not run: `nodewise index` runs it");
             }
-            println!("{} links in use; rust-analyzer {}, names {}", db.links.len(), db.scip_links.len(), db.name_links.len());
+            println!(
+                "{} links in use; rust-analyzer {}, names {}",
+                db.links.len(),
+                db.scip_links.len(),
+                db.name_links.len()
+            );
             println!("only rust-analyzer ({}):", only_scip.len());
             for l in &only_scip {
                 println!("  {} -> {}", l.from, l.to);
@@ -1500,7 +1704,9 @@ fn run(cli: Cli) -> Result<()> {
             match (script, code) {
                 (_, Some(code)) => js::eval(project(&cli)?, code, "run -e")?,
                 (Some(script), None) => js::run_file(project(&cli)?, script)?,
-                (None, None) => anyhow::bail!("`nodewise run <script.js>`, or `nodewise run -e '<one line of script>'`"),
+                (None, None) => {
+                    anyhow::bail!("`nodewise run <script.js>`, or `nodewise run -e '<one line of script>'`")
+                }
             }
         }
         Command::Spec(SpecCmd::Add { script }) => {
@@ -1542,10 +1748,14 @@ fn run(cli: Cli) -> Result<()> {
         Command::Crate { action, name, plan } => {
             let p = project(&cli)?;
             if action != "split" {
-                anyhow::bail!("`nodewise crate {action}`: the one action is `split` (`nodewise crate split <crate> --plan`)");
+                anyhow::bail!(
+                    "`nodewise crate {action}`: the one action is `split` (`nodewise crate split <crate> --plan`)"
+                );
             }
             if !*plan {
-                anyhow::bail!("a split is a change: `== crate_split {name} into <new-crate> plan=<n>` (or modules) in a script; `nodewise crate split {name} --plan` shows the groups; `nodewise help split`");
+                anyhow::bail!(
+                    "a split is a change: `== crate_split {name} into <new-crate> plan=<n>` (or modules) in a script; `nodewise crate split {name} --plan` shows the groups; `nodewise help split`"
+                );
             }
             let db = index::open_read(&p)?;
             print!("{}", timing::part("split plan", || crate::split::plan(&p, &db, name))?);
@@ -1556,28 +1766,40 @@ fn run(cli: Cli) -> Result<()> {
             let p = project(&cli)?;
             let text = apidoc::page(&p, n)?;
             let file = p.state_dir().join("api").join(format!("{n}.md"));
-            println!("the page of {n} is {} ({} lines); grep it (`grep -n 'fn input\\|Input' {}`). Its sections:", file.display(), text.lines().count(), file.display());
+            println!(
+                "the page of {n} is {} ({} lines); grep it (`grep -n 'fn input\\|Input' {}`). Its sections:",
+                file.display(),
+                text.lines().count(),
+                file.display()
+            );
             for l in text.lines().filter(|l| l.starts_with("## ") || l.starts_with("# ")) {
                 println!("  {l}");
             }
         }
         Command::Picture { .. } if Project::find(cli.project.as_deref()).is_ok_and(|p| ecma::is_js(&p)) => {
-            anyhow::bail!("pictures of JavaScript mods need the host app that loads them; nodewise ships no harness for one")
+            anyhow::bail!(
+                "pictures of JavaScript mods need the host app that loads them; nodewise ships no harness for one"
+            )
         }
         Command::Picture { lines, window: true, wait, .. } => {
-        let p = project(&cli)?;
-        if let Some(line) = warm::too_long(&p) {
-            eprintln!("{line}");
-            timing::exit(3);
-        }
+            let p = project(&cli)?;
+            if let Some(line) = warm::too_long(&p) {
+                eprintln!("{line}");
+                timing::exit(3);
+            }
             let exe = window::build(&p)?;
             let lines: Vec<String> = if lines.is_empty() { vec![String::new()] } else { lines.clone() };
             let dir = p.state_dir().join("pictures").join("window");
             let mut bad = 0;
             for (i, line) in lines.iter().enumerate() {
                 let what = if line.trim().is_empty() { String::new() } else { format!(" ({})", line.trim()) };
-                let text = format!("contract picture\nexample {} hides text(\"nodewise: nothing\")", line.trim().trim_start_matches("example").trim());
-                let ex = nodewise_contract::parse_contract(&text).map_err(|e| anyhow::anyhow!("{e}")).and_then(|c| c.ui.into_iter().next().context("not a UI example"));
+                let text = format!(
+                    "contract picture\nexample {} hides text(\"nodewise: nothing\")",
+                    line.trim().trim_start_matches("example").trim()
+                );
+                let ex = nodewise_contract::parse_contract(&text)
+                    .map_err(|e| anyhow::anyhow!("{e}"))
+                    .and_then(|c| c.ui.into_iter().next().context("not a UI example"));
                 let shot = ex.and_then(|ex| {
                     if !ex.events.is_empty() {
                         bail!("the window takes a size and a state; clicks and keys are for the component pictures (`nodewise picture` without --window)");
@@ -1609,11 +1831,11 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Picture { lines, of, approve, .. } => {
-        let p = project(&cli)?;
-        if let Some(line) = warm::too_long(&p) {
-            eprintln!("{line}");
-            timing::exit(3);
-        }
+            let p = project(&cli)?;
+            if let Some(line) = warm::too_long(&p) {
+                eprintln!("{line}");
+                timing::exit(3);
+            }
             let db = index::open(&p)?;
             let n = match of {
                 Some(o) => db.resolve(o)?,
@@ -1621,7 +1843,11 @@ fn run(cli: Cli) -> Result<()> {
             };
             let mut bad = 0;
             for (i, pic) in uicheck::pictures(&p, &db, n, lines)?.iter().enumerate() {
-                let what = if pic.line.trim().is_empty() { String::new() } else { format!(" ({})", pic.line.trim()) };
+                let what = if pic.line.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", pic.line.trim())
+                };
                 match &pic.path {
                     Ok(path) => println!("picture {}{what}: {}", i + 1, path.display()),
                     Err(e) => {
@@ -1638,21 +1864,32 @@ fn run(cli: Cli) -> Result<()> {
             let ids: Vec<String> = db
                 .nodes
                 .iter()
-                .filter(|n| n.contract.as_ref().and_then(|c| nodewise_contract::parse_contract(&c.text).ok()).is_some_and(|c| !c.ui.is_empty()))
+                .filter(|n| {
+                    n.contract
+                        .as_ref()
+                        .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+                        .is_some_and(|c| !c.ui.is_empty())
+                })
                 .map(|n| n.id.clone())
                 .collect();
             if !ids.is_empty() {
                 let (_, results) = checking::check_scoped_with(&p, &db, &ids, false, *approve, false)?;
-                let ui: Vec<check::CheckResult> = results.into_iter().filter(|r| r.check.starts_with("ui ") || r.check.starts_with("picture ")).collect();
-                let approved: Vec<&str> = ui.iter().filter_map(|r| r.message.as_deref()?.strip_prefix("approved: ")).collect();
+                let ui: Vec<check::CheckResult> = results
+                    .into_iter()
+                    .filter(|r| r.check.starts_with("ui ") || r.check.starts_with("picture "))
+                    .collect();
+                let approved: Vec<&str> =
+                    ui.iter().filter_map(|r| r.message.as_deref()?.strip_prefix("approved: ")).collect();
                 for a in &approved {
                     println!("approved: {a}");
                 }
-                let failed: Vec<check::CheckResult> = ui.iter().filter(|r| r.status != check::Status::Passed).cloned().collect();
+                let failed: Vec<check::CheckResult> =
+                    ui.iter().filter(|r| r.status != check::Status::Passed).cloned().collect();
                 if failed.is_empty() {
                     // Each component picture: newly approved, the same as the approved one (kept as
                     // it was), provisional (a stand-in's), or none (nothing drawn).
-                    let pics: Vec<&check::CheckResult> = ui.iter().filter(|r| r.check.starts_with("picture ")).collect();
+                    let pics: Vec<&check::CheckResult> =
+                        ui.iter().filter(|r| r.check.starts_with("picture ")).collect();
                     let msg = |r: &&check::CheckResult| r.message.clone().unwrap_or_default();
                     let same = pics.iter().filter(|r| r.message.is_none()).count();
                     let provisional = pics.iter().filter(|r| msg(r).starts_with("provisional")).count();

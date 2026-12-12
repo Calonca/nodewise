@@ -12,12 +12,25 @@ use nodewise_core::log;
 
 /// Checks what the scope says (asked nodes, or what changed, or all) and records the results.
 /// Returns the scope's reasons and the results.
-pub fn check_scoped(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
+pub fn check_scoped(
+    project: &Project,
+    db: &Db,
+    nodes: &[String],
+    all: bool,
+    approve: bool,
+) -> Result<(check::Scope, Vec<CheckResult>)> {
     check_scoped_with(project, db, nodes, all, approve, false)
 }
 
 /// The same; `fresh` runs every node in scope, reusing nothing (`nodewise check --fresh`).
-pub fn check_scoped_with(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
+pub fn check_scoped_with(
+    project: &Project,
+    db: &Db,
+    nodes: &[String],
+    all: bool,
+    approve: bool,
+    fresh: bool,
+) -> Result<(check::Scope, Vec<CheckResult>)> {
     check_inner(project, db, nodes, all, approve, fresh).map(|(s, mut r)| {
         if all {
             r.extend(crate::prose::check(project));
@@ -35,7 +48,10 @@ pub fn check_after_change(project: &Project, db: &Db) -> Result<(check::Scope, V
 /// Whether a node's last results stand for this run: its key is the same, and they passed (a failure
 /// is never taken from the record: the check runs until it passes).
 fn reusable(r: &check::Record, key: &str) -> bool {
-    !r.key.is_empty() && r.key == key && !r.results.is_empty() && r.results.iter().all(|c| c.status != Status::Failed)
+    !r.key.is_empty()
+        && r.key == key
+        && !r.results.is_empty()
+        && r.results.iter().all(|c| c.status != Status::Failed)
 }
 
 /// Held while checks are written and run: one nodewise process at a time in a project's check folder (the
@@ -47,9 +63,15 @@ impl CheckLock {
         use std::os::unix::io::AsRawFd;
         let dir = project.state_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("check.lock")).ok()?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("check.lock"))
+            .ok()?;
         // SAFETY: flock on a descriptor this File owns for as long as the lock lives.
-        let r = crate::timing::part("check lock wait", || unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) });
+        let r =
+            crate::timing::part("check lock wait", || unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) });
         (r == 0).then_some(CheckLock(f))
     }
 }
@@ -57,26 +79,47 @@ impl CheckLock {
 /// Every change is compiled: the crates of the changed files that no check of this run built
 /// (no contract reaches the change) get a `cargo check` of their own, all targets; a changed
 /// workspace manifest, the whole workspace. A compile error fails the verdict like a check.
-pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[CheckResult]) -> Vec<CheckResult> {
-    let built: BTreeSet<&str> = results.iter().filter_map(|r| db.node(&r.node)).map(|n| n.krate.as_str()).collect();
+pub fn compile_unbuilt(
+    project: &Project,
+    db: &Db,
+    files: &[String],
+    results: &[CheckResult],
+) -> Vec<CheckResult> {
+    let built: BTreeSet<&str> =
+        results.iter().filter_map(|r| db.node(&r.node)).map(|n| n.krate.as_str()).collect();
     // The crate of each changed file: a source file's, or a manifest's or build script's own.
     let mut crates: BTreeSet<String> = BTreeSet::new();
     for f in files {
-        let krate = db.files.iter().find(|x| &x.path == f).map(|x| x.krate.clone()).or_else(|| db.node(f).map(|n| n.krate.clone()));
+        let krate = db
+            .files
+            .iter()
+            .find(|x| &x.path == f)
+            .map(|x| x.krate.clone())
+            .or_else(|| db.node(f).map(|n| n.krate.clone()));
         if let Some(k) = krate {
             // (A check builds a crate's own code, not its integration tests.)
-            if !built.contains(k.as_str()) || db.files.iter().any(|x| &x.path == f && nodewise_core::rust::is_integration_test(&x.path, &x.module)) {
+            if !built.contains(k.as_str())
+                || db
+                    .files
+                    .iter()
+                    .any(|x| &x.path == f && nodewise_core::rust::is_integration_test(&x.path, &x.module))
+            {
                 crates.insert(k);
             }
         }
     }
     let mut out = vec![];
     for k in crates {
-        let manifest = db.nodes.iter().find(|n| n.kind == nodewise_core::db::Kind::Manifest && n.krate == k).map(|n| n.file.clone());
+        let manifest = db
+            .nodes
+            .iter()
+            .find(|n| n.kind == nodewise_core::db::Kind::Manifest && n.krate == k)
+            .map(|n| n.file.clone());
         // `cargo check` runs the full rustc frontend (types, traits, borrowck, const eval) without
         // LLVM codegen or linking: ~0.5 s instead of 5-14 s, catching every compile error.
         let known = crate::modules::crates(project).into_iter().find(|(name, _)| *name == k).map(|(_, c)| c);
-        let mut args: Vec<String> = vec!["check".into(), "--message-format=json".into(), "--keep-going".into()];
+        let mut args: Vec<String> =
+            vec!["check".into(), "--message-format=json".into(), "--keep-going".into()];
         match (&known, &manifest, k.is_empty()) {
             (_, _, true) => {
                 args.push("--workspace".into());
@@ -124,7 +167,11 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
                 let mut said_above = false;
                 for e in crate::work::read_cargo_output(&stdout).0 {
                     let r = e.rendered.trim_end().to_string();
-                    if results.iter().chain(&out).any(|c| c.message.as_deref().is_some_and(|m| m.contains(&r))) {
+                    if results
+                        .iter()
+                        .chain(&out)
+                        .any(|c| c.message.as_deref().is_some_and(|m| m.contains(&r)))
+                    {
                         said_above = true;
                     } else if !errors.contains(&r) {
                         errors.push(r);
@@ -136,10 +183,26 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
                     "a crate it uses does not; its errors are with the other failures".to_string()
                 } else if errors.is_empty() {
                     let all = format!("{}\n{}", String::from_utf8_lossy(&o.stderr), stdout);
-                    let lines: Vec<&str> = all.lines().filter(|l| !l.starts_with('{') && !l.starts_with("nodewise-") && !l.trim().is_empty() && !l.trim_start().starts_with("Compiling ") && !l.trim_start().starts_with("Checking ")).collect();
-                    let from = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(12));
+                    let lines: Vec<&str> = all
+                        .lines()
+                        .filter(|l| {
+                            !l.starts_with('{')
+                                && !l.starts_with("nodewise-")
+                                && !l.trim().is_empty()
+                                && !l.trim_start().starts_with("Compiling ")
+                                && !l.trim_start().starts_with("Checking ")
+                        })
+                        .collect();
+                    let from = lines
+                        .iter()
+                        .position(|l| l.starts_with("error"))
+                        .unwrap_or(lines.len().saturating_sub(12));
                     let text = lines[from..].iter().take(12).copied().collect::<Vec<_>>().join("\n");
-                    if text.is_empty() { format!("cargo ended with {} and said nothing", o.status) } else { text }
+                    if text.is_empty() {
+                        format!("cargo ended with {} and said nothing", o.status)
+                    } else {
+                        text
+                    }
                 } else {
                     errors.join("\n")
                 };
@@ -159,7 +222,14 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
     out
 }
 
-fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
+fn check_inner(
+    project: &Project,
+    db: &Db,
+    nodes: &[String],
+    all: bool,
+    approve: bool,
+    fresh: bool,
+) -> Result<(check::Scope, Vec<CheckResult>)> {
     crate::warm::yield_to_change(project);
     // Who calls what (the scope, and what each result depends on) from rust-analyzer's links for the
     // files as they are: the check is refused without them.
@@ -189,18 +259,18 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
         match records.get(id) {
             Some(r) if !approve && !fresh && reusable(r, &reuse[id]) => {
                 // A build's timing checks (`rebuild <crate>`, `harness start`) are kept with the node
-                                // that had them, so the total does not move with what was reused; a build of this
-                                // run measures them again and its result replaces these (below).
-                                results.extend(r.results.iter().cloned());
+                // that had them, so the total does not move with what was reused; a build of this
+                // run measures them again and its result replaces these (below).
+                results.extend(r.results.iter().cloned());
                 scope.reused += 1;
             }
             _ => to_run.push(id.clone()),
         }
     }
     if to_run.is_empty() {
-            one_timing_each(&mut results);
-            return Ok((scope, results));
-        }
+        one_timing_each(&mut results);
+        return Ok((scope, results));
+    }
     // The logic checks and the UI checks at once: two builds in their own folders, each through
     // the machine's queue, and the harness's pictures while the checks run.
     // The background build is waited for once, here, not by both builds below.
@@ -211,14 +281,25 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
         (logic, ui.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the UI checks stopped"))))
     });
     results.extend(logic?);
-        match ui {
+    match ui {
         Ok(ui) => results.extend(ui),
         Err(e) => {
             // The harness could not run: every UI node fails with why.
             for id in &to_run {
                 if let Some(n) = db.node(id) {
-                    if n.contract.as_ref().and_then(|c| nodewise_contract::parse_contract(&c.text).ok()).is_some_and(|c| !c.ui.is_empty() || c.size.is_some()) {
-                        results.push(CheckResult { node: id.clone(), check: "ui".into(), text: "the UI examples".into(), status: Status::Failed, ms: 0.0, message: Some(format!("{e:#}")) });
+                    if n.contract
+                        .as_ref()
+                        .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+                        .is_some_and(|c| !c.ui.is_empty() || c.size.is_some())
+                    {
+                        results.push(CheckResult {
+                            node: id.clone(),
+                            check: "ui".into(),
+                            text: "the UI examples".into(),
+                            status: Status::Failed,
+                            ms: 0.0,
+                            message: Some(format!("{e:#}")),
+                        });
                     }
                 }
             }
@@ -253,7 +334,7 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
     // Records of nodes that are gone (renamed, removed) go too.
     records.retain(|id, _| db.node(id).is_some());
     check::save_records(project, &records)?;
-        one_timing_each(&mut results);
+    one_timing_each(&mut results);
     let count = |st: Status| results.iter().filter(|r| r.status == st).count();
     log::record(
         project,
@@ -340,7 +421,15 @@ pub struct Keys<'a> {
 
 impl<'a> Keys<'a> {
     pub fn new(project: &'a Project, db: &'a Db) -> Self {
-        Keys { project, db, env: env_key(project), tree: OnceCell::new(), crates: Default::default(), reach: Default::default(), names: OnceCell::new() }
+        Keys {
+            project,
+            db,
+            env: env_key(project),
+            tree: OnceCell::new(),
+            crates: Default::default(),
+            reach: Default::default(),
+            names: OnceCell::new(),
+        }
     }
 
     /// What a node runs: its code and contract, those of everything it calls (helpers without a
@@ -364,7 +453,9 @@ impl<'a> Keys<'a> {
         }
         for f in &files {
             h.update(f.as_bytes());
-            h.update(self.db.files.iter().find(|x| &x.path == f).map(|x| x.hash.as_str()).unwrap_or("").as_bytes());
+            h.update(
+                self.db.files.iter().find(|x| &x.path == f).map(|x| x.hash.as_str()).unwrap_or("").as_bytes(),
+            );
         }
         // What the names in its contract can mean: a new node of one of those names (a second
         // `new`) can change the checks the contract makes without changing anything it reaches.
@@ -410,12 +501,19 @@ impl<'a> Keys<'a> {
             h.update(k.as_bytes());
             h.update(ck.as_bytes());
         }
-        let ui = n.contract.as_ref().and_then(|c| nodewise_contract::parse_contract(&c.text).ok()).is_some_and(|c| !c.ui.is_empty() || c.size.is_some());
+        let ui = n
+            .contract
+            .as_ref()
+            .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+            .is_some_and(|c| !c.ui.is_empty() || c.size.is_some());
         if ui {
             h.update(self.tree.get_or_init(|| tree_key(self.project)).as_bytes());
             for at in reached(self.db, id) {
                 if let Some(m) = self.db.node(&at).filter(|m| m.kind == nodewise_core::db::Kind::Component) {
-                    let dir = crate::uicheck::picture_dir(&self.project.root.join(&self.project.rules.ui.pictures), m);
+                    let dir = crate::uicheck::picture_dir(
+                        &self.project.root.join(&self.project.rules.ui.pictures),
+                        m,
+                    );
                     h.update(dir_key(&dir).as_bytes());
                 }
             }
@@ -467,7 +565,8 @@ fn env_key(project: &Project) -> String {
     let mut h = blake3::Hasher::new();
     h.update(format!("{} {:?}", env!("CARGO_PKG_VERSION"), me).as_bytes());
     if let Ok(rd) = std::fs::read_dir(&project.root) {
-        let mut files: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        let mut files: Vec<std::path::PathBuf> =
+            rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
         files.sort();
         for f in files {
             h.update(f.to_string_lossy().as_bytes());
@@ -491,7 +590,8 @@ fn crate_dir(db: &Db, krate: &str) -> Option<String> {
 
 /// The crate and the project's crates it depends on (its `path` dependencies, all the way down).
 pub fn crate_closure(project: &Project, db: &Db, krate: &str) -> BTreeSet<String> {
-    let dirs: BTreeMap<String, String> = db.files.iter().filter_map(|f| crate_dir(db, &f.krate).map(|d| (d, f.krate.clone()))).collect();
+    let dirs: BTreeMap<String, String> =
+        db.files.iter().filter_map(|f| crate_dir(db, &f.krate).map(|d| (d, f.krate.clone()))).collect();
     let mut out = BTreeSet::new();
     let mut queue = vec![krate.to_string()];
     while let Some(k) = queue.pop() {
@@ -502,7 +602,9 @@ pub fn crate_closure(project: &Project, db: &Db, krate: &str) -> BTreeSet<String
         let toml = std::fs::read_to_string(project.root.join(&dir).join("Cargo.toml")).unwrap_or_default();
         for part in toml.split("path").skip(1) {
             let Some(rest) = part.trim_start().strip_prefix('=') else { continue };
-            let Some(p) = rest.trim_start().strip_prefix('"').and_then(|r| r.split('"').next()) else { continue };
+            let Some(p) = rest.trim_start().strip_prefix('"').and_then(|r| r.split('"').next()) else {
+                continue;
+            };
             let mut parts: Vec<&str> = if dir.is_empty() { vec![] } else { dir.split('/').collect() };
             for c in p.split('/') {
                 match c {
@@ -545,7 +647,12 @@ fn dir_key(dir: &std::path::Path) -> String {
         .into_iter()
         .flatten()
         .filter(|e| e.file_type().is_file())
-        .map(|e| (e.path().to_string_lossy().to_string(), blake3::hash(&std::fs::read(e.path()).unwrap_or_default()).to_hex().to_string()))
+        .map(|e| {
+            (
+                e.path().to_string_lossy().to_string(),
+                blake3::hash(&std::fs::read(e.path()).unwrap_or_default()).to_hex().to_string(),
+            )
+        })
         .collect();
     entries.sort();
     let mut h = blake3::Hasher::new();
@@ -625,12 +732,17 @@ impl T {
 "#;
 
     fn fixture(name: &str) -> Project {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures").join(name);
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures").join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
         std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/a\"]\n").unwrap();
         std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
-        std::fs::write(root.join("crates/a/Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
         std::fs::write(root.join("crates/a/src/lib.rs"), LIB).unwrap();
         std::fs::write(root.join("crates/a/src/other.rs"), "//! Another file.\n").unwrap();
         Project::open(&root).unwrap()
@@ -684,7 +796,14 @@ impl T {
         let key = Keys::new(&p, &db).reuse(&id);
         let r = records.get_mut(&id).unwrap();
         r.key = key.clone();
-        let result = |status| CheckResult { node: id.clone(), check: "example 1".into(), text: String::new(), status, ms: 0.0, message: None };
+        let result = |status| CheckResult {
+            node: id.clone(),
+            check: "example 1".into(),
+            text: String::new(),
+            status,
+            ms: 0.0,
+            message: None,
+        };
         r.results = vec![result(Status::Passed)];
         assert!(reusable(r, &key));
         r.results.push(result(Status::Failed));
@@ -723,12 +842,18 @@ impl T {
     #[test]
     fn an_edit_made_without_its_check_reruns() {
         // `--no-check` leaves the records as they were: the next check sees the change.
-        assert_eq!(after("no-check", "shout", |s| s.replace("bang(&up(s))", "bang(&up(s.trim()))")), (true, true));
+        assert_eq!(
+            after("no-check", "shout", |s| s.replace("bang(&up(s))", "bang(&up(s.trim()))")),
+            (true, true)
+        );
     }
 
     #[test]
     fn a_change_of_use_lines_reruns() {
-        assert_eq!(after("use", "shout", |s| s.replace("use std::fmt::Write as _;", "use std::fmt::Write;")), (true, true));
+        assert_eq!(
+            after("use", "shout", |s| s.replace("use std::fmt::Write as _;", "use std::fmt::Write;")),
+            (true, true)
+        );
     }
 
     #[test]
@@ -738,7 +863,10 @@ impl T {
 
     #[test]
     fn a_change_to_a_callee_body_reruns_its_callers() {
-        assert_eq!(after("callee", "shout", |s| s.replace("s.to_uppercase()", "s.to_ascii_uppercase()")), (true, true));
+        assert_eq!(
+            after("callee", "shout", |s| s.replace("s.to_uppercase()", "s.to_ascii_uppercase()")),
+            (true, true)
+        );
     }
 
     #[test]

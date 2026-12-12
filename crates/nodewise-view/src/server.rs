@@ -90,7 +90,14 @@ fn spaces(st: &State) -> Vec<(PathBuf, String)> {
 /// Runs the spaces command for at most 3 seconds; nothing when it fails.
 fn run_spaces(cmd: &str) -> Option<Vec<(PathBuf, String)>> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new("sh").arg("-c").arg(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let mut out = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
@@ -116,7 +123,8 @@ fn run_spaces(cmd: &str) -> Option<Vec<(PathBuf, String)>> {
 
 /// Serves until the process ends. `ready` is told the address once the socket is bound.
 pub fn serve(opts: Options, source: Box<dyn Source>, ready: impl FnOnce(SocketAddr)) -> Result<()> {
-    let listener = TcpListener::bind(SocketAddr::new(opts.host, opts.port)).map_err(|e| anyhow!("cannot listen on {}:{}: {e}", opts.host, opts.port))?;
+    let listener = TcpListener::bind(SocketAddr::new(opts.host, opts.port))
+        .map_err(|e| anyhow!("cannot listen on {}:{}: {e}", opts.host, opts.port))?;
     let addr = listener.local_addr()?;
     let state = Arc::new(State {
         source,
@@ -166,10 +174,14 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
         }
     }
     let (path, q) = target.split_once('?').unwrap_or((&target, ""));
-    let query = q.split('&').filter(|s| !s.is_empty()).map(|kv| {
-        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        (decode(k), decode(v))
-    }).collect();
+    let query = q
+        .split('&')
+        .filter(|s| !s.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            (decode(k), decode(v))
+        })
+        .collect();
     Ok(Request { method, path: decode(path), query, host })
 }
 
@@ -283,7 +295,9 @@ fn projects(st: &State) -> Vec<(PathBuf, u64)> {
             continue;
         }
         let id = crate::naming::file_id(&root);
-        if let Some(i) = out.iter().zip(&ids).position(|((r, _), rid)| *r == root || (id.is_some() && *rid == id)) {
+        if let Some(i) =
+            out.iter().zip(&ids).position(|((r, _), rid)| *r == root || (id.is_some() && *rid == id))
+        {
             out[i].1 = out[i].1.max(last);
             continue;
         }
@@ -296,7 +310,11 @@ fn projects(st: &State) -> Vec<(PathBuf, u64)> {
 /// The project a request names, only if it is one of the listed ones.
 fn project_of(st: &State, req: &Request) -> Result<PathBuf, ApiError> {
     let want = req.query.get("project").ok_or_else(|| ApiError::NotFound("no project given".into()))?;
-    projects(st).into_iter().map(|(r, _)| r).find(|r| r.to_string_lossy() == want.as_str()).ok_or_else(|| ApiError::Refused("not a listed project".into()))
+    projects(st)
+        .into_iter()
+        .map(|(r, _)| r)
+        .find(|r| r.to_string_lossy() == want.as_str())
+        .ok_or_else(|| ApiError::Refused("not a listed project".into()))
 }
 
 /// A path given by a page, inside `root` (and under one of `dirs`), or nothing: no absolute
@@ -311,7 +329,10 @@ pub fn inside(root: &Path, dirs: &[PathBuf], rel: &str) -> Option<PathBuf> {
     if !full.starts_with(&root) {
         return None;
     }
-    let ok = dirs.iter().filter_map(|d| d.canonicalize().ok()).any(|d| d.starts_with(&root) && full.starts_with(&d));
+    let ok = dirs
+        .iter()
+        .filter_map(|d| d.canonicalize().ok())
+        .any(|d| d.starts_with(&root) && full.starts_with(&d));
     ok.then_some(full)
 }
 
@@ -381,7 +402,8 @@ fn api(st: &State, req: &Request) -> Result<Reply, ApiError> {
             if !valid_id(&id) {
                 return Err(ApiError::Refused("not a record id".into()));
             }
-            let r = record::read(&record::records_dir(&root).join(format!("{id}.json"))).ok_or_else(|| ApiError::NotFound("no such record".into()))?;
+            let r = record::read(&record::records_dir(&root).join(format!("{id}.json")))
+                .ok_or_else(|| ApiError::NotFound("no such record".into()))?;
             let mut v = serde_json::to_value(&r).map_err(anyhow::Error::from)?;
             v["running_dead"] = json!(r.verdict.status == "running" && !record::alive(r.pid));
             v["project"] = json!(root);
@@ -403,7 +425,8 @@ fn api(st: &State, req: &Request) -> Result<Reply, ApiError> {
                 return Err(ApiError::Refused("pictures only".into()));
             }
             let dirs = st.source.picture_dirs(&root);
-            let path = inside(&root, &dirs, &rel).ok_or_else(|| ApiError::Refused("not a picture of this project".into()))?;
+            let path = inside(&root, &dirs, &rel)
+                .ok_or_else(|| ApiError::Refused("not a picture of this project".into()))?;
             let bytes = std::fs::read(&path).map_err(|_| ApiError::NotFound("no such picture".into()))?;
             Ok(Reply::Bytes("image/png", bytes))
         }
@@ -433,7 +456,9 @@ fn events(st: &State, mut stream: TcpStream) -> Result<()> {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
-                if p.extension().is_none_or(|x| x != "json") || e.file_name().to_string_lossy().starts_with('.') {
+                if p.extension().is_none_or(|x| x != "json")
+                    || e.file_name().to_string_lossy().starts_with('.')
+                {
                     continue;
                 }
                 let Ok(m) = e.metadata() else { continue };
@@ -531,15 +556,35 @@ mod tests {
         }
         // SAFETY: tests of this crate read no other variable while this runs.
         unsafe { std::env::set_var("XDG_STATE_HOME", base.join("state")) };
-        let st = State { source: Box::new(NoModel), extra: vec![a.canonicalize().unwrap()], summaries: Mutex::new(HashMap::new()), port: 1, loopback: true, spaces_cmd: None, spaces: Mutex::new(None) };
+        let st = State {
+            source: Box::new(NoModel),
+            extra: vec![a.canonicalize().unwrap()],
+            summaries: Mutex::new(HashMap::new()),
+            port: 1,
+            loopback: true,
+            spaces_cmd: None,
+            spaces: Mutex::new(None),
+        };
         let ask = |project: &Path, path: &str| {
-            let req = Request { method: "GET".into(), path: path.into(), query: [("project".to_string(), project.to_string_lossy().to_string()), ("path".to_string(), "nodewise.toml".to_string())].into(), host: None };
+            let req = Request {
+                method: "GET".into(),
+                path: path.into(),
+                query: [
+                    ("project".to_string(), project.to_string_lossy().to_string()),
+                    ("path".to_string(), "nodewise.toml".to_string()),
+                ]
+                .into(),
+                host: None,
+            };
             api(&st, &req)
         };
         assert!(matches!(ask(&a.canonicalize().unwrap(), "/api/model"), Ok(_)));
         assert!(matches!(ask(&b.canonicalize().unwrap(), "/api/model"), Err(ApiError::Refused(_))));
         assert!(matches!(ask(Path::new("/"), "/api/model"), Err(ApiError::Refused(_))));
-        assert!(matches!(ask(&a.canonicalize().unwrap(), "/api/picture"), Err(ApiError::Refused(_))), "not a picture");
+        assert!(
+            matches!(ask(&a.canonicalize().unwrap(), "/api/picture"), Err(ApiError::Refused(_))),
+            "not a picture"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

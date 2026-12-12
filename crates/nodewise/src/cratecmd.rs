@@ -5,11 +5,13 @@
 use anyhow::{Context, Result, bail};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
 
-use nodewise_core::config::Project;
 use crate::edit::Change;
+use nodewise_core::config::Project;
 
 fn read_doc(path: &std::path::Path) -> Result<DocumentMut> {
-    std::fs::read_to_string(path)?.parse::<DocumentMut>().with_context(|| format!("reading {}", path.display()))
+    std::fs::read_to_string(path)?
+        .parse::<DocumentMut>()
+        .with_context(|| format!("reading {}", path.display()))
 }
 
 /// The workspace's `Cargo.toml`, made when there is none.
@@ -32,7 +34,9 @@ fn workspace(project: &Project) -> Result<(std::path::PathBuf, DocumentMut, bool
 /// folder and package name.
 fn workspace_crate(project: &Project, name: &str) -> Option<(String, String)> {
     let code = name.replace('-', "_");
-    if let Some((_, c)) = crate::modules::crates(project).into_iter().find(|(n, c)| *n == code || c.package == name) {
+    if let Some((_, c)) =
+        crate::modules::crates(project).into_iter().find(|(n, c)| *n == code || c.package == name)
+    {
         return Some((c.dir.trim_end_matches('/').to_string(), c.package));
     }
     let dir = format!("crates/{name}");
@@ -55,7 +59,9 @@ fn dependency(project: &Project, spec: &str, from_dir: &str) -> Result<(String, 
         }
         None => {
             let Some((dir, package)) = workspace_crate(project, head) else {
-                bail!("`{head}` is not a crate of the workspace (no crates/{head}/Cargo.toml); a registry crate is `name@version`");
+                bail!(
+                    "`{head}` is not a crate of the workspace (no crates/{head}/Cargo.toml); a registry crate is `name@version`"
+                );
             };
             let up = "../".repeat(from_dir.split('/').count());
             t.insert("path", format!("{up}{dir}").into());
@@ -101,7 +107,11 @@ pub fn add(project: &Project, name: &str, bin: bool, deps: &[String], doc: Optio
     }
     pkg.insert("dependencies", Item::Table(dtable));
     let root_file = if bin { "src/main.rs" } else { "src/lib.rs" };
-    let doc_lines: String = doc.unwrap_or(if bin { "The program." } else { "The library." }).lines().map(|l| format!("//! {l}\n")).collect();
+    let doc_lines: String = doc
+        .unwrap_or(if bin { "The program." } else { "The library." })
+        .lines()
+        .map(|l| format!("//! {l}\n"))
+        .collect();
     let root_text = if bin {
         // `main` gets its contract and body like any node: `nodewise.contract_set("main", ...)`, `nodewise.body_set("main", ...)`.
         format!("{doc_lines}\nfn main() {{}}\n")
@@ -133,19 +143,28 @@ pub fn add(project: &Project, name: &str, bin: bool, deps: &[String], doc: Optio
 
 /// `nodewise.crate_dep(crate, spec)`: one more dependency of a crate of the workspace.
 pub fn dep(project: &Project, krate: &str, spec: &str) -> Result<Change> {
-    let Some((dir, _)) = workspace_crate(project, krate) else { bail!("no crate {krate} in the workspace (no crates/{krate}/Cargo.toml)") };
+    let Some((dir, _)) = workspace_crate(project, krate) else {
+        bail!("no crate {krate} in the workspace (no crates/{krate}/Cargo.toml)")
+    };
     let path = project.root.join(&dir).join("Cargo.toml");
     let mut doc = read_doc(&path)?;
     let (name, item) = dependency(project, spec, &dir)?;
     doc["dependencies"].or_insert(Item::Table(Table::new()))[&name] = item;
     crate::journal::write(&path, doc.to_string())?;
-    Ok(Change { op: "crate_dep".into(), node: String::new(), files: vec![format!("{dir}/Cargo.toml")], note: format!("{krate} depends on {name} now") })
+    Ok(Change {
+        op: "crate_dep".into(),
+        node: String::new(),
+        files: vec![format!("{dir}/Cargo.toml")],
+        note: format!("{krate} depends on {name} now"),
+    })
 }
 
 /// `nodewise.crate_dep_remove(crate, name)`: a dependency taken out of a crate (from every table it is
 /// in: plain, dev, build, and per target). Refused while the crate's code still names it.
 pub fn dep_remove(project: &Project, krate: &str, name: &str) -> Result<Change> {
-    let Some((dir, _)) = workspace_crate(project, krate) else { bail!("no crate {krate} in the workspace (no crates/{krate}/Cargo.toml)") };
+    let Some((dir, _)) = workspace_crate(project, krate) else {
+        bail!("no crate {krate} in the workspace (no crates/{krate}/Cargo.toml)")
+    };
     let path = project.root.join(&dir).join("Cargo.toml");
     let mut doc = read_doc(&path)?;
     let keys = [name.to_string(), name.replace('_', "-"), name.replace('-', "_")];
@@ -159,7 +178,8 @@ pub fn dep_remove(project: &Project, krate: &str, name: &str) -> Result<Change> 
             if p.is_dir() {
                 stack.push(p);
             } else if p.extension().is_some_and(|x| x == "rs")
-                && std::fs::read_to_string(&p).is_ok_and(|t| t.contains(&format!("{code}::")) || t.contains(&format!("use {code}")))
+                && std::fs::read_to_string(&p)
+                    .is_ok_and(|t| t.contains(&format!("{code}::")) || t.contains(&format!("use {code}")))
             {
                 users.push(p.strip_prefix(&project.root).unwrap_or(&p).display().to_string());
             }
@@ -197,10 +217,19 @@ pub fn dep_remove(project: &Project, krate: &str, name: &str) -> Result<Change> 
     if let Some(features) = doc.get_mut("features").and_then(|t| t.as_table_like_mut()) {
         for (_, list) in features.iter_mut() {
             if let Some(a) = list.as_array_mut() {
-                a.retain(|v| v.as_str().is_none_or(|s| !keys.iter().any(|k| s == format!("dep:{k}") || s.starts_with(&format!("{k}/")))));
+                a.retain(|v| {
+                    v.as_str().is_none_or(|s| {
+                        !keys.iter().any(|k| s == format!("dep:{k}") || s.starts_with(&format!("{k}/")))
+                    })
+                });
             }
         }
     }
     crate::journal::write(&path, doc.to_string())?;
-    Ok(Change { op: "crate_dep_remove".into(), node: String::new(), files: vec![format!("{dir}/Cargo.toml")], note: format!("{krate} no longer depends on {name}") })
+    Ok(Change {
+        op: "crate_dep_remove".into(),
+        node: String::new(),
+        files: vec![format!("{dir}/Cargo.toml")],
+        note: format!("{krate} no longer depends on {name}"),
+    })
 }

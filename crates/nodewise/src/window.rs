@@ -13,7 +13,11 @@ use nodewise_core::config::Project;
 
 /// Builds the program and returns its path.
 pub fn build(project: &Project) -> Result<PathBuf> {
-    let Some(reg) = &project.rules.ui.registry else { bail!("`nodewise picture --window` needs `[ui] kind = \"nsh\"` and its registry (`nodewise setup --ui nsh`)") };
+    let Some(reg) = &project.rules.ui.registry else {
+        bail!(
+            "`nodewise picture --window` needs `[ui] kind = \"nsh\"` and its registry (`nodewise setup --ui nsh`)"
+        )
+    };
     let package = crate::modules::crates(project)
         .into_iter()
         .find(|(n, _)| n == &reg.krate)
@@ -26,8 +30,14 @@ pub fn build(project: &Project) -> Result<PathBuf> {
     // Its own build folder: the program has the `desktop` feature, the harness's copy of the app not;
     // in one folder the app's library (no hash in its name) would be linked across the two.
     let mut env = project.build_env_for("window");
-    env.push(("NODEWISE_PROFILE".into(), project.rules.build.profile.clone().unwrap_or_else(|| "dev".into())));
-    env.push(("NODEWISE_COMPONENTS".into(), nodewise_core::registry::path(project).to_string_lossy().to_string()));
+    env.push((
+        "NODEWISE_PROFILE".into(),
+        project.rules.build.profile.clone().unwrap_or_else(|| "dev".into()),
+    ));
+    env.push((
+        "NODEWISE_COMPONENTS".into(),
+        nodewise_core::registry::path(project).to_string_lossy().to_string(),
+    ));
     let queue = crate::work::queue_of(project);
     let script = project.state_dir().join("harness").join("window.sh").to_string_lossy().to_string();
     let (out, _, _) = crate::work::keeping_lock(project, || {
@@ -42,21 +52,31 @@ pub fn build(project: &Project) -> Result<PathBuf> {
     if !out.status.success() {
         let err = format!("{}\n{stdout}", String::from_utf8_lossy(&out.stderr));
         let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-        let first = lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(20));
+        let first =
+            lines.iter().position(|l| l.starts_with("error")).unwrap_or(lines.len().saturating_sub(20));
         bail!("the program does not build:\n{}", lines[first..].join("\n"));
     }
     crate::work::mark_warm(project, "window");
     let exes: Vec<&str> = stdout.lines().filter_map(|l| l.strip_prefix("nodewise: program ")).collect();
     match exes.as_slice() {
         [one] => Ok(PathBuf::from(one)),
-        [] => bail!("{package} has no program: its Cargo.toml needs a [[bin]] (with the feature `desktop`); `nodewise setup --ui nsh` makes one"),
+        [] => bail!(
+            "{package} has no program: its Cargo.toml needs a [[bin]] (with the feature `desktop`); `nodewise setup --ui nsh` makes one"
+        ),
         many => Ok(PathBuf::from(many[0])),
     }
 }
 
 /// Runs `exe` on a private Xvfb of `size`, makes the state `calls` (name and arguments), waits
 /// `wait`, and saves a picture at `out`.
-pub fn shoot(project: &Project, exe: &Path, calls: &[Vec<String>], size: (u32, u32), wait: Duration, out: &Path) -> Result<()> {
+pub fn shoot(
+    project: &Project,
+    exe: &Path,
+    calls: &[Vec<String>],
+    size: (u32, u32),
+    wait: Duration,
+    out: &Path,
+) -> Result<()> {
     let dir = project.state_dir().join(format!("window-run-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("data"))?;
     // A caret that blinks keeps two shots from being the same: it stays lit.
@@ -67,13 +87,23 @@ pub fn shoot(project: &Project, exe: &Path, calls: &[Vec<String>], size: (u32, u
     let mut xvfb = Command::new("Xvfb");
     xvfb.env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
-        .args(["-displayfd", "1", "-screen", "0", &format!("{}x{}x24", size.0, size.1), "-nolisten", "tcp", "-fbdir"])
+        .args([
+            "-displayfd",
+            "1",
+            "-screen",
+            "0",
+            &format!("{}x{}x24", size.0, size.1),
+            "-nolisten",
+            "tcp",
+            "-fbdir",
+        ])
         .arg(dir.join("fb"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     dies_with_us(&mut xvfb);
-    let mut xvfb = Gone(xvfb.spawn().context("Xvfb did not start (the private display the program is shot on)")?);
+    let mut xvfb =
+        Gone(xvfb.spawn().context("Xvfb did not start (the private display the program is shot on)")?);
     let said_display = xvfb.0.stdout.take().context("Xvfb gave no output")?;
     let mut number = String::new();
     std::io::BufRead::read_line(&mut std::io::BufReader::new(said_display), &mut number)?;
@@ -121,7 +151,20 @@ pub fn shoot(project: &Project, exe: &Path, calls: &[Vec<String>], size: (u32, u
         if !fitted {
             fitted = Command::new("xdotool")
                 .env("DISPLAY", &display)
-                .args(["search", "--onlyvisible", "--name", ".*", "windowmove", "%@", "0", "0", "windowsize", "%@", &size.0.to_string(), &size.1.to_string()])
+                .args([
+                    "search",
+                    "--onlyvisible",
+                    "--name",
+                    ".*",
+                    "windowmove",
+                    "%@",
+                    "0",
+                    "0",
+                    "windowsize",
+                    "%@",
+                    &size.0.to_string(),
+                    &size.1.to_string(),
+                ])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
@@ -141,7 +184,8 @@ pub fn shoot(project: &Project, exe: &Path, calls: &[Vec<String>], size: (u32, u
         let (now, why) = screenshot(&fb, &dir, &format!("shot-{}", begun.elapsed().as_millis()))?;
         said = why;
         // Still, and not the empty desktop: the window is up.
-        let still = matches!((&last, &now), (Some((_, a)), Some((_, b))) if a == b && Some(b) != desktop.as_ref());
+        let still =
+            matches!((&last, &now), (Some((_, a)), Some((_, b))) if a == b && Some(b) != desktop.as_ref());
         if now.is_some() {
             last = now;
         }
@@ -158,8 +202,12 @@ pub fn shoot(project: &Project, exe: &Path, calls: &[Vec<String>], size: (u32, u
     if !failed.is_empty() {
         bail!("the state of the line was not made, so no picture: {}", failed.join("; "));
     }
-    if calls.iter().any(|c| !matches!(c[0].as_str(), "new" | "default")) && !log.lines().any(|l| l == "nodewise-start-done") {
-        bail!("the program did not make the line's state: its `App` must call `nodewise_components::start(state)` on the state it shows (`nodewise setup --ui nsh` writes it so)");
+    if calls.iter().any(|c| !matches!(c[0].as_str(), "new" | "default"))
+        && !log.lines().any(|l| l == "nodewise-start-done")
+    {
+        bail!(
+            "the program did not make the line's state: its `App` must call `nodewise_components::start(state)` on the state it shows (`nodewise setup --ui nsh` writes it so)"
+        );
     }
     let Some(png) = png else {
         bail!("no picture was taken: {said}");
@@ -201,7 +249,11 @@ fn screenshot(fb: &Path, dir: &Path, name: &str) -> Result<(Option<Shot>, String
 /// The pixels of an XWD image (Xvfb's `-fbdir` screen file) as RGBA: its width, height and bytes.
 /// 24 or 32 bits a pixel, in either byte order, colours by the masks of its header.
 fn xwd_rgba(b: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    let field = |i: usize| -> Result<u32> { b.get(i * 4..i * 4 + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]])).context("an XWD header cut short") };
+    let field = |i: usize| -> Result<u32> {
+        b.get(i * 4..i * 4 + 4)
+            .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+            .context("an XWD header cut short")
+    };
     let header = field(0)? as usize;
     if field(1)? != 7 {
         bail!("not an XWD (version 7) image");

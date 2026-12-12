@@ -208,7 +208,9 @@ impl Node {
         match self.kind {
             Kind::Component => true,
             Kind::Function => public,
-            Kind::Method => public || self.params.first().is_some_and(|p| p.name == "self" && p.ty.contains("mut")),
+            Kind::Method => {
+                public || self.params.first().is_some_and(|p| p.name == "self" && p.ty.contains("mut"))
+            }
             _ => false,
         }
     }
@@ -230,9 +232,9 @@ impl Db {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-    if read_only() || hold_db(path, self) {
-        return Ok(());
-    }
+        if read_only() || hold_db(path, self) {
+            return Ok(());
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -248,12 +250,7 @@ impl Db {
 
     /// Finds one node by id, by name (`parse`, `Expr.eval`, `Expr::eval`), or by the end of its id.
     pub fn resolve(&self, query: &str) -> Result<&Node> {
-        let raw = query
-            .trim()
-            .trim_matches('`')
-            .trim_end_matches(';')
-            .trim_end_matches("()")
-            .trim();
+        let raw = query.trim().trim_matches('`').trim_end_matches(';').trim_end_matches("()").trim();
         let q = raw.replace("::", ".");
         if let Some(n) = self.nodes.iter().find(|n| n.id == raw || n.id.replace("::", ".") == q) {
             return Ok(n);
@@ -270,11 +267,8 @@ impl Db {
             if let Some(n) = self.nodes.iter().find(|n| n.id.replace("::", ".") == *a) {
                 return Ok(n);
             }
-            let by_alt: Vec<&Node> = self
-                .nodes
-                .iter()
-                .filter(|n| n.id.replace("::", ".").ends_with(&format!(".{a}")))
-                .collect();
+            let by_alt: Vec<&Node> =
+                self.nodes.iter().filter(|n| n.id.replace("::", ".").ends_with(&format!(".{a}"))).collect();
             if by_alt.len() == 1 {
                 return Ok(by_alt[0]);
             }
@@ -310,7 +304,11 @@ impl Db {
             _ => bail!(
                 "`{query}` names {} nodes; use one of: {}",
                 by_suffix.len(),
-                by_suffix.iter().map(|n| format!("{} ({}:{})", n.id, n.file, n.span.start_line)).collect::<Vec<_>>().join(", ")
+                by_suffix
+                    .iter()
+                    .map(|n| format!("{} ({}:{})", n.id, n.file, n.span.start_line))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         }
     }
@@ -348,7 +346,9 @@ impl Db {
         let mut out: BTreeSet<Link> = BTreeSet::new();
         if self.scip_ran {
             for l in &self.scip_links {
-                if ids.contains(l.from.as_str()) && ids.contains(l.to.as_str()) && !stale_nodes.contains(l.from.as_str())
+                if ids.contains(l.from.as_str())
+                    && ids.contains(l.to.as_str())
+                    && !stale_nodes.contains(l.from.as_str())
                 {
                     out.insert(l.clone());
                 }
@@ -368,8 +368,10 @@ impl Db {
     pub fn link_diff(&self) -> (Vec<Link>, Vec<Link>) {
         let stale: BTreeSet<&str> =
             self.nodes.iter().filter(|n| self.scip_stale.contains(&n.file)).map(|n| n.id.as_str()).collect();
-        let a: BTreeSet<&Link> = self.scip_links.iter().filter(|l| !stale.contains(l.from.as_str())).collect();
-        let b: BTreeSet<&Link> = self.name_links.iter().filter(|l| !stale.contains(l.from.as_str())).collect();
+        let a: BTreeSet<&Link> =
+            self.scip_links.iter().filter(|l| !stale.contains(l.from.as_str())).collect();
+        let b: BTreeSet<&Link> =
+            self.name_links.iter().filter(|l| !stale.contains(l.from.as_str())).collect();
         (a.difference(&b).map(|l| (*l).clone()).collect(), b.difference(&a).map(|l| (*l).clone()).collect())
     }
 
@@ -399,17 +401,29 @@ impl Db {
         let (ty, m) = n.name.split_once('.')?;
         let method_of = |owner: &str| -> Option<&Node> {
             let name = format!("{owner}.{m}");
-            let mut hits = self.nodes.iter().filter(|x| x.kind == Kind::Method && x.name == name && x.id != n.id);
+            let mut hits =
+                self.nodes.iter().filter(|x| x.kind == Kind::Method && x.name == name && x.id != n.id);
             let first = hits.next()?;
-            Some(if first.krate == n.krate { first } else { hits.find(|x| x.krate == n.krate).unwrap_or(first) })
+            Some(if first.krate == n.krate {
+                first
+            } else {
+                hits.find(|x| x.krate == n.krate).unwrap_or(first)
+            })
         };
         if let Some(tr) = &n.trait_impl {
             return method_of(&crate::rust::base_type(tr));
         }
         let class_of = |name: &str, krate: &str, module: Option<&str>| -> Option<&Node> {
-            let mut hits = self.nodes.iter().filter(|x| x.name == name && x.kind != Kind::Method && !x.name.contains('.'));
+            let mut hits = self
+                .nodes
+                .iter()
+                .filter(|x| x.name == name && x.kind != Kind::Method && !x.name.contains('.'));
             let all: Vec<&Node> = hits.by_ref().collect();
-            all.iter().find(|x| x.krate == krate && module.is_none_or(|m| x.module == m)).or_else(|| all.iter().find(|x| x.krate == krate)).or(all.first()).copied()
+            all.iter()
+                .find(|x| x.krate == krate && module.is_none_or(|m| x.module == m))
+                .or_else(|| all.iter().find(|x| x.krate == krate))
+                .or(all.first())
+                .copied()
         };
         let mut class = class_of(ty, &n.krate, Some(&n.module))?;
         for _ in 0..32 {
@@ -425,7 +439,11 @@ impl Db {
     /// Every method that overrides `base`, through several levels (an override of an override).
     pub fn overrides_of(&self, base: &Node) -> Vec<&Node> {
         let m = base.name.rsplit('.').next().unwrap_or(&base.name);
-        let same_name: Vec<&Node> = self.nodes.iter().filter(|n| n.kind == Kind::Method && n.id != base.id && n.name.rsplit('.').next() == Some(m)).collect();
+        let same_name: Vec<&Node> = self
+            .nodes
+            .iter()
+            .filter(|n| n.kind == Kind::Method && n.id != base.id && n.name.rsplit('.').next() == Some(m))
+            .collect();
         let mut out: Vec<&Node> = vec![];
         let mut todo = vec![base.id.clone()];
         while let Some(id) = todo.pop() {
@@ -498,7 +516,8 @@ fn nearest_nodes(nodes: &[Node], q: &str) -> Vec<String> {
             1
         } else if q_toks.len() >= 2 && q_toks == n_toks {
             1
-        } else if short_l.contains(tail) || (tail.len() >= 4 && tail.contains(short_l) && short_l.len() >= 3) {
+        } else if short_l.contains(tail) || (tail.len() >= 4 && tail.contains(short_l) && short_l.len() >= 3)
+        {
             2 + short_l.len().abs_diff(tail.len())
         } else {
             let d_short = edit_distance(tail, short_l);
@@ -520,11 +539,7 @@ fn nearest_nodes(nodes: &[Node], q: &str) -> Vec<String> {
         scored.push((score, n));
     }
     scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.id.len().cmp(&b.1.id.len())).then(a.1.id.cmp(&b.1.id)));
-    scored
-        .into_iter()
-        .take(6)
-        .map(|(_, n)| format!("{} ({}:{})", n.id, n.file, n.span.start_line))
-        .collect()
+    scored.into_iter().take(6).map(|(_, n)| format!("{} ({}:{})", n.id, n.file, n.span.start_line)).collect()
 }
 
 /// Opens in read-only mode while above zero: nothing is saved, no cache or record written, no
