@@ -5,8 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::time::{Duration, Instant};
-
+use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use nodewise_core::config::Project;
@@ -102,7 +101,13 @@ pub fn run(project: &Project, db: &Db, ask: Ask) -> (Vec<CheckResult>, Option<St
             let reached = reached(&packages, files.as_ref());
             match crate::timing::part("test choice", || choose(project, db, ask, files.as_ref(), &packages, &reached, &rec)) {
                 Ok(choice) => run_chosen(project, db, &packages, choice, &mut rec),
-                Err(why) => run_all(project, db, &packages, &reached, &why, &mut rec),
+                // No test is taken as passed or as not reached without rust-analyzer's answer: the
+                // tests fail to run, and the change's files stay owed to the next run.
+                Err(why) => {
+                    rec.owed.extend(files.into_iter().flatten());
+                    let failed = CheckResult { node: "tests".into(), check: "tests".into(), text: "the tests the change reaches".into(), status: Status::Failed, ms: 0.0, message: Some(why) };
+                    (vec![failed], Some("tests: none run, as rust-analyzer did not say which the change reaches".into()))
+                }
             }
         }
     };
@@ -177,10 +182,10 @@ struct Choice {
 
 fn choose(project: &Project, db: &Db, ask: Ask, files: Option<&BTreeSet<String>>, packages: &[Package], reached: &BTreeSet<String>, rec: &Records) -> Result<Choice, String> {
     let rules = &project.rules.checks;
-    crate::lsp::wait(project, Duration::from_secs(15))?;
+    crate::lsp::require(project).map_err(|e| format!("{e:#}"))?;
     let env = env_key(project);
     let graph = Graph::now(project, db)?;
-    let found = crate::lsp::tests(project).map_err(|e| format!("rust-analyzer gave no answer: {e:#}"))?;
+    let found = crate::lsp::tests(project).map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
     let mut by_file: HashMap<&str, Vec<&Node>> = HashMap::new();
     for n in &db.nodes {
         by_file.entry(n.file.as_str()).or_default().push(n);
@@ -324,42 +329,6 @@ fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: 
         line.push_str(&format!("; {absent} gave no result"));
     }
     (results, Some(line))
-}
-
-/// Every test of the packages reached: which of them the change reaches is not known.
-fn run_all(project: &Project, db: &Db, packages: &[Package], reached: &BTreeSet<String>, why: &str, rec: &mut Records) -> (Vec<CheckResult>, Option<String>) {
-    let mut results = vec![];
-    let mut ran = 0;
-    let mut all = true;
-    for p in packages.iter().filter(|p| reached.contains(&p.name)) {
-        let mut args = all_targets(project, p);
-        if args.is_empty() {
-            continue;
-        }
-        args.push("--".into());
-        let said = cargo_test(project, db, p, &args, &|_| None, &mut results);
-        all &= !said.is_empty() || results.iter().all(|r| r.status != Status::Failed);
-        for (name, passed) in said {
-            let id = format!("{} {name}", p.name);
-            match passed {
-                // What it reaches is not known: the next change says whether it runs again.
-                Some(true) => {
-                    rec.tests.remove(&id);
-                }
-                Some(false) => {
-                    rec.tests.insert(id, Last { key: String::new(), passed: false });
-                }
-                None => continue,
-            }
-            ran += 1;
-        }
-    }
-    if all {
-        rec.owed.clear();
-    }
-    let names: Vec<&str> = reached.iter().map(String::as_str).collect();
-    let of = if names.len() > 4 { format!("{} packages", names.len()) } else { names.join(", ") };
-    (results, Some(format!("tests: {ran} run, all those of {of}: the ones the change reaches could not be told apart ({why})")))
 }
 
 /// The targets of a package whose tests are on.

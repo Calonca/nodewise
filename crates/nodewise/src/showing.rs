@@ -649,49 +649,35 @@ pub fn resolve_member<'a>(db: &'a Db, query: &str) -> Option<(&'a Node, String, 
     Some((tn, name.clone(), ty.clone()))
 }
 
-/// Usages of a struct field or enum variant: `(node_id_or_file, file, line_1based, trimmed_line)`.
-pub fn member_usages(project: &Project, db: &Db, ty: &Node, member: &str) -> Vec<(String, String, usize, String)> {
-    let Ok(src) = std::fs::read_to_string(project.root.join(&ty.file)) else { return vec![] };
-    let Some((s, e, line, col)) = crate::remove::member_range(&src, ty, member) else { return vec![] };
+/// Usages of a struct field or enum variant: `(node_id_or_file, file, line_1based, trimmed_line)`, as
+/// rust-analyzer finds them (the error when it does not answer).
+pub fn member_usages(project: &Project, db: &Db, ty: &Node, member: &str) -> anyhow::Result<Vec<(String, String, usize, String)>> {
+    let Ok(src) = std::fs::read_to_string(project.root.join(&ty.file)) else { return Ok(vec![]) };
+    let Some((s, e, line, col)) = crate::remove::member_range(&src, ty, member) else { return Ok(vec![]) };
     let mut out = vec![];
-    // Fast exact references via warm ready LSP daemon if available (2 ms), never blocking reads on cold RA/SCIP.
-    if crate::lsp::is_ready(project)
-        && let Ok(occ) = crate::lsp::references(project, &ty.file, line, col)
-        && !occ.is_empty()
-    {
-        let mut file_cache: std::collections::HashMap<String, String> = Default::default();
-        for (file, at, _) in occ {
-            if file == ty.file && at >= s && at < e {
-                continue;
-            }
-            let fsrc = file_cache.entry(file.clone()).or_insert_with(|| std::fs::read_to_string(project.root.join(&file)).unwrap_or_default());
-            let line_no = fsrc[..at.min(fsrc.len())].bytes().filter(|&b| b == b'\n').count() + 1;
-            let text = fsrc.lines().nth(line_no.saturating_sub(1)).unwrap_or("").trim().to_string();
-            let holder = db
-                .nodes
-                .iter()
-                .filter(|n| n.file == file && n.span.start_byte <= at && at < n.span.end_byte)
-                .min_by_key(|n| n.span.end_byte - n.span.start_byte)
-                .map(|n| n.id.clone())
-                .unwrap_or_else(|| file.clone());
-            out.push((holder, file, line_no, text));
+    let occ = crate::index::symbol_occurrences_at(project, &ty.file, line, col, &format!("{}.{member}", ty.name))?;
+    let mut file_cache: std::collections::HashMap<String, String> = Default::default();
+    for (file, at, _) in occ {
+        if file == ty.file && at >= s && at < e {
+            continue;
         }
-        return out;
+        let fsrc = file_cache.entry(file.clone()).or_insert_with(|| std::fs::read_to_string(project.root.join(&file)).unwrap_or_default());
+        let line_no = fsrc[..at.min(fsrc.len())].bytes().filter(|&b| b == b'\n').count() + 1;
+        let text = fsrc.lines().nth(line_no.saturating_sub(1)).unwrap_or("").trim().to_string();
+        let holder = db
+            .nodes
+            .iter()
+            .filter(|n| n.file == file && n.span.start_byte <= at && at < n.span.end_byte)
+            .min_by_key(|n| n.span.end_byte - n.span.start_byte)
+            .map(|n| n.id.clone())
+            .unwrap_or_else(|| file.clone());
+        out.push((holder, file, line_no, text));
     }
-    // Fallback: grep within the crate for `.member` or `::member`.
-    let pat = if ty.owner.as_deref() == Some("enum") { format!("::{member}") } else { format!(".{member}") };
-    for h in crate::query::grep(&project.root, db, &pat) {
-        let file = h["file"].as_str().unwrap_or("").to_string();
-        let line_no = h["line"].as_u64().unwrap_or(1) as usize;
-        let text = h["text"].as_str().unwrap_or("").to_string();
-        let node = h["node"].as_str().unwrap_or(&file).to_string();
-        out.push((node, file, line_no, text));
-    }
-    out
+    Ok(out)
 }
 
 /// Text view for `nodewise show Type.field` / `nodewise show Enum.Variant`.
-pub fn member_text(project: &Project, db: &Db, ty: &Node, member: &str, ty_text: &str) -> String {
+pub fn member_text(project: &Project, db: &Db, ty: &Node, member: &str, ty_text: &str) -> anyhow::Result<String> {
     let mut s = String::new();
     let what = if ty.owner.as_deref() == Some("enum") { "variant" } else { "field" };
     let src = std::fs::read_to_string(project.root.join(&ty.file)).unwrap_or_default();
@@ -709,7 +695,7 @@ pub fn member_text(project: &Project, db: &Db, ty: &Node, member: &str, ty_text:
             let _ = writeln!(s, "  {}", l.trim_end());
         }
     }
-    let usages = member_usages(project, db, ty, member);
+    let usages = member_usages(project, db, ty, member)?;
     let _ = writeln!(s, "usages ({}):", usages.len());
     let mut blocks = 0;
     for (holder, file, ln, text) in usages.iter().take(30) {
@@ -727,7 +713,7 @@ pub fn member_text(project: &Project, db: &Db, ty: &Node, member: &str, ty_text:
     if usages.len() > 30 {
         let _ = writeln!(s, "  ... {} more (`nodewise callers {}.{member}`)", usages.len() - 30, ty.name);
     }
-    s
+    Ok(s)
 }
 
 /// Text view for `nodewise show <doc-or-non-code-file>`.

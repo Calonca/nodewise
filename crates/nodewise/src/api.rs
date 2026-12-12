@@ -37,6 +37,20 @@ impl Ctx {
         Ok(db)
     }
 
+    /// The database with rust-analyzer's links for every file as it is now (`index::exact`): for what
+    /// answers who uses what, and for a change, which starts from them.
+    pub fn exact_db(&self) -> Result<Rc<Db>> {
+        let db = self.db()?;
+        if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
+            return Ok(db);
+        }
+        let mut d = (*db).clone();
+        index::exact(&self.project, &mut d)?;
+        let d = Rc::new(d);
+        *self.db.borrow_mut() = Some(d.clone());
+        Ok(d)
+    }
+
     /// Forget the loaded database: an operation that changes it calls this so the next read sees the change.
     #[allow(dead_code)]
     pub fn reload(&self) {
@@ -523,7 +537,7 @@ fn op_find(cx: &Ctx, args: Value) -> Result<Value> {
 }
 
 fn op_node(cx: &Ctx, args: Value) -> Result<Value> {
-    let db = cx.db()?;
+    let db = cx.exact_db()?;
     let n = db.resolve(&str_arg(&args, 0, "name")?)?;
     let src = std::fs::read_to_string(cx.project.root.join(&n.file)).with_context(|| format!("reading {}", n.file))?;
     let body = src.get(n.span.start_byte..n.span.end_byte).unwrap_or("");
@@ -531,13 +545,13 @@ fn op_node(cx: &Ctx, args: Value) -> Result<Value> {
 }
 
 fn op_callers(cx: &Ctx, args: Value) -> Result<Value> {
-    let db = cx.db()?;
+    let db = cx.exact_db()?;
     let n = db.resolve(&str_arg(&args, 0, "node")?)?;
     Ok(serde_json::to_value(db.callers(&n.id))?)
 }
 
 fn op_callees(cx: &Ctx, args: Value) -> Result<Value> {
-    let db = cx.db()?;
+    let db = cx.exact_db()?;
     let n = db.resolve(&str_arg(&args, 0, "node")?)?;
     Ok(serde_json::to_value(db.callees(&n.id))?)
 }

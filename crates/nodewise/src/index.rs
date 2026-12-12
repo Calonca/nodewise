@@ -163,14 +163,55 @@ pub fn scip_file(project: &Project) -> PathBuf {
     project.state_dir().join("scip.json")
 }
 
-/// How old the language server's last answer is (`3 min`), if there is one.
-pub fn links_age(project: &Project) -> Option<String> {
-    let secs = std::fs::metadata(scip_file(project)).ok()?.modified().ok()?.elapsed().ok()?.as_secs();
-    Some(match secs {
-        s if s < 120 => format!("{s} s"),
-        s if s < 7200 => format!("{} min", s / 60),
-        s => format!("{} h", s / 3600),
-    })
+/// The index with rust-analyzer's links for every file as it is now ([`exact`]): for what answers who
+/// uses what.
+pub fn open_exact(project: &Project) -> Result<Db> {
+    let mut db = open(project)?;
+    exact(project, &mut db)?;
+    Ok(db)
+}
+
+/// Brings the index's links up to rust-analyzer's answer for every file as it is now: asked of the
+/// resident server for a few changed files, else from a run of `rust-analyzer scip` (one started in
+/// the background is waited for). The error ([`crate::lsp::refused`]) when rust-analyzer does not
+/// answer: the links are then never taken from names.
+pub fn exact(project: &Project, db: &mut Db) -> Result<()> {
+    if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
+        return Ok(());
+    }
+    // A background run going: its answer, when it covers the files as they are.
+    let lock = project.state_dir().join("scip.lock");
+    let until = Instant::now() + std::time::Duration::from_secs(600);
+    while lock.exists() && Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    take_scip(project, db)?;
+    if db.scip_ran && db.scip_stale.is_empty() {
+        return Ok(());
+    }
+    if db.scip_ran && crate::lsp::require(project).is_ok() && crate::lsp::refresh_stale_links(project, db) {
+        return Ok(());
+    }
+    scip_now(project, db)?;
+    db.merge_links();
+    db.save(&db_path(project))
+}
+
+/// Runs `rust-analyzer scip` now and takes its links into `db` (kept where a background run keeps
+/// its links too, so a later reload does not take an older run's links over these).
+fn scip_now(project: &Project, db: &mut Db) -> Result<()> {
+    let links = run_scip(project, db).map_err(|e| crate::lsp::refused(&format!("{e:#}")))?;
+    let hashes: BTreeMap<String, String> = db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+    let stamp = format!("{:?}", std::time::SystemTime::now());
+    let tmp = scip_file(project).with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({"stamp": stamp, "hashes": hashes, "links": links}))?)?;
+    std::fs::rename(&tmp, scip_file(project))?;
+    db.scip_stamp = stamp;
+    db.scip_hashes = hashes;
+    db.scip_links = links;
+    db.scip_stale.clear();
+    db.scip_ran = true;
+    Ok(())
 }
 
 /// Starts the language server in the background (`nodewise index --background-scip`), unless a run is
@@ -453,29 +494,12 @@ pub fn index_now(project: &Project) -> Result<Db> {
     Ok(db)
 }
 
-/// Reads every file (reusing cached parses for unchanged files). With `scip`, also runs the language server for links.
+/// Reads every file (reusing cached parses for unchanged files). With `scip`, also runs rust-analyzer for
+/// links, and fails when it does not answer.
 pub fn build(project: &Project, files: &[SourceFile], scip: bool) -> Result<Db> {
     let mut db = build_names(project, files)?;
     if scip {
-        match run_scip(project, &db) {
-            Ok(links) => {
-                // Kept where a background run keeps its links too, so a later reload does not
-                // take an older run's links over these.
-                let hashes: BTreeMap<String, String> = db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
-                let stamp = format!("{:?}", std::time::SystemTime::now());
-                let tmp = scip_file(project).with_extension("json.tmp");
-                std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({"stamp": stamp, "hashes": hashes, "links": links}))?)?;
-                std::fs::rename(&tmp, scip_file(project))?;
-                db.scip_stamp = stamp;
-                db.scip_hashes = hashes;
-                db.scip_links = links;
-                db.scip_stale.clear();
-                db.scip_ran = true;
-            }
-            Err(e) => {
-                eprintln!("note: links from names only; the language server did not run: {e:#}");
-            }
-        }
+        scip_now(project, &mut db)?;
     }
     db.merge_links();
     db.save(&db_path(project))?;
@@ -707,293 +731,24 @@ pub fn scip_roots(project: &Project, db: &Db) -> BTreeSet<PathBuf> {
     roots
 }
 
-/// Every place the language server sees `n`'s symbol: (file, start byte, end byte), its
-/// definition first. Uses the last background run when every file is as it read them, else runs
-/// the server now.
-pub fn symbol_occurrences(project: &Project, db: &Db, n: &Node) -> Result<Vec<(String, usize, usize)>> {
-    symbol_occurrences_at(project, db, &n.file, n.name_at.0, n.name_at.1, &n.name)
+/// Every place rust-analyzer sees `n`'s symbol: (file, start byte, end byte).
+pub fn symbol_occurrences(project: &Project, n: &Node) -> Result<Vec<(String, usize, usize)>> {
+    symbol_occurrences_at(project, &n.file, n.name_at.0, n.name_at.1, &n.name)
 }
 
-/// The nodes that use `n`, from where its name is written (rust-analyzer's references; syntax with
-/// paths and `use` lines where a file changed since): never a parameter, a local or another item of
-/// the same name. None when the references cannot be had (the name links stand then).
-pub fn users_of(project: &Project, db: &Db, n: &Node) -> Option<BTreeSet<String>> {
-    let occ = symbol_occurrences(project, db, n).ok()?;
-    let mut out = BTreeSet::new();
-    for (file, at, _) in occ {
-        let user = db.nodes.iter().filter(|m| m.file == file && m.span.start_byte <= at && at < m.span.end_byte).min_by_key(|m| m.span.end_byte - m.span.start_byte);
-        if let Some(u) = user
-            && u.id != n.id
-        {
-            out.insert(u.id.clone());
-        }
-    }
-    Some(out)
-}
-
-/// What a name at its definition is: a free item (function, type, constant, module), a method, or
-/// a member (a field or a variant). It decides which uses of the name a file read by syntax holds.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum NameRole {
-    Free,
-    Method,
-    Member,
-}
-
-/// What the name at `line` (1-based), `col` (0-based) of `src` defines.
-fn name_role(src: &str, line: usize, col: usize) -> NameRole {
-    let tree = nodewise_core::rust::parse(src);
-    let at = tree_sitter::Point { row: line.saturating_sub(1), column: col };
-    let Some(n) = tree.root_node().descendant_for_point_range(at, at) else { return NameRole::Free };
-    let parent = n.parent();
-    match parent.map(|p| p.kind()) {
-        Some("field_declaration" | "enum_variant") => NameRole::Member,
-        Some("function_item" | "function_signature_item")
-            if parent.and_then(|p| p.parent()).and_then(|d| d.parent()).is_some_and(|i| matches!(i.kind(), "impl_item" | "trait_item")) =>
-        {
-            NameRole::Method
-        }
-        _ => NameRole::Free,
-    }
-}
-
-/// Where `src` uses `name` as an item of that role, by syntax alone (byte ranges): for a file
-/// rust-analyzer has not read as it is now. A scope tells a free item from others of its name.
-fn name_uses(src: &str, name: &str, role: NameRole, scope: Option<&Scope>) -> Vec<(usize, usize)> {
-    let tree = nodewise_core::rust::parse(src);
-    let mut out = vec![];
-    let mut stack = vec![tree.root_node()];
-    while let Some(x) = stack.pop() {
-        let mut c = x.walk();
-        stack.extend(x.children(&mut c));
-        if matches!(x.kind(), "identifier" | "type_identifier" | "field_identifier") && &src[x.byte_range()] == name && is_use(x, src, name, role, scope) {
-            out.push((x.start_byte(), x.end_byte()));
-        }
-    }
-    out.sort();
-    out
-}
-
-/// Where a file read by syntax stands, to tell a free item's uses from other items of the same last
-/// name: the file's module, the item's full path, the file's `use` lines.
-pub struct Scope {
-    /// `["nodewise", "index"]`.
-    pub file_mod: Vec<String>,
-    /// `["nodewise", "builddir", "members"]`.
-    pub target: Vec<String>,
-    pub imports: HashMap<String, Vec<String>>,
-    pub globs: Vec<Vec<String>>,
-}
-
-/// The path written up to `x` (its last segment), when `x` ends one: `a::b::x`, an item of a
-/// `use a::{b, x}` group, or a macro's loose tokens.
-fn written_path(x: tree_sitter::Node, src: &str) -> Option<Vec<String>> {
-    let split = |t: &str| t.split("::").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
-    let name = src[x.byte_range()].to_string();
-    let parent = x.parent()?;
-    if matches!(parent.kind(), "scoped_identifier" | "scoped_type_identifier") && parent.child_by_field_name("name") == Some(x) {
-        let mut segs = parent.child_by_field_name("path").map(|q| split(&src[q.byte_range()])).unwrap_or_default();
-        segs.push(name);
-        return Some(segs);
-    }
-    if parent.kind() == "use_list" || (parent.kind() == "use_as_clause" && parent.parent().is_some_and(|g| g.kind() == "use_list")) {
-        let mut segs = vec![name];
-        let mut at = Some(parent);
-        while let Some(p) = at {
-            if p.kind() == "scoped_use_list"
-                && let Some(q) = p.child_by_field_name("path")
-            {
-                let mut pre = split(&src[q.byte_range()]);
-                pre.extend(segs);
-                segs = pre;
-            }
-            if p.kind() == "use_declaration" {
-                break;
-            }
-            at = p.parent();
-        }
-        return Some(segs);
-    }
-    let mut start = None;
-    let mut p = x.prev_sibling();
-    while let Some(colons) = p.filter(|n| n.kind() == "::") {
-        let Some(seg) = colons.prev_sibling().filter(|n| matches!(n.kind(), "identifier" | "crate" | "super" | "self")) else { break };
-        start = Some(seg.start_byte());
-        p = seg.prev_sibling();
-    }
-    start.map(|s| split(&src[s..x.end_byte()]))
-}
-
-impl Scope {
-    /// The full paths a written path can stand for (`crate::a::f`, `super::f`, `a::f` as a child
-    /// module or another crate, an imported first segment).
-    fn full(&self, segs: &[String], with_imports: bool) -> Vec<Vec<String>> {
-        let Some(first) = segs.first() else { return vec![] };
-        let rest = &segs[1..];
-        let join = |base: &[String], tail: &[String]| [base, tail].concat();
-        match first.as_str() {
-            "crate" => vec![join(&self.file_mod[..1.min(self.file_mod.len())], rest)],
-            "self" => vec![join(&self.file_mod, rest)],
-            "super" => {
-                let mut m = self.file_mod.clone();
-                m.pop();
-                let mut r = rest;
-                while r.first().is_some_and(|s| s == "super") {
-                    m.pop();
-                    r = &r[1..];
-                }
-                vec![join(&m, r)]
-            }
-            "Self" => vec![],
-            _ => match self.imports.get(first) {
-                Some(p) if with_imports && p.last() == Some(first) => self.full(p, false).into_iter().map(|b| join(&b, rest)).collect(),
-                _ => vec![join(&self.file_mod, segs), segs.to_vec()],
-            },
-        }
-    }
-    /// Whether the path written (its last segment the name) names the item.
-    fn names(&self, segs: &[String]) -> bool {
-        self.full(segs, true).iter().any(|p| *p == self.target)
-    }
-    /// Whether the bare name names the item here: the item's own module, a `use` of it, a glob of its module.
-    fn bare(&self, name: &str) -> bool {
-        let home = &self.target[..self.target.len().saturating_sub(1)];
-        self.file_mod == home
-            || self.imports.get(name).is_some_and(|p| self.full(p, false).iter().any(|x| *x == self.target))
-            || self.globs.iter().any(|g| self.full(g, false).iter().any(|x| x == home))
-    }
-}
-
-/// Every place the item named at `file`:`line`:`col` is written: from the language-server daemon
-/// when it runs, else from rust-analyzer's last index as it is, which is never run or waited for here (the background keeps it current). A file changed
-/// since that run, or new, is read by syntax instead (`name_uses`); the change's build checks it.
-pub fn symbol_occurrences_at(project: &Project, db: &Db, file: &str, line: usize, col: usize, what: &str) -> Result<Vec<(String, usize, usize)>> {
-    // The warm language-server daemon first (only when already ready, never stalling cold): exact, with the files as they are now.
-    if crate::lsp::is_ready(project)
-        && let Ok(occ) = crate::lsp::references(project, file, line, col)
-        && !occ.is_empty()
-    {
-        return Ok(occ);
-    }
-    use protobuf::Message;
-    let roots = scip_roots(project, db);
-    let hashes: BTreeMap<String, String> = std::fs::read(scip_file(project))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| serde_json::from_value(v["hashes"].clone()).ok())
-        .unwrap_or_default();
-    let fresh = |f: &str| db.files.iter().any(|k| k.path == f && hashes.get(f) == Some(&k.hash));
-    let short = what.rsplit(['.', ':']).next().unwrap_or(what).to_string();
-    let mut indexes = vec![];
-    for (i, root) in roots.iter().enumerate() {
-        let Ok(bytes) = std::fs::read(project.state_dir().join(format!("index-{i}.scip"))) else { continue };
-        let Ok(index) = scip::types::Index::parse_from_bytes(&bytes) else { continue };
-        indexes.push((root.strip_prefix(&project.root).unwrap_or(Path::new("")).to_path_buf(), index));
-    }
-    // The symbol: at the name, or (the file changed since) the nearest definition of that name in it.
-    let mut def: Option<String> = None;
-    let mut near: Option<(usize, String)> = None;
-    for (rel_root, index) in &indexes {
-        for doc in index.documents.iter().filter(|d| rel_root.join(&d.relative_path).to_string_lossy() == file) {
-            for occ in doc.occurrences.iter().filter(|o| o.symbol_roles & 1 == 1 && o.range.len() >= 2) {
-                let (l, c) = (occ.range[0] as usize + 1, occ.range[1] as usize);
-                if fresh(file) {
-                    if l == line && c == col {
-                        def = Some(occ.symbol.clone());
-                    }
-                } else if symbol_named(&occ.symbol, &short) && near.as_ref().is_none_or(|(d, _)| l.abs_diff(line) < *d) {
-                    near = Some((l.abs_diff(line), occ.symbol.clone()));
-                }
-            }
-        }
-    }
-    let def = def.or(near.map(|(_, s)| s));
-    if def.is_none() && fresh(file) {
+/// Every place the item named at `file`:`line`:`col` is written, as the project's rust-analyzer sees
+/// the files now: the error ([`crate::lsp::refused`]) when it cannot be asked.
+pub fn symbol_occurrences_at(project: &Project, file: &str, line: usize, col: usize, what: &str) -> Result<Vec<(String, usize, usize)>> {
+    crate::lsp::require(project)?;
+    let occ = crate::lsp::references(project, file, line, col).map_err(|e| crate::lsp::refused(&format!("{e:#}")))?;
+    if occ.is_empty() {
         anyhow::bail!("rust-analyzer has no symbol at {what}'s name ({file}:{line})");
     }
-    let mut out = vec![];
-    if let Some(def) = &def {
-        for (rel_root, index) in &indexes {
-            for doc in &index.documents {
-                let f = rel_root.join(&doc.relative_path).to_string_lossy().into_owned();
-                if !fresh(&f) {
-                    continue;
-                }
-                let Ok(src) = std::fs::read_to_string(project.root.join(&f)) else { continue };
-                let line_starts: Vec<usize> = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
-                for occ in doc.occurrences.iter().filter(|o| &o.symbol == def && o.range.len() >= 3) {
-                    let (l0, c0) = (occ.range[0] as usize, occ.range[1] as usize);
-                    let (l1, c1) = if occ.range.len() == 4 { (occ.range[2] as usize, occ.range[3] as usize) } else { (l0, occ.range[2] as usize) };
-                    let (Some(a), Some(b)) = (line_starts.get(l0), line_starts.get(l1)) else { continue };
-                    out.push((f.clone(), a + c0, b + c1));
-                }
-            }
-        }
-    }
-    // The files rust-analyzer has not read as they are now: by syntax.
-    let role = std::fs::read_to_string(project.root.join(file)).map(|s| name_role(&s, line, col)).unwrap_or(NameRole::Free);
-    let mod_of = |k: &nodewise_core::db::FileInfo| std::iter::once(k.krate.clone()).chain(k.module.split("::").filter(|s| !s.is_empty()).map(String::from)).collect::<Vec<_>>();
-    let home = db.files.iter().find(|k| k.path == file).map(mod_of);
-    // A method or field whose name another type has too: a use by syntax alone cannot tell which,
-    // so those sites are unknown (said by the caller), never taken for uses.
-    let shared_name = (role != NameRole::Free || what.contains('.'))
-        && db.nodes.iter().any(|m| {
-            let other_method = m.name.rsplit('.').next() == Some(short.as_str()) && m.name.contains('.') && !(m.file == file && m.name_at.0 == line);
-            let other_field = m.kind == nodewise_core::db::Kind::Type && m.members.iter().any(|(f, _)| *f == short) && !(m.file == file && m.span.start_line <= line && line <= m.span.end_line);
-            other_method || other_field
-        });
-    for f in db.files.iter().filter(|f| f.path.ends_with(".rs") && !fresh(&f.path)) {
-        let Ok(src) = std::fs::read_to_string(project.root.join(&f.path)) else { continue };
-        // A free item: its path, the file's module and `use` lines tell it from others of its name.
-        let scope = home.as_ref().map(|h| {
-            let read = rust::read_file(&src, &f.path, &f.krate, &f.module, &project.rules);
-            Scope { file_mod: mod_of(f), target: [h.clone(), vec![short.clone()]].concat(), imports: read.imports, globs: read.globs }
-        });
-        for (s, e) in name_uses(&src, &short, role, scope.as_ref()) {
-            if shared_name {
-                let line = src[..s].matches('\n').count() + 1;
-                // A definition of that name (this one, another type's) is no use of it.
-                let defines = db.nodes.iter().any(|m| m.file == f.path && m.name_at.0 == line && m.name.rsplit('.').next() == Some(short.as_str()));
-                if !defines {
-                    UNKNOWN.with(|u| u.borrow_mut().push((f.path.clone(), line)));
-                }
-            } else {
-                out.push((f.path.clone(), s, e));
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
-}
-
-thread_local! {
-    /// Sites a search by syntax could not tell apart (another type has a member of the same name).
-    static UNKNOWN: std::cell::RefCell<Vec<(String, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The sites the last searches left unknown, as `file:line`, and forgets them.
-pub fn take_unknown() -> Vec<String> {
-    let mut v: Vec<String> = UNKNOWN.with(|u| std::mem::take(&mut *u.borrow_mut())).into_iter().map(|(f, l)| format!("{f}:{l}")).collect();
-    v.sort();
-    v.dedup();
-    v
-}
-
-/// One line naming sites left unknown by a search, if any.
-pub fn unknown_line(what: &str) -> Option<String> {
-    let u = take_unknown();
-    (!u.is_empty()).then(|| {
-        format!(
-            "{what}: {} site(s) left as they are, by name only (rust-analyzer has not read these files since they changed, and another type has a member of this name; the verdict's build tells): {}",
-            u.len(),
-            u.join(", ")
-        )
-    })
+    Ok(occ)
 }
 
 /// The `rust-analyzer` to use: `NODEWISE_RUST_ANALYZER`, or the one on the PATH.
-fn rust_analyzer() -> String {
+pub fn rust_analyzer() -> String {
     std::env::var("NODEWISE_RUST_ANALYZER").unwrap_or_else(|_| "rust-analyzer".into())
 }
 
@@ -1099,78 +854,4 @@ fn scip_links(db: &Db, index: &scip::types::Index, rel_root: &Path) -> Vec<Link>
         }
     }
     out
-}
-
-/// Whether the identifier `x` (its text `name`) is a use of an item of that role, by syntax alone.
-/// A method call `.name(` is never a free item's use, nor a local, a parameter or a closure of
-/// that name; with a scope, a free item's path must name it and a bare name must be in scope.
-fn is_use(x: tree_sitter::Node, src: &str, name: &str, role: NameRole, scope: Option<&Scope>) -> bool {
-    let parent = x.parent();
-    let pk = parent.map(|p| p.kind()).unwrap_or("");
-    let after_dot = x.prev_sibling().is_some_and(|p| p.kind() == ".");
-    // `a::b::name`: the segment before it, when it is a type (upper case).
-    let path_end = matches!(pk, "scoped_identifier" | "scoped_type_identifier") && parent.and_then(|p| p.child_by_field_name("name")) == Some(x);
-    let typed = path_end
-        && parent.and_then(|p| p.child_by_field_name("path")).is_some_and(|q| {
-            let t = &src[q.byte_range()];
-            t.rsplit("::").next().unwrap_or(t).trim().starts_with(char::is_uppercase)
-        });
-    let in_impl = |f: tree_sitter::Node| f.parent().and_then(|d| d.parent()).is_some_and(|i| matches!(i.kind(), "impl_item" | "trait_item"));
-    let defines = matches!(pk, "function_item" | "function_signature_item");
-    match role {
-        NameRole::Method => (x.kind() == "field_identifier" && pk == "field_expression") || after_dot || typed || (defines && parent.is_some_and(in_impl)),
-        NameRole::Member => {
-            x.kind() == "field_identifier" || after_dot || typed || matches!(pk, "enum_variant" | "shorthand_field_initializer" | "field_pattern")
-        }
-        NameRole::Free => {
-            let plain = x.kind() != "field_identifier" && !after_dot && !typed && !(defines && parent.is_some_and(in_impl)) && !bound_in_fn(x, src, name);
-            plain
-                && match scope {
-                    None => true,
-                    Some(sc) => match written_path(x, src) {
-                        Some(segs) if segs.len() > 1 => sc.names(&segs),
-                        _ => sc.bare(name),
-                    },
-                }
-        }
-    }
-}
-
-/// Whether `x` is a local of that name: the function around it binds the name (a parameter, a
-/// `let`, a closure's parameters, a pattern), which hides any item of that name in it. A call of the
-/// name is a local only when a `let` binds it to a closure (`let members = members(p)` calls the item).
-fn bound_in_fn(x: tree_sitter::Node, src: &str, name: &str) -> bool {
-    let mut f = x.parent();
-    while let Some(p) = f {
-        if p.kind() == "function_item" {
-            break;
-        }
-        f = p.parent();
-    }
-    let Some(f) = f else { return false };
-    let called = x.parent().is_some_and(|p| p.kind() == "call_expression" && p.child_by_field_name("function") == Some(x));
-    if !called {
-        return nodewise_core::rust::bound_names(f, src).contains(name);
-    }
-    let mut stack = vec![f];
-    while let Some(y) = stack.pop() {
-        let mut c = y.walk();
-        stack.extend(y.named_children(&mut c));
-        if y.kind() == "let_declaration"
-            && y.child_by_field_name("pattern").is_some_and(|p| &src[p.byte_range()] == name)
-            && y.child_by_field_name("value").is_some_and(|v| v.kind() == "closure_expression")
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Whether a SCIP symbol's last part is `name` (`... index/open().`, `... Db#resolve().`, `... Db#nodes.`).
-fn symbol_named(symbol: &str, name: &str) -> bool {
-    if symbol.starts_with("local ") {
-        return false;
-    }
-    let s = symbol.trim_end_matches(['.', '#', '/', '!', '(', ')']);
-    s.strip_suffix(name).is_some_and(|before| before.ends_with(['/', '#', ' ', '`', '.']))
 }

@@ -38,8 +38,10 @@ cargo install --path crates/nodewise  # puts `nodewise` on your PATH
 cargo test --workspace --locked       # the workspace's tests
 ```
 
-Reading links across files uses rust-analyzer for Rust projects; install it with
-`rustup component add rust-analyzer`.
+Rust projects need rust-analyzer: install it with `rustup component add rust-analyzer` (or name one in
+`NODEWISE_RUST_ANALYZER`). Who uses what, renames, removals and the tests a change reaches all come from
+it. nodewise waits while it loads a project (at most `NODEWISE_RA_WAIT_SECS`, 300 s by default), and when
+it does not answer, the command does nothing and says so: nodewise never guesses links from names.
 
 ## Quick start
 
@@ -99,9 +101,9 @@ has a contract or not. `nodewise check --all` runs all of them. A test is not ru
 depends on has changed since it passed (`--fresh` runs it all the same); a test that failed always runs.
 Files git ignores (what tests write into an ignored `tmp/`) are never something a test depends on.
 
-rust-analyzer says which tests there are and what each depends on. While the resident one is not there (it
-is loading, or another project has it: `NODEWISE_RESIDENT`), every test of the crates the change reaches
-runs, and the output says so. A test that uses something rust-analyzer cannot resolve (the names in a
+rust-analyzer says which tests there are and what each depends on. When it does not answer (it is not
+installed, or another project's keeps the machine's room: `NODEWISE_RESIDENT`), no test is run or taken
+as passed: the check fails and says why. A test that uses something rust-analyzer cannot resolve (the names in a
 `macro_rules!` body) depends on all its package and the packages it uses. `nodewise.toml` says which tests run:
 
 ```toml

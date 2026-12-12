@@ -4,8 +4,6 @@
 //! name: an item with a name rust-analyzer cannot resolve (in a `macro_rules!` body) is marked so.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::{Duration, Instant};
-
 use serde::{Deserialize, Serialize};
 
 use nodewise_core::config::Project;
@@ -14,9 +12,6 @@ use nodewise_core::rust::parse;
 
 /// The form of `reach.json`: another is read anew.
 const VERSION: u32 = 2;
-
-/// The longest a command waits for rust-analyzer's answers; what it has by then is kept.
-const LIMIT: Duration = Duration::from_secs(30);
 
 /// An item (by its node's id), or what a file holds outside its items (`@<file>`).
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -403,9 +398,8 @@ impl Graph {
                 }
             }
         }
-        let started = Instant::now();
         loop {
-            self.ask(project, db, &by_file, &mut scans, started)?;
+            self.ask(project, db, &by_file, &mut scans)?;
             // What the new `impl`s are for: it has other methods now.
             for i in self.files.values_mut().flat_map(|f| &mut f.impls).filter(|i| i.fresh) {
                 i.fresh = false;
@@ -444,7 +438,7 @@ impl Graph {
     }
 
     /// Asks rust-analyzer about the pending units and headers.
-    fn ask(&mut self, project: &Project, db: &Db, by_file: &HashMap<&str, Vec<&Node>>, scans: &mut HashMap<String, Scan>, started: Instant) -> Result<(), String> {
+    fn ask(&mut self, project: &Project, db: &Db, by_file: &HashMap<&str, Vec<&Node>>, scans: &mut HashMap<String, Scan>) -> Result<(), String> {
         let none = vec![];
         let files: BTreeSet<String> = self.units.values().filter(|u| u.pending).map(|u| u.file.clone()).chain(self.files.iter().filter(|(_, f)| f.exports_pending || f.impls.iter().any(|i| i.pending)).map(|(p, _)| p.clone())).collect();
         let total = files.len();
@@ -470,9 +464,9 @@ impl Graph {
                 continue;
             }
             let queries = std::mem::take(&mut batch);
-            let answers = if queries.is_empty() { vec![] } else { crate::lsp::definitions(project, queries.clone()).map_err(|e| format!("rust-analyzer gave no answer: {e:#}"))? };
+            let answers = if queries.is_empty() { vec![] } else { crate::lsp::definitions(project, queries.clone()).map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))? };
             if answers.len() != queries.len() {
-                return Err("rust-analyzer gave no answer".into());
+                return Err(format!("{:#}", crate::lsp::refused("it gave fewer answers than it was asked")));
             }
             let known: BTreeSet<&str> = db.files.iter().map(|f| f.path.as_str()).collect();
             let said: HashMap<(String, usize), Vec<(String, usize)>> = queries.into_iter().zip(answers).collect();
@@ -526,9 +520,6 @@ impl Graph {
                     i.to = all.iter().filter_map(|n| resolve(&f, n)).flatten().collect();
                     i.on = on.iter().filter_map(|n| resolve(&f, n)).flatten().collect();
                 }
-            }
-            if k + 1 < total && started.elapsed() > LIMIT {
-                return Err(format!("rust-analyzer has read {} of the {total} files to read; the next run goes on", k + 1));
             }
         }
         Ok(())

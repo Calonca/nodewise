@@ -352,6 +352,10 @@ fn call_op(cx: &Ctx, name: &str, args: &str) -> Result<Option<String>> {
     {
         return Err(anyhow::anyhow!("{line}"));
     }
+    // A change starts from rust-analyzer's links as the files are, or does not start.
+    if !crate::record::is_read(name) {
+        cx.exact_db()?;
+    }
     let n0 = crate::record::before_op(cx, name);
     let t0 = Instant::now();
     // A JavaScript project has its own rename, removal, move and add; a node several mods hold is

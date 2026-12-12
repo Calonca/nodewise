@@ -76,15 +76,19 @@ pub fn ensure_running(project: &Project) {
         return;
     }
     // A project in a temporary folder, or one held in memory: none unless asked (`nodewise daemon`,
-    // `NODEWISE_DAEMON=1`).
+    // `NODEWISE_DAEMON=1`, or a command that needs it: [`require`]).
     let asked = std::env::var("NODEWISE_DAEMON").is_ok_and(|v| v == "1");
     let temp = project.root.starts_with(std::env::temp_dir()) || project.root.starts_with("/tmp") || nodewise_core::config::Project::in_memory(&project.root);
     if temp && !asked {
         return;
     }
-    if !make_room(project) {
-        return;
+    if make_room(project) {
+        spawn(project);
     }
+}
+
+/// Starts the daemon, unless one is starting (a start less than ten seconds old).
+fn spawn(project: &Project) {
     // Avoid spawning duplicates while another daemon is starting up.
     let lock = project.state_dir().join("ra.starting");
     let _ = std::fs::create_dir_all(project.state_dir());
@@ -109,6 +113,76 @@ pub fn ensure_running(project: &Project) {
         });
     }
     let _ = cmd.spawn();
+}
+
+/// The longest a command waits for rust-analyzer to load the project (a first load builds the build
+/// scripts and procedural macros): `NODEWISE_RA_WAIT_SECS`, else 300 s.
+fn ready_limit() -> Duration {
+    Duration::from_secs(std::env::var("NODEWISE_RA_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300))
+}
+
+/// The error of a command that needs rust-analyzer's answer and did not get it. nodewise never
+/// answers by name in its place: a partial answer is not a correct one.
+pub fn refused(why: &str) -> anyhow::Error {
+    anyhow!(
+        "rust-analyzer did not answer: {why}.\nnodewise needs its answer and puts no guess from names in its place. \
+         Install rust-analyzer (`rustup component add rust-analyzer`, or set NODEWISE_RUST_ANALYZER to it), \
+         see `nodewise daemon --status`, and run the command again."
+    )
+}
+
+/// Whether the project's rust-analyzer can be started: why not, if it cannot.
+fn startable(project: &Project) -> std::result::Result<(), String> {
+    if disabled() {
+        return Err("the resident rust-analyzer is turned off (NODEWISE_NO_DAEMON)".into());
+    }
+    match Command::new(crate::index::rust_analyzer()).arg("--version").current_dir(&project.root).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("`{} --version` failed ({s})", crate::index::rust_analyzer())),
+        Err(e) => Err(format!("`{}` cannot be run: {e}", crate::index::rust_analyzer())),
+    }
+}
+
+/// Starts the project's resident rust-analyzer if needed and waits while it loads, for at most
+/// [`ready_limit`]: the error ([`refused`]) when it cannot be asked.
+pub fn require(project: &Project) -> Result<()> {
+    if is_ready(project) {
+        return Ok(());
+    }
+    startable(project).map_err(|why| refused(&why))?;
+    let until = Instant::now() + ready_limit();
+    let starting = project.state_dir().join("ra.starting");
+    let mut said = false;
+    loop {
+        if is_ready(project) {
+            return Ok(());
+        }
+        let starts = std::fs::metadata(&starting).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 10);
+        let mut busy = false;
+        if !is_running(project) && !starts {
+            // Another project's resident one, in use, keeps the machine's room: wait for it.
+            if make_room(project) {
+                spawn(project);
+            } else {
+                busy = true;
+            }
+        }
+        if Instant::now() >= until {
+            let secs = ready_limit().as_secs();
+            return Err(refused(&if busy {
+                format!("another project's rust-analyzer stayed in use for {secs} s, and at most {} run at a time (NODEWISE_RESIDENT)", std::env::var("NODEWISE_RESIDENT").unwrap_or_else(|_| "1".into()))
+            } else if is_running(project) {
+                format!("it was still loading the project after {secs} s (NODEWISE_RA_WAIT_SECS waits longer)")
+            } else {
+                format!("it did not start within {secs} s")
+            }));
+        }
+        if !said {
+            eprintln!("nodewise: waiting for rust-analyzer to load the project");
+            said = true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// The language servers resident on this machine (nodewise daemons): project, pid, idle seconds and
@@ -210,8 +284,7 @@ fn connect(project: &Project) -> Result<UnixStream> {
     if let Ok(s) = UnixStream::connect(&sock) {
         return Ok(s);
     }
-    // Not up: start it for the next call and answer from the index now (a change never waits on a
-    // language server starting).
+    // Not up: start it for the next call. A command that needs it asks [`require`] first.
     ensure_running(project);
     bail!("nodewise daemon at {} is starting", sock.display())
 }
@@ -330,29 +403,6 @@ pub fn definitions(project: &Project, queries: Vec<(String, usize)>) -> Result<V
     Ok(serde_json::from_value(crate::timing::part("lsp", || rpc(project, &Req::Definitions { queries }, 120))?)?)
 }
 
-/// Waits for the project's rust-analyzer while it loads: whether it can be asked, or why not.
-pub fn wait(project: &Project, limit: Duration) -> std::result::Result<(), String> {
-    if disabled() {
-        return Err("the resident rust-analyzer is turned off".into());
-    }
-    ensure_running(project);
-    let until = Instant::now() + limit;
-    let starting = project.state_dir().join("ra.starting");
-    loop {
-        if is_ready(project) {
-            return Ok(());
-        }
-        let starts = std::fs::metadata(&starting).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 10);
-        if !is_running(project) && !starts {
-            return Err("rust-analyzer is not running".into());
-        }
-        if Instant::now() >= until {
-            return Err("rust-analyzer is still loading the project".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 /// Queries exact callers `(target_id -> set of caller node ids)` for a specific set of target
 /// nodes via one warm LSP `batch_references` round-trip. Used by `node_remove` and `nodewise only` so
 /// removing a node after editing a large file (like `main.rs`) never triggers a 10+ s full SCIP run.
@@ -361,9 +411,7 @@ pub fn exact_callers_for(
     db: &Db,
     target_ids: &[String],
 ) -> Result<HashMap<String, BTreeSet<String>>> {
-    if !is_ready(project) {
-        bail!("daemon not ready");
-    }
+    require(project)?;
     let mut queries = Vec::with_capacity(target_ids.len());
     let mut valid_ids = Vec::with_capacity(target_ids.len());
     for id in target_ids {
@@ -374,7 +422,7 @@ pub fn exact_callers_for(
             valid_ids.push(id.clone());
         }
     }
-    let all_refs = batch_references(project, &queries)?;
+    let all_refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, n) in db.nodes.iter().enumerate() {
         by_file.entry(n.file.as_str()).or_default().push(i);
@@ -515,17 +563,18 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
     true
 }
 
-/// The exact links of some nodes (who uses them and what they use), from the running server as the
-/// files are now, waited for at most `limit` (asked on a thread: a change never waits on it).
-pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>, limit: Duration) -> Asked {
-    if ids.is_empty() || nodewise_core::db::read_only() || !is_ready(project) {
-        return Asked::Not;
+/// The exact links of some nodes (who uses them and what they use), from the project's rust-analyzer
+/// as the files are now: the error ([`refused`]) when it cannot be asked or does not answer.
+pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Result<BTreeSet<Link>> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
     }
+    require(project)?;
     // The names each node's code mentions: what it may use.
     let mut words: BTreeSet<String> = BTreeSet::new();
     for n in db.nodes.iter().filter(|n| ids.contains(&n.id)) {
-        let Ok(src) = std::fs::read_to_string(project.root.join(&n.file)) else { return Asked::Not };
-        let Some(body) = src.get(n.span.start_byte..n.span.end_byte.min(src.len())) else { return Asked::Not };
+        let src = std::fs::read_to_string(project.root.join(&n.file)).with_context(|| format!("reading {}", n.file))?;
+        let body = src.get(n.span.start_byte..n.span.end_byte.min(src.len())).unwrap_or("");
         words.extend(body.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string));
     }
     let targets: Vec<usize> = db
@@ -536,21 +585,8 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>, limit:
         .filter(|(_, n)| ids.contains(&n.id) || words.contains(n.name.rsplit('.').next().unwrap_or(&n.name)))
         .map(|(i, _)| i)
         .collect();
-    if targets.len() > 200 {
-        return Asked::Not;
-    }
     let queries: Vec<(String, usize, usize)> = targets.iter().map(|&i| (db.nodes[i].file.clone(), db.nodes[i].name_at.0, db.nodes[i].name_at.1)).collect();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let p = project.clone();
-    std::thread::spawn(move || {
-        let r = rpc(&p, &Req::BatchReferences { queries }, 120).ok().and_then(|d| serde_json::from_value::<Vec<Vec<(String, usize, usize)>>>(d).ok());
-        let _ = tx.send(r);
-    });
-    let refs = match rx.recv_timeout(limit) {
-        Ok(Some(r)) => r,
-        Ok(None) => return Asked::Not,
-        Err(_) => return Asked::Late,
-    };
+    let refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, n) in db.nodes.iter().enumerate() {
         by_file.entry(n.file.as_str()).or_default().push(i);
@@ -571,7 +607,7 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>, limit:
             }
         }
     }
-    Asked::Links(out)
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -619,9 +655,8 @@ pub struct Lang {
 }
 
 fn rust_command(project: &Project) -> Result<Command> {
-    let ra = std::env::var("NODEWISE_RUST_ANALYZER").unwrap_or_else(|_| "rust-analyzer".into());
     nodewise_core::builddir::before(project, "scip");
-    let mut cmd = Command::new(ra);
+    let mut cmd = Command::new(crate::index::rust_analyzer());
     cmd.current_dir(&project.root).envs(project.build_env_for("scip"));
     Ok(cmd)
 }
@@ -1569,13 +1604,4 @@ fn handle_client(
         let _ = stream.write_all(out.as_bytes());
         let _ = stream.flush();
     }
-}
-
-/// What asking the server for some nodes' links gave.
-pub enum Asked {
-    Links(BTreeSet<Link>),
-    /// No answer within the limit (it may still be reading the changed files).
-    Late,
-    /// Not ready, or too many names to ask about.
-    Not,
 }

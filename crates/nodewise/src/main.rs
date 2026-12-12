@@ -245,9 +245,6 @@ enum Command {
     /// JavaScript: ask the TypeScript server for the links and keep its answer (run in the background).
     #[command(hide = true)]
     TsLinks,
-    /// A change's record: the exact links rust-analyzer gives once it answers (run in the background).
-    #[command(hide = true)]
-    RecordLinks { id: String },
     /// JavaScript: the copies of a node several mods hold, and how the differing ones differ.
     Copies {
         /// A name; none: every copy that differs from its shared node.
@@ -1011,7 +1008,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Show { nodes, body, r#match, lines, full, no_body } => {
             let _ = no_body;
             let p = project(&cli)?;
-            let db = index::open(&p)?;
+            let db = index::open_exact(&p)?;
             let parsed_lines = lines.as_deref().and_then(showing::parse_lines_range);
             for (idx, raw) in nodes.iter().enumerate() {
                 if idx > 0 && !cli.json {
@@ -1034,7 +1031,7 @@ fn run(cli: Cli) -> Result<()> {
                 if db.resolve(node).is_err()
                     && let Some((ty, m, mty)) = showing::resolve_member(&db, node)
                 {
-                    let text = showing::member_text(&p, &db, ty, &m, &mty);
+                    let text = showing::member_text(&p, &db, ty, &m, &mty)?;
                     if cli.json {
                         return print_json(&serde_json::json!({"type": ty.id, "member": m, "member_type": mty, "text": text}));
                     }
@@ -1109,11 +1106,11 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Callers { node, all, lines } => {
             let p = project(&cli)?;
-            let db = index::open(&p)?;
+            let db = index::open_exact(&p)?;
             if db.resolve(node).is_err()
                 && let Some((ty, m, _)) = showing::resolve_member(&db, node)
             {
-                let usages = showing::member_usages(&p, &db, ty, &m);
+                let usages = showing::member_usages(&p, &db, ty, &m)?;
                 if cli.json {
                     return print_json(&usages);
                 }
@@ -1168,7 +1165,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Callees { node } => {
             let p = project(&cli)?;
-            let db = index::open(&p)?;
+            let db = index::open_exact(&p)?;
             let n = db.resolve(node)?;
             let ls = db.callees(&n.id);
             if cli.json {
@@ -1307,10 +1304,6 @@ fn run(cli: Cli) -> Result<()> {
         Command::TsLinks => {
             let p = project(&cli)?;
             crate::ecma::ts_answer(&p)?;
-        }
-        Command::RecordLinks { id } => {
-            let p = Project::find(cli.project.as_deref())?;
-            crate::record::fill_links(&p, id)?;
         }
         Command::Copies { name } => {
             let p = project(&cli)?;
@@ -1472,12 +1465,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Mcp => mcp::serve()?,
         Command::Unused => {
             let p = project(&cli)?;
-            let mut db = index::open(&p)?;
-            // Never block a read on a cold rust-analyzer scip run: use the warm daemon if ready,
-            // else answer from the current index and refresh links in the background.
-            if (!db.scip_ran || !db.scip_stale.is_empty()) && !lsp::refresh_stale_links(&p, &mut db) {
-                index::refresh_links_later(&p);
-            }
+            let db = index::open_exact(&p)?;
             print!("{}", timing::part("unused", || query::unused(&p.root, &db)));
             if crate::ecma::is_js(&p) {
                 print!("{}", crate::ecma::unused_placements_text(&p));
@@ -1485,10 +1473,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Only { nodes } => {
             let p = project(&cli)?;
-            let mut db = index::open(&p)?;
-            if (!db.scip_ran || !db.scip_stale.is_empty()) && !lsp::refresh_stale_links(&p, &mut db) {
-                index::refresh_links_later(&p);
-            }
+            let db = index::open_exact(&p)?;
             print!("{}", timing::part("only", || query::only_text(&p.root, &db, nodes))?);
         }
         Command::Map { budget } => {
@@ -1498,7 +1483,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Context { terms, budget, full } => {
             let p = project(&cli)?;
-            let db = index::open(&p)?;
+            let db = index::open_exact(&p)?;
             print!("{}", timing::part("context", || query::context(&p, &db, terms, *budget, *full)));
         }
         Command::Run { script, code, all, bin } => {

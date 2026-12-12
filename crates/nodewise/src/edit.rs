@@ -1465,15 +1465,12 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
     let family_owners: Vec<&str> = family.iter().filter_map(|f| f.owner.as_deref()).collect();
     let mut occ = vec![];
     for f in &family {
-        occ.extend(crate::index::symbol_occurrences(project, db, f).map_err(|e| {
+        occ.extend(crate::index::symbol_occurrences(project, f).map_err(|e| {
             anyhow::anyhow!("a rename follows rust-analyzer's references, and it could not give them: {e:#}. Nothing was changed")
         })?);
     }
     occ.sort();
     occ.dedup();
-    if let Some(line) = crate::index::unknown_line("rename") {
-        eprintln!("{line}");
-    }
     let mut by_file: std::collections::BTreeMap<String, Vec<(usize, usize)>> = Default::default();
     let mut in_code = 0;
     for (file, s, e) in occ {
@@ -1731,12 +1728,9 @@ fn rename_field(project: &Project, db: &Db, t: &Node, old: &str, new_name: &str)
         }
     }
     let Some((line, col)) = at else { bail!("{} has no named field `{old}` in its code", t.name) };
-    let occ = crate::index::symbol_occurrences_at(project, db, &t.file, line, col, &format!("{}.{old}", t.name)).map_err(|e| {
+    let occ = crate::index::symbol_occurrences_at(project, &t.file, line, col, &format!("{}.{old}", t.name)).map_err(|e| {
         anyhow::anyhow!("a rename follows rust-analyzer's references, and it could not give them: {e:#}. Nothing was changed")
     })?;
-    if let Some(line) = crate::index::unknown_line("rename") {
-        eprintln!("{line}");
-    }
     let mut by_file: std::collections::BTreeMap<String, Vec<(usize, usize)>> = Default::default();
     let mut in_code = 0;
     for (file, s, e) in occ {

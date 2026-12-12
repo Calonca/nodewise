@@ -282,7 +282,7 @@ pub fn finish(exit: i32, error: Option<&str>) {
             match crate::index::open(p) {
                 Ok(db) => {
                     let (mut before, mut after) = (before.clone(), snap(&db));
-                    let source = exact_links(p, &db, &mut before, &mut after, &l.rec.id);
+                    let source = exact_links(p, &db, &mut before, &mut after);
                     l.rec.model = model_change(&before, &after, &db, &l.rec.ops);
                     l.rec.model.links = source;
                 }
@@ -373,10 +373,11 @@ fn snap(db: &Db) -> Snap {
     Snap { nodes, links, exact, stale, placements }
 }
 
-/// The links a change's record compares: exact for the nodes it touched when the language server's
-/// answer covers them before and after (asked now, of the server already running, for the after
-/// side), else by name on both sides. Says which, and how old the server's answer is.
-fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap, id: &str) -> String {
+/// The links a change's record compares, all rust-analyzer's: before, the index's (a change starts from
+/// its links for the files as they were); after, the index's when they cover every file, else asked of
+/// it for the nodes the change touched. Says where they came from. When it does not answer, the record
+/// holds no link changes, and says why: never links by name.
+fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap) -> String {
     if db.js {
         return "exact".into();
     }
@@ -390,8 +391,12 @@ fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap, id: &s
     if touched.is_empty() {
         return "exact".into();
     }
-    // Before: exact when no file of a touched node, or of a node linked to one, had changed since
-    // the server's answer.
+    let none = |before: &mut Snap, after: &mut Snap, why: String| {
+        before.links.clear();
+        after.links.clear();
+        format!("none recorded: {why}")
+    };
+    // Before: rust-analyzer's answer covered the files of the touched nodes and of those linked to them.
     let file_of = |s: &Snap, id: &str| s.nodes.get(id).map(|n| n.r.file.clone());
     let near: BTreeSet<String> = touched
         .iter()
@@ -399,91 +404,24 @@ fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap, id: &s
         .chain(before.exact.iter().filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).flat_map(|(f, t, _)| [f.clone(), t.clone()]))
         .filter_map(|id| file_of(before, &id))
         .collect();
-    let before_ok = near.is_disjoint(&before.stale);
-    // After: the index's own links when the server's answer covers every file; else asked now.
-    let mut late = false;
-    let after_links: Option<BTreeSet<(String, String, String)>> = if after.stale.is_empty() {
-        Some(after.exact.clone())
-    } else if before_ok {
-        match crate::lsp::links_touching(p, db, &touched, std::time::Duration::from_millis(150)) {
-            crate::lsp::Asked::Links(set) => {
+    if !near.is_disjoint(&before.stale) {
+        return none(before, after, "rust-analyzer's links did not cover the files near the change before it".into());
+    }
+    let after_links: BTreeSet<(String, String, String)> = if after.stale.is_empty() {
+        after.exact.clone()
+    } else {
+        match crate::lsp::links_touching(p, db, &touched) {
+            Ok(set) => {
                 let mut all: BTreeSet<(String, String, String)> = after.exact.iter().filter(|(f, t, _)| !touched.contains(f) && !touched.contains(t)).cloned().collect();
                 all.extend(set.iter().map(|l| (l.from.clone(), l.to.clone(), link_kind(l))));
-                Some(all)
+                all
             }
-            crate::lsp::Asked::Late => {
-                late = true;
-                None
-            }
-            crate::lsp::Asked::Not => None,
-        }
-    } else {
-        None
-    };
-    // Not answered in time: the record keeps the links by name, and a process of its own fills in
-    // the exact ones when the server answers.
-    if late {
-        let near: Vec<&(String, String, String)> = before.exact.iter().filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).collect();
-        let pending = serde_json::json!({"touched": touched, "before": near});
-        let path = rec::records_dir(&p.root).join(format!("{id}.links-pending.json"));
-        if std::fs::write(&path, pending.to_string()).is_ok()
-            && let Ok(me) = std::env::current_exe()
-        {
-            use std::os::unix::process::CommandExt;
-            let _ = std::process::Command::new(me)
-                .args(["--project", &p.root.to_string_lossy(), "record-links", id])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .process_group(0)
-                .spawn();
-        }
-        return "by name for now: rust-analyzer did not answer within 150 ms; the exact links follow in the background".into();
-    }
-    let age = crate::index::links_age(p).map(|s| format!("; rust-analyzer's last full answer is {s} old")).unwrap_or_default();
-    match after_links {
-        Some(a) if before_ok => {
-            before.links = before.exact.clone();
-            after.links = a;
-            "exact".into()
-        }
-        _ if !before_ok => format!("by name: files near the change had changed since rust-analyzer's answer before it{age}"),
-        _ => format!("by name: rust-analyzer was not ready to answer for the changed files when the change ended{age}"),
-    }
-}
-
-/// `nodewise record-links <id>` (run in the background by a change whose record could not wait for the
-/// server): asks it for the exact links of the nodes the change touched, and puts them into the
-/// record in place of the links by name.
-pub fn fill_links(p: &Project, id: &str) -> anyhow::Result<()> {
-    let dir = rec::records_dir(&p.root);
-    let pending_path = dir.join(format!("{id}.links-pending.json"));
-    let pending: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&pending_path)?)?;
-    let _ = std::fs::remove_file(&pending_path);
-    let touched: BTreeSet<String> = serde_json::from_value(pending["touched"].clone())?;
-    let lb: BTreeSet<(String, String, String)> = serde_json::from_value(pending["before"].clone())?;
-    let t0 = Instant::now();
-    let db = crate::index::open_read(p)?;
-    let asked = crate::lsp::links_touching(p, &db, &touched, Duration::from_secs(90));
-    let path = dir.join(format!("{id}.json"));
-    let Some(mut r) = rec::read(&path) else { return Ok(()) };
-    let set = match asked {
-        crate::lsp::Asked::Links(set) => set,
-        other => {
-            let why = if matches!(other, crate::lsp::Asked::Late) { "did not answer within 90 s" } else { "was not ready, or the change reaches too many names" };
-            r.model.links = format!("by name: rust-analyzer {why} (asked after the change)");
-            rec::write(&p.root, &r)?;
-            return Ok(());
+            Err(e) => return none(before, after, format!("{e:#}").lines().next().unwrap_or("").to_string()),
         }
     };
-    let la: BTreeSet<(String, String, String)> = set.iter().map(|l| (l.from.clone(), l.to.clone(), link_kind(l))).collect();
-    let lr = |(f, t, k): &(String, String, String)| LinkRef { from: f.clone(), to: t.clone(), kind: k.clone() };
-    r.model.links_added = la.difference(&lb).map(lr).collect();
-    r.model.links_removed = lb.difference(&la).map(lr).collect();
-    r.model.links_kept = la.intersection(&lb).map(lr).collect();
-    r.model.links = format!("exact (filled in {:.1} s after the change)", t0.elapsed().as_secs_f64());
-    rec::write(&p.root, &r)?;
-    Ok(())
+    before.links = before.exact.clone();
+    after.links = after_links;
+    "exact".into()
 }
 
 fn link_kind(l: &nodewise_core::db::Link) -> String {

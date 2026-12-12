@@ -161,29 +161,21 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
 
 fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
     crate::warm::yield_to_change(project);
+    // Who calls what (the scope, and what each result depends on) from rust-analyzer's links for the
+    // files as they are: the check is refused without them.
+    let current: Db;
+    let db = if !db.js && (!db.scip_ran || !db.scip_stale.is_empty()) {
+        let mut d = db.clone();
+        crate::index::exact(project, &mut d)?;
+        current = d;
+        &current
+    } else {
+        db
+    };
     let _lock = CheckLock::take(project);
     let mut records = check::load_records(project);
     let keys = Keys::new(project, db);
     let mut scope = check::scope(db, &records, nodes, all, &|id| keys.reach(id))?;
-        // Without the precise links (rust-analyzer's, still to come or stale), who calls what is known
-        // from names only, which can miss a caller: a change then checks every node of its crate and of
-        // the crates that use it. Wider, never narrower.
-        if !all && (!db.scip_ran || !db.scip_stale.is_empty()) {
-            let changed: BTreeSet<String> = scope
-                .why
-                .iter()
-                .filter(|(_, w)| ["body changed", "contract changed", "code it runs changed"].contains(&w.as_str()))
-                .filter_map(|(id, _)| db.node(id).map(|n| n.krate.clone()))
-                .collect();
-            if !changed.is_empty() {
-                let crates: BTreeSet<String> = db.files.iter().map(|f| f.krate.clone()).collect();
-                let users: BTreeSet<String> = crates.into_iter().filter(|k| crate_closure(project, db, k).iter().any(|c| changed.contains(c))).collect();
-                for n in db.nodes.iter().filter(|n| n.contract.is_some() && users.contains(&n.krate)) {
-                    scope.why.entry(n.id.clone()).or_insert_with(|| "in a crate the change reaches (the precise links are not built yet)".into());
-                }
-                scope.nodes = scope.why.keys().cloned().collect();
-            }
-        }
     if scope.nodes.is_empty() {
         return Ok((scope, vec![]));
     }
