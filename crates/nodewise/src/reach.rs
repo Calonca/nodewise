@@ -12,6 +12,9 @@ use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Kind, Node, hash_hex};
 use nodewise_core::rust::parse;
 
+/// The form of `reach.json`: another is read anew.
+const VERSION: u32 = 2;
+
 /// The longest a command waits for rust-analyzer's answers; what it has by then is kept.
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -52,11 +55,19 @@ struct File {
     /// What else is outside its items: `pub use`, macros' calls, `#![…]`.
     pub loose: String,
     impls: Vec<Impl>,
+    #[serde(default)]
+    inner: String,
+    /// What its `pub use` lines re-export: their users read it through this file.
+    #[serde(default)]
+    exports: BTreeSet<String>,
+    #[serde(default)]
+    exports_pending: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Graph {
-    env: String,
+    #[serde(default)]
+    version: u32,
     pub units: BTreeMap<String, Unit>,
     files: BTreeMap<String, File>,
     /// Units whose users' names may mean something else now.
@@ -75,6 +86,10 @@ pub struct Scan {
     impls: Vec<(Impl, Vec<Name>, Vec<Name>)>,
     pub uses: String,
     pub loose: String,
+    /// The file's `#![...]`.
+    inner: String,
+    /// The names its `pub use` lines re-export.
+    exports: Vec<Name>,
 }
 
 impl Scan {
@@ -94,7 +109,7 @@ pub fn unit_at(nodes: &[&Node], file: &str, byte: usize) -> String {
 
 pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
     let nodes: Vec<&Node> = nodes.iter().copied().filter(|n| !matches!(n.kind, Kind::Manifest | Kind::BuildScript)).collect();
-    let mut out = Scan { units: BTreeMap::new(), names: HashMap::new(), impls: vec![], uses: String::new(), loose: String::new() };
+    let mut out = Scan { units: BTreeMap::new(), names: HashMap::new(), impls: vec![], uses: String::new(), loose: String::new(), inner: String::new(), exports: vec![] };
     let mut texts: BTreeMap<&str, (String, String)> = BTreeMap::new();
     for n in &nodes {
         let text = src.get(n.span.start_byte..n.span.end_byte).unwrap_or("");
@@ -119,6 +134,9 @@ pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
         match kind {
             "lifetime" | "label" | "fragment_specifier" | "metavariable" => continue,
             "attribute_item" | "inner_attribute_item" => {
+                if kind == "inner_attribute_item" && outside {
+                    out.inner.push_str(&src[x.byte_range()]);
+                }
                 around.soft = true;
                 around.uses |= kind == "attribute_item";
             }
@@ -127,6 +145,9 @@ pub fn scan(src: &str, file: &str, nodes: &[&Node]) -> Scan {
                 let public = x.child(0).is_some_and(|c| c.kind() == "visibility_modifier");
                 let text = if public { &mut out.loose } else { &mut out.uses };
                 text.push_str(&src[x.byte_range()]);
+                if public {
+                    names_in(x, src, usize::MAX, &mut out.exports);
+                }
                 continue;
             }
             "mod_item" if outside => {
@@ -263,19 +284,38 @@ fn string_names(text: &str, attribute: bool) -> Vec<usize> {
     out
 }
 
+/// What a file's new text makes rust-analyzer read again, besides the items that changed.
+#[derive(Debug, Default, PartialEq)]
+struct Reread {
+    /// Its module and those below it (a private `use` or `mod` line).
+    module: bool,
+    /// All of its crate (`#![...]`).
+    krate: bool,
+    /// What uses what it defines or re-exports outside its items (`pub use`, a macro's call).
+    users: bool,
+}
+
+fn reread(old: &File, new: &Scan) -> Reread {
+    Reread { module: old.uses != new.uses, krate: old.inner != new.inner, users: old.loose != new.loose }
+}
+
 impl Graph {
     /// The graph of the files as they are, or why rust-analyzer could not give it.
-    pub fn now(project: &Project, db: &Db, env: &str) -> Result<Graph, String> {
+    pub fn now(project: &Project, db: &Db) -> Result<Graph, String> {
         let path = project.state_dir().join("reach.json");
-        let mut g: Graph = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        if g.env != env {
-            g = Graph { env: env.to_string(), ..Graph::default() };
-        }
+        let mut g = Graph::load(&std::fs::read(&path).unwrap_or_default());
         let r = g.update(project, db);
         let _ = std::fs::write(&path, serde_json::to_vec(&g).unwrap_or_default());
         r?;
         g.link(db);
         Ok(g)
+    }
+
+    /// The graph kept in `reach.json`. What the project's code names in it is the project's: a change of
+    /// its build files (`Cargo.lock`) or of the compiler keeps it (the tests' keys hold those).
+    fn load(bytes: &[u8]) -> Graph {
+        let g: Graph = serde_json::from_slice(bytes).unwrap_or_default();
+        if g.version != VERSION { Graph { version: VERSION, ..Graph::default() } } else { g }
     }
 
     fn update(&mut self, project: &Project, db: &Db) -> Result<(), String> {
@@ -288,13 +328,16 @@ impl Graph {
         let mut scans: HashMap<String, Scan> = HashMap::new();
         let known: BTreeSet<&str> = db.files.iter().map(|f| f.path.as_str()).collect();
         let first = self.files.is_empty();
-        // The modules whose names may mean something else: (crate, module), or a whole crate and its users.
+        // The modules whose names may mean something else: (crate, module); and crates.
         let mut modules: Vec<(&str, &str)> = vec![];
-        let mut whole = false;
+        let mut crates: BTreeSet<&str> = BTreeSet::new();
         let gone: Vec<String> = self.files.keys().filter(|f| !known.contains(f.as_str())).cloned().collect();
         for f in &gone {
-            whole = true;
-            self.files.remove(f);
+            // What used it is read again.
+            if let Some(old) = self.files.remove(f) {
+                self.moved.extend(old.exports);
+            }
+            self.moved.extend(self.units.iter().filter(|(_, u)| &u.file == f).map(|(id, _)| id.clone()));
             self.units.retain(|_, u| &u.file != f);
         }
         for f in &db.files {
@@ -313,11 +356,22 @@ impl Graph {
                 for o in old.impls.iter().filter(|o| !impls.iter().any(|i| i.hash == o.hash)) {
                     self.moved.extend(o.to.iter().cloned());
                 }
-                if old.uses != s.uses {
+                let r = reread(old, &s);
+                if r.module {
                     modules.push((&f.krate, &f.module));
                 }
-                whole |= old.loose != s.loose;
+                if r.krate {
+                    crates.insert(&f.krate);
+                }
+                if r.users {
+                    self.moved.insert(loose_id(&f.path));
+                    self.moved.extend(old.exports.iter().cloned());
+                }
             }
+            let (exports, exports_pending) = match &old {
+                Some(o) if o.loose == s.loose && !o.exports_pending => (o.exports.clone(), false),
+                _ => (BTreeSet::new(), true),
+            };
             let before: Vec<(String, Unit)> = self.units.iter().filter(|(_, u)| u.file == f.path).map(|(k, u)| (k.clone(), u.clone())).collect();
             for (id, u) in &before {
                 if s.units.get(id).is_none_or(|n| n.shape != u.shape) {
@@ -335,13 +389,13 @@ impl Graph {
                 }
                 self.units.insert(id.clone(), u);
             }
-            self.files.insert(f.path.clone(), File { hash: f.hash.clone(), uses: s.uses.clone(), loose: s.loose.clone(), impls });
+            self.files.insert(f.path.clone(), File { hash: f.hash.clone(), uses: s.uses.clone(), loose: s.loose.clone(), impls, inner: s.inner.clone(), exports, exports_pending });
             scans.insert(f.path.clone(), s);
         }
         if !first {
             for f in &db.files {
                 let below = modules.iter().any(|(k, m)| *k == f.krate && (m.is_empty() || f.module == *m || f.module.starts_with(&format!("{m}::"))));
-                if whole || below {
+                if below || crates.contains(f.krate.as_str()) {
                     self.pend(|u| u.file == f.path);
                     for i in &mut self.files.get_mut(&f.path).into_iter().flat_map(|x| &mut x.impls) {
                         i.pending = true;
@@ -349,8 +403,6 @@ impl Graph {
                 }
             }
         }
-        // One rust-analyzer could not tell may be one it had not loaded all of.
-        self.pend(|u| u.unknown);
         let started = Instant::now();
         loop {
             self.ask(project, db, &by_file, &mut scans, started)?;
@@ -394,7 +446,7 @@ impl Graph {
     /// Asks rust-analyzer about the pending units and headers.
     fn ask(&mut self, project: &Project, db: &Db, by_file: &HashMap<&str, Vec<&Node>>, scans: &mut HashMap<String, Scan>, started: Instant) -> Result<(), String> {
         let none = vec![];
-        let files: BTreeSet<String> = self.units.values().filter(|u| u.pending).map(|u| u.file.clone()).chain(self.files.iter().filter(|(_, f)| f.impls.iter().any(|i| i.pending)).map(|(p, _)| p.clone())).collect();
+        let files: BTreeSet<String> = self.units.values().filter(|u| u.pending).map(|u| u.file.clone()).chain(self.files.iter().filter(|(_, f)| f.exports_pending || f.impls.iter().any(|i| i.pending)).map(|(p, _)| p.clone())).collect();
         let total = files.len();
         let mut batch: Vec<(String, usize)> = vec![];
         let mut in_batch: Vec<String> = vec![];
@@ -409,6 +461,9 @@ impl Graph {
                 if self.files[f].impls.get(i).is_some_and(|x| x.pending) {
                     batch.extend(all.iter().map(|n| (f.clone(), n.0)));
                 }
+            }
+            if self.files[f].exports_pending {
+                batch.extend(s.exports.iter().map(|n| (f.clone(), n.0)));
             }
             in_batch.push(f.clone());
             if batch.len() < 4000 && k + 1 < total {
@@ -460,6 +515,12 @@ impl Graph {
                     }
                 }
                 let Some(file) = self.files.get_mut(&f) else { continue };
+                if file.exports_pending {
+                    file.exports_pending = false;
+                    file.exports = s.exports.iter().filter_map(|n| resolve(&f, n)).flatten().collect();
+                    // What uses them now may have used others before (those are in `moved` already).
+                    self.moved.extend(file.exports.iter().cloned());
+                }
                 for ((_, all, on), i) in s.impls.iter().zip(&mut file.impls).filter(|(_, i)| i.pending) {
                     i.pending = false;
                     i.to = all.iter().filter_map(|n| resolve(&f, n)).flatten().collect();
@@ -518,5 +579,45 @@ impl Graph {
             let loose = hash_hex(format!("{}{impls:?}", f.loose).as_bytes());
             (hash_hex(format!("{loose}{}", f.uses).as_bytes()), loose)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scanned(src: &str) -> (File, Scan) {
+        let read = nodewise_core::rust::read_file(src, "src/lib.rs", "a", "", &nodewise_core::config::Rules::default());
+        let s = scan(src, "src/lib.rs", &read.nodes.iter().collect::<Vec<_>>());
+        let f = File { uses: s.uses.clone(), loose: s.loose.clone(), inner: s.inner.clone(), ..File::default() };
+        (f, s)
+    }
+
+    const LIB: &str = "#![allow(dead_code)]\nuse std::fmt;\npub mod util;\npub use util::zero;\nthread_local! { static SEEN: u8 = 0; }\n\npub fn one() -> u8 {\n    1\n}\n";
+
+    fn reread_after(from: &str, to: &str) -> Reread {
+        let (old, _) = scanned(LIB);
+        let (_, new) = scanned(&LIB.replace(from, to));
+        reread(&old, &new)
+    }
+
+    #[test]
+    fn a_re_export_rereads_its_users_not_the_project() {
+        assert_eq!(reread_after("pub use util::zero;", "pub use util::{zero, two};"), Reread { users: true, ..Reread::default() });
+        assert_eq!(reread_after("static SEEN: u8 = 0;", "static SEEN: u8 = 1;"), Reread { users: true, ..Reread::default() });
+    }
+
+    #[test]
+    fn a_crate_attribute_rereads_its_crate_and_a_use_line_its_module() {
+        assert_eq!(reread_after("#![allow(dead_code)]", "#![allow(unused)]"), Reread { krate: true, users: true, ..Reread::default() });
+        assert_eq!(reread_after("use std::fmt;", "use std::fmt::Write;"), Reread { module: true, ..Reread::default() });
+        assert_eq!(reread_after("    1\n", "    2\n"), Reread::default());
+    }
+
+    #[test]
+    fn the_graph_outlives_a_change_of_the_build_files() {
+        let g = Graph { version: VERSION, units: [("a::one".to_string(), Unit::default())].into(), ..Graph::default() };
+        let kept = Graph::load(&serde_json::to_vec(&g).unwrap());
+        assert!(kept.units.contains_key("a::one"));
     }
 }

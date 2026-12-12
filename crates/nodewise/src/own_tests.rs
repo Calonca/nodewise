@@ -179,7 +179,7 @@ fn choose(project: &Project, db: &Db, ask: Ask, files: Option<&BTreeSet<String>>
     let rules = &project.rules.checks;
     crate::lsp::wait(project, Duration::from_secs(15))?;
     let env = env_key(project);
-    let graph = Graph::now(project, db, &env)?;
+    let graph = Graph::now(project, db)?;
     let found = crate::lsp::tests(project).map_err(|e| format!("rust-analyzer gave no answer: {e:#}"))?;
     let mut by_file: HashMap<&str, Vec<&Node>> = HashMap::new();
     for n in &db.nodes {
