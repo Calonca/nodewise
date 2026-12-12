@@ -196,10 +196,19 @@ pub fn exact(project: &Project, db: &mut Db) -> Result<()> {
     if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
         return Ok(());
     }
-    // A background run going: its answer, when it covers the files as they are.
+    // A background run going: its answer, when it covers the files as they are. A lock with no run
+    // alive is from one that died: nothing to wait for.
     let lock = project.state_dir().join("scip.lock");
+    let pid = project.state_dir().join("scip-bg.pid");
+    let going = || {
+        lock.exists()
+            && std::fs::read_to_string(&pid)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .is_some_and(crate::warm::alive)
+    };
     let until = Instant::now() + std::time::Duration::from_secs(600);
-    while lock.exists() && Instant::now() < until {
+    while going() && Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     take_scip(project, db)?;
