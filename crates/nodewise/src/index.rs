@@ -188,39 +188,35 @@ pub fn open_exact(project: &Project) -> Result<Db> {
     Ok(db)
 }
 
-/// Brings the index's links up to rust-analyzer's answer for every file as it is now: asked of the
-/// resident server for a few changed files, else from a run of `rust-analyzer scip` (one started in
-/// the background is waited for). The error ([`crate::lsp::refused`]) when rust-analyzer does not
-/// answer: the links are then never taken from names.
+/// Brings the index's links up to rust-analyzer's answer for every file as it is now, from the project's
+/// resident rust-analyzer, which follows the changed files: waited for while it loads, and never a second
+/// rust-analyzer beside it (`rust-analyzer scip` only when the resident one is turned off). The error
+/// ([`crate::lsp::refused`]) when rust-analyzer does not answer: the links are then never taken from names.
 pub fn exact(project: &Project, db: &mut Db) -> Result<()> {
     if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
         return Ok(());
     }
-    // A background run going: its answer, when it covers the files as they are. A lock with no run
-    // alive is from one that died: nothing to wait for.
-    let lock = project.state_dir().join("scip.lock");
-    let pid = project.state_dir().join("scip-bg.pid");
-    let going = || {
-        lock.exists()
-            && std::fs::read_to_string(&pid)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-                .is_some_and(crate::warm::alive)
-    };
-    let until = Instant::now() + std::time::Duration::from_secs(600);
-    while going() && Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    // A run of `rust-analyzer scip` an earlier nodewise left in the background: a second rust-analyzer
+    // beside the resident one, stopped and never waited for.
+    crate::warm::stop_background_scip(project);
     take_scip(project, db)?;
     if db.scip_ran && db.scip_stale.is_empty() {
         return Ok(());
     }
-    if db.scip_ran && crate::lsp::require(project).is_ok() && crate::lsp::refresh_stale_links(project, db) {
-        return Ok(());
+    if crate::lsp::disabled() {
+        // The resident one is turned off (`NODEWISE_NO_DAEMON`, nodewise's own unit tests): one run
+        // of `rust-analyzer scip` is then the only rust-analyzer.
+        scip_now(project, db)?;
+        db.merge_links();
+        return db.save(&db_path(project));
     }
-    scip_now(project, db)?;
-    db.merge_links();
-    db.save(&db_path(project))
+    crate::lsp::require(project)?;
+    if !db.scip_ran {
+        // No links from rust-analyzer yet: every file is asked about.
+        db.scip_links.clear();
+        db.scip_stale = db.files.iter().map(|f| f.path.clone()).collect();
+    }
+    crate::lsp::refresh_stale_links(project, db)
 }
 
 /// Runs `rust-analyzer scip` now and takes its links into `db` (kept where a background run keeps
@@ -242,84 +238,6 @@ fn scip_now(project: &Project, db: &mut Db) -> Result<()> {
     db.scip_stale.clear();
     db.scip_ran = true;
     Ok(())
-}
-
-/// Starts the language server in the background (`nodewise index --background-scip`), unless a run is
-/// going: its links come in at the next command that opens the database.
-pub fn refresh_links_later(project: &Project) {
-    if read_only() || crate::ecma::is_js(project) || project.state_dir().join("scip.lock").exists() {
-        return;
-    }
-    // One started a moment ago may not hold the lock yet: never two of the same run.
-    let pid_file = project.state_dir().join("scip-bg.pid");
-    if std::fs::read_to_string(&pid_file)
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .is_some_and(crate::warm::alive)
-    {
-        return;
-    }
-    let Ok(me) = std::env::current_exe() else { return };
-    use std::os::unix::process::CommandExt;
-    let child = std::process::Command::new(me)
-        .args(["--project", &project.root.to_string_lossy(), "index", "--background-scip"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn();
-    // Its group, for a change to stop it: it holds a big slot of the queue the change's build needs.
-    if let Ok(c) = child {
-        let _ = std::fs::write(&pid_file, c.id().to_string());
-    }
-}
-
-/// The background run: the language server over the files as they are, into `.nodewise/scip.json`.
-pub fn background_scip(project: &Project) -> Result<()> {
-    let lock = project.state_dir().join("scip.lock");
-    std::fs::create_dir_all(project.state_dir())?;
-    if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_err() {
-        // Another run is going; a lock older than ten minutes is from a run that died.
-        let old = lock
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|e| e.as_secs() > 600);
-        if !old {
-            return Ok(());
-        }
-    }
-    let result = (|| -> Result<()> {
-        // Files changed while it ran (the next change came): once more, so the links end current.
-        for _ in 0..5 {
-            let files = source_files(project)?;
-            let db = build_names(project, &files)?;
-            let links = run_scip(project, &db)?;
-            let hashes: BTreeMap<String, String> =
-                db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
-            let stamp = format!("{:?}", std::time::SystemTime::now());
-            let tmp = scip_file(project).with_extension("json.tmp");
-            std::fs::write(
-                &tmp,
-                serde_json::to_vec(&serde_json::json!({"stamp": stamp, "hashes": hashes, "links": links}))?,
-            )?;
-            std::fs::rename(&tmp, scip_file(project))?;
-            let now = source_files(project)?;
-            let same = now.len() == hashes.len()
-                && now.iter().all(|f| {
-                    std::fs::read(project.root.join(&f.rel))
-                        .is_ok_and(|b| hashes.get(&f.rel) == Some(&hash_hex(&b)))
-                });
-            if same {
-                break;
-            }
-        }
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(&lock);
-    let _ = std::fs::remove_file(project.state_dir().join("scip-bg.pid"));
-    result
 }
 
 /// Takes in the links of a finished background run: for the files that are as it read them.
@@ -361,11 +279,9 @@ fn open_after_inner(project: &Project, why: &str) -> Result<Db> {
     let path = db_path(project);
     let files = source_files(project)?;
     let Some(mut db) = Db::load(&path)? else {
-        // From syntax alone (well under a second); rust-analyzer's precise links come in the
-        // background, and until they do a change checks its whole crate and the crates using it.
-        let db = build(project, &files, false)?;
-        refresh_links_later(project);
-        return Ok(db);
+        // From syntax alone (well under a second); rust-analyzer's links come in when a command
+        // needs them ([`exact`]).
+        return build(project, &files, false);
     };
     let mut changed = vec![];
     let known: HashMap<&str, &str> = db.files.iter().map(|f| (f.path.as_str(), f.hash.as_str())).collect();
@@ -565,23 +481,22 @@ fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
     Ok(db)
 }
 
-/// `nodewise index`: every file read again with tree-sitter at once, the links of the last language
-/// server run kept for the files it read as they are, and a new run started in the background.
+/// `nodewise index`: every file read again with tree-sitter at once, the links rust-analyzer gave kept
+/// for the files that are as it read them; the rest come in when a command needs them ([`exact`]).
 pub fn index_now(project: &Project) -> Result<Db> {
     let files = source_files(project)?;
     let mut db = build_names(project, &files)?;
     take_scip(project, &mut db)?;
     db.save(&db_path(project))?;
-    refresh_links_later(project);
     Ok(db)
 }
 
-/// Reads every file (reusing cached parses for unchanged files). With `scip`, also runs rust-analyzer for
-/// links, and fails when it does not answer.
+/// Reads every file (reusing cached parses for unchanged files). With `scip`, also takes rust-analyzer's
+/// links for every file ([`exact`]), and fails when it does not answer.
 pub fn build(project: &Project, files: &[SourceFile], scip: bool) -> Result<Db> {
     let mut db = build_names(project, files)?;
     if scip {
-        scip_now(project, &mut db)?;
+        exact(project, &mut db)?;
     }
     db.merge_links();
     db.save(&db_path(project))?;

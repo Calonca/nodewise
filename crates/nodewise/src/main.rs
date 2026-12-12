@@ -83,17 +83,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Rebuild the database from the files (tree-sitter, then rust-analyzer's SCIP index).
+    /// Rebuild the database from the files (tree-sitter, then rust-analyzer's links).
     Index {
         /// Skip the language server: links from names only.
         #[arg(long)]
         names_only: bool,
-        /// Wait for the language server's links (it runs in the background otherwise).
+        /// Also take rust-analyzer's links for every file now (else the next command that needs them does).
         #[arg(long)]
         wait: bool,
-        /// The background run itself (started by nodewise).
-        #[arg(long, hide = true)]
-        background_scip: bool,
     },
     /// List the nodes.
     Nodes {
@@ -585,11 +582,6 @@ fn after_script(changes: &[edit::Change]) -> Result<()> {
             &format!("check: none needed ({} changes no code that runs)", ops.join(", ")),
         ));
     }
-    // rust-analyzer's links follow the change in the background, for the next one: after the
-    // verdict, never holding the queue its build needs.
-    if let Ok(p) = Project::find(AFTER_CHANGE.get().and_then(|(r, _)| r.clone()).as_deref()) {
-        index::refresh_links_later(&p);
-    }
     Ok(())
 }
 
@@ -935,11 +927,8 @@ fn run(cli: Cli) -> Result<()> {
     let _ = AFTER_CHANGE.set((cli.project.clone(), cli.no_check));
     match &cli.command {
         Command::Sessions(cmd) => sessions_cmd::run(cmd, cli.json)?,
-        Command::Index { names_only, wait, background_scip } => {
+        Command::Index { names_only, wait } => {
             let p = project(&cli)?;
-            if *background_scip {
-                return index::background_scip(&p);
-            }
             let t0 = std::time::Instant::now();
             let files = index::source_files(&p)?;
             let db = if *wait {

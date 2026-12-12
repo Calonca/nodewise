@@ -167,7 +167,8 @@ pub fn require(project: &Project) -> Result<()> {
     startable(project).map_err(|why| refused(&why))?;
     let until = Instant::now() + ready_limit();
     let starting = project.state_dir().join("ra.starting");
-    let mut said = false;
+    let started = Instant::now();
+    let mut said = Duration::ZERO;
     loop {
         if is_ready(project) {
             return Ok(());
@@ -201,9 +202,14 @@ pub fn require(project: &Project) -> Result<()> {
                 format!("it did not start within {secs} s")
             }));
         }
-        if !said {
+        // A line when the wait starts, then one every 15 s: a load can take minutes.
+        let waited = started.elapsed();
+        if said.is_zero() {
             eprintln!("nodewise: waiting for rust-analyzer to load the project");
-            said = true;
+            said = Duration::from_millis(1);
+        } else if waited >= said + Duration::from_secs(15) {
+            eprintln!("nodewise: rust-analyzer still loading the project ({} s)", waited.as_secs());
+            said = waited;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -498,23 +504,14 @@ pub fn exact_callers_for(
     Ok(out)
 }
 
-/// Refreshes `db.scip_links` incrementally for `db.scip_stale` files using the warm LSP daemon,
-/// clearing `db.scip_stale` when successful. Returns `true` if the links are now current.
-pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
-    if disabled() {
-        return false;
-    }
+/// Brings `db.scip_links` up to the resident rust-analyzer's answer for the files in `db.scip_stale` (all of
+/// them when it never answered), whatever their number: it was given the files as they are (didChange). The
+/// error ([`refused`]) when it cannot be asked or does not answer.
+pub fn refresh_stale_links(project: &Project, db: &mut Db) -> Result<()> {
     if db.scip_ran && db.scip_stale.is_empty() {
-        return true;
+        return Ok(());
     }
-    if !is_ready(project) {
-        return false;
-    }
-    // Only use incremental LSP refresh when SCIP has already run at least once and the stale set
-    // is modest; otherwise a full SCIP run covers all 800+ nodes faster than 800 individual queries.
-    if !db.scip_ran || db.scip_stale.len() > 25 {
-        return false;
-    }
+    require(project)?;
     let stale_files: BTreeSet<String> = db.scip_stale.clone();
     // Collect all words appearing in stale files so we catch any new call from a stale file to
     // any node in the project.
@@ -554,11 +551,6 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
             targets.push(idx);
         }
     }
-    // Safety bound: if too many targets (e.g. a huge rename across 25 files touching common words),
-    // don't stall; let caller fall back or run SCIP.
-    if targets.len() > 250 {
-        return false;
-    }
     let queries: Vec<(String, usize, usize)> = targets
         .iter()
         .map(|&i| {
@@ -566,9 +558,7 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
             (n.file.clone(), n.name_at.0, n.name_at.1)
         })
         .collect();
-    let Ok(all_refs) = batch_references(project, &queries) else {
-        return false;
-    };
+    let all_refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
     let queried_ids: BTreeSet<String> = targets.iter().map(|&i| db.nodes[i].id.clone()).collect();
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, n) in db.nodes.iter().enumerate() {
@@ -605,9 +595,9 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
         db.scip_hashes.insert(f.path.clone(), f.hash.clone());
     }
     db.scip_stale.clear();
+    db.scip_ran = true;
     db.merge_links();
-    let _ = db.save(&crate::index::db_path(project));
-    true
+    db.save(&crate::index::db_path(project))
 }
 
 /// The exact links of some nodes (who uses them and what they use), from the project's rust-analyzer

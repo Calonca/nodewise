@@ -154,14 +154,7 @@ pub fn yield_to_change(project: &Project) {
             crate::timing::part("warm-up stop", || stop_group(pid));
         }
     }
-    let scip = project.state_dir().join("scip-bg.pid");
-    if let Some(pid) = std::fs::read_to_string(&scip).ok().and_then(|s| s.trim().parse::<u64>().ok()) {
-        let _ = std::fs::remove_file(&scip);
-        if alive(pid) {
-            crate::timing::part("warm-up stop", || stop_group(pid));
-            let _ = std::fs::remove_file(project.state_dir().join("scip.lock"));
-        }
-    }
+    stop_background_scip(project);
     let file = project.state_dir().join("warm-checks.pid");
     let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<u64>().ok()) else {
         return;
@@ -171,6 +164,19 @@ pub fn yield_to_change(project: &Project) {
         return;
     }
     crate::timing::part("warm-up stop", || stop_group(pid));
+}
+
+/// Stops a background `rust-analyzer scip` run an earlier nodewise started (`.nodewise/scip-bg.pid`):
+/// nodewise starts none now, and one left running is a second rust-analyzer beside the resident one.
+pub fn stop_background_scip(project: &Project) {
+    let scip = project.state_dir().join("scip-bg.pid");
+    if let Some(pid) = std::fs::read_to_string(&scip).ok().and_then(|s| s.trim().parse::<u64>().ok()) {
+        let _ = std::fs::remove_file(&scip);
+        if alive(pid) {
+            crate::timing::part("warm-up stop", || stop_group(pid));
+        }
+    }
+    let _ = std::fs::remove_file(project.state_dir().join("scip.lock"));
 }
 
 /// After a change whose verdict passed: `cargo build` of the workspace in the background, in the
