@@ -1762,7 +1762,7 @@ mod tests {
         unsafe { std::env::set_var("NODEWISE_RUST_ANALYZER", root.join("no-rust-analyzer")) };
         let res = node_remove(&p, &db, &["f".into()], false);
         unsafe { std::env::remove_var("NODEWISE_RUST_ANALYZER") };
-        let err = res.err().expect("removed without rust-analyzer's answer");
+        let err = res.expect_err("removed without rust-analyzer's answer");
         assert!(format!("{err:#}").contains("rust-analyzer did not answer"), "{err:#}");
         assert_eq!(std::fs::read_to_string(root.join("crates/a/src/lib.rs")).unwrap(), lib);
     }
