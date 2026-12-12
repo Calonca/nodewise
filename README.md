@@ -43,6 +43,12 @@ Rust projects need rust-analyzer: install it with `rustup component add rust-ana
 it. nodewise waits while it loads a project (at most `NODEWISE_RA_WAIT_SECS`, 300 s by default), and when
 it does not answer, the command does nothing and says so: nodewise never guesses links from names.
 
+One rust-analyzer runs per project: nodewise starts it with the first command and keeps it loaded while
+it is in use (it stops after 300 s idle, `NODEWISE_DAEMON_IDLE_SECS`). It is told of every changed file,
+so a change asks it only about what changed and never starts a second one. With `NODEWISE_NO_DAEMON=1`
+none stays loaded: the index's links then come from one `rust-analyzer scip` run, and what needs the
+loaded one (the tests a change reaches, renames) is refused.
+
 ## Quick start
 
 In a Rust project (a Cargo workspace or a single crate):
@@ -79,8 +85,8 @@ The script is applied in full or not at all, then the checks it reaches run and 
 printed. `nodewise api` lists every operation a script can call, and `nodewise undo` puts back the
 files the last script wrote.
 
-nodewise builds dependencies, runs the first checks and asks rust-analyzer for exact links in the
-background, so later commands answer sooner.
+nodewise builds dependencies and runs the first checks in the background, so later commands answer
+sooner.
 
 nodewise builds in the project's `.nodewise/`, so each git worktree has its own builds. To put them
 elsewhere, name a folder in `nodewise.toml`, or in the variable `NODEWISE_TARGET_DIR`, which wins:

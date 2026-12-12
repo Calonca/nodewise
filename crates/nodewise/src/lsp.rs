@@ -167,7 +167,8 @@ pub fn require(project: &Project) -> Result<()> {
     startable(project).map_err(|why| refused(&why))?;
     let until = Instant::now() + ready_limit();
     let starting = project.state_dir().join("ra.starting");
-    let mut said = false;
+    let started = Instant::now();
+    let mut said = Duration::ZERO;
     loop {
         if is_ready(project) {
             return Ok(());
@@ -201,9 +202,14 @@ pub fn require(project: &Project) -> Result<()> {
                 format!("it did not start within {secs} s")
             }));
         }
-        if !said {
+        // A line when the wait starts, then one every 15 s: a load can take minutes.
+        let waited = started.elapsed();
+        if said.is_zero() {
             eprintln!("nodewise: waiting for rust-analyzer to load the project");
-            said = true;
+            said = Duration::from_millis(1);
+        } else if waited >= said + Duration::from_secs(15) {
+            eprintln!("nodewise: rust-analyzer still loading the project ({} s)", waited.as_secs());
+            said = waited;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -498,23 +504,14 @@ pub fn exact_callers_for(
     Ok(out)
 }
 
-/// Refreshes `db.scip_links` incrementally for `db.scip_stale` files using the warm LSP daemon,
-/// clearing `db.scip_stale` when successful. Returns `true` if the links are now current.
-pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
-    if disabled() {
-        return false;
-    }
+/// Brings `db.scip_links` up to the resident rust-analyzer's answer for the files in `db.scip_stale` (all of
+/// them when it never answered), whatever their number: it was given the files as they are (didChange). The
+/// error ([`refused`]) when it cannot be asked or does not answer.
+pub fn refresh_stale_links(project: &Project, db: &mut Db) -> Result<()> {
     if db.scip_ran && db.scip_stale.is_empty() {
-        return true;
+        return Ok(());
     }
-    if !is_ready(project) {
-        return false;
-    }
-    // Only use incremental LSP refresh when SCIP has already run at least once and the stale set
-    // is modest; otherwise a full SCIP run covers all 800+ nodes faster than 800 individual queries.
-    if !db.scip_ran || db.scip_stale.len() > 25 {
-        return false;
-    }
+    require(project)?;
     let stale_files: BTreeSet<String> = db.scip_stale.clone();
     // Collect all words appearing in stale files so we catch any new call from a stale file to
     // any node in the project.
@@ -528,6 +525,7 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
             }
         }
     }
+    with_renamed(project, db, &mut stale_words);
     // Nodes that previously had a link from or to a stale file.
     let stale_node_ids: BTreeSet<&str> =
         db.nodes.iter().filter(|n| stale_files.contains(&n.file)).map(|n| n.id.as_str()).collect();
@@ -554,60 +552,23 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> bool {
             targets.push(idx);
         }
     }
-    // Safety bound: if too many targets (e.g. a huge rename across 25 files touching common words),
-    // don't stall; let caller fall back or run SCIP.
-    if targets.len() > 250 {
-        return false;
-    }
-    let queries: Vec<(String, usize, usize)> = targets
-        .iter()
-        .map(|&i| {
-            let n = &db.nodes[i];
-            (n.file.clone(), n.name_at.0, n.name_at.1)
-        })
-        .collect();
-    let Ok(all_refs) = batch_references(project, &queries) else {
-        return false;
-    };
+    let all_refs = references_of(project, db, &targets)?;
     let queried_ids: BTreeSet<String> = targets.iter().map(|&i| db.nodes[i].id.clone()).collect();
-    let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, n) in db.nodes.iter().enumerate() {
-        by_file.entry(n.file.as_str()).or_default().push(i);
-    }
     let mut new_links: BTreeSet<Link> = db
         .scip_links
         .iter()
         .filter(|l| !queried_ids.contains(&l.to) && !stale_node_ids.contains(l.from.as_str()))
         .cloned()
         .collect();
-    for (&target_idx, occs) in targets.iter().zip(&all_refs) {
-        let to = &db.nodes[target_idx];
-        let kind = match to.kind {
-            Kind::Function | Kind::Method | Kind::Component | Kind::Test => LinkKind::Calls,
-            Kind::Type | Kind::Constant | Kind::Manifest | Kind::BuildScript | Kind::Macro => LinkKind::Uses,
-        };
-        for (file, start_byte, _) in occs {
-            let Some(here) = by_file.get(file.as_str()) else { continue };
-            let from = here
-                .iter()
-                .map(|&i| &db.nodes[i])
-                .filter(|n| n.span.start_byte <= *start_byte && *start_byte < n.span.end_byte)
-                .min_by_key(|n| n.span.end_byte - n.span.start_byte);
-            let Some(from) = from else { continue };
-            if from.id == to.id {
-                continue;
-            }
-            new_links.insert(Link { from: from.id.clone(), to: to.id.clone(), kind });
-        }
-    }
+    new_links.extend(reference_links(project, db, &targets, &all_refs));
     db.scip_links = new_links.into_iter().collect();
     for f in &db.files {
         db.scip_hashes.insert(f.path.clone(), f.hash.clone());
     }
     db.scip_stale.clear();
+    db.scip_ran = true;
     db.merge_links();
-    let _ = db.save(&crate::index::db_path(project));
-    true
+    db.save(&crate::index::db_path(project))
 }
 
 /// The exact links of some nodes (who uses them and what they use), from the project's rust-analyzer
@@ -629,6 +590,7 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Res
                 .map(str::to_string),
         );
     }
+    with_renamed(project, db, &mut words);
     let targets: Vec<usize> = db
         .nodes
         .iter()
@@ -637,23 +599,116 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Res
         .filter(|(_, n)| ids.contains(&n.id) || words.contains(n.name.rsplit('.').next().unwrap_or(&n.name)))
         .map(|(i, _)| i)
         .collect();
+    let refs = references_of(project, db, &targets)?;
+    Ok(reference_links(project, db, &targets, &refs)
+        .into_iter()
+        .filter(|l| ids.contains(&l.from) || ids.contains(&l.to))
+        .collect())
+}
+
+/// A place rust-analyzer found a name: the file, and the name's first byte and the byte after it.
+type Occurrence = (String, usize, usize);
+
+/// Every place rust-analyzer finds each target node used, as `rust-analyzer scip` gives them. A
+/// `references` request looks for the item's own name, so a use through a new name (`use a::b as c`,
+/// `pub use a::b as c`) comes only as the `use` line: each place the new name is written is then asked
+/// where it leads (`textDocument/definition`), and kept when it leads to the target; and so on for a name
+/// given to that one.
+fn references_of(project: &Project, db: &Db, targets: &[usize]) -> Result<Vec<Vec<Occurrence>>> {
     let queries: Vec<(String, usize, usize)> = targets
         .iter()
         .map(|&i| (db.nodes[i].file.clone(), db.nodes[i].name_at.0, db.nodes[i].name_at.1))
         .collect();
-    let refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
+    let mut refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
+    let mut sources = Sources::new(project);
+    let mut searched = BTreeSet::new();
+    let mut pending = vec![];
+    for (t, occs) in refs.iter().enumerate() {
+        renames_in(&mut sources, &mut searched, t, occs, &mut pending);
+    }
+    while !pending.is_empty() {
+        // Each place a new name is written, asked where it leads: a use of the target when it leads
+        // to the target's own name.
+        let mut places: Vec<(usize, String, usize, usize)> = vec![];
+        for (t, name) in &pending {
+            for f in db.files.iter().filter(|f| f.path.ends_with(".rs")) {
+                let Some(src) = sources.text(&f.path) else { continue };
+                for at in word_places(src, name) {
+                    places.push((*t, f.path.clone(), at, at + name.len()));
+                }
+            }
+        }
+        let answers = definitions(project, places.iter().map(|(_, f, at, _)| (f.clone(), *at)).collect())
+            .map_err(|e| refused(&format!("{e:#}")))?;
+        let mut found: Vec<Vec<Occurrence>> = vec![vec![]; refs.len()];
+        for ((t, file, at, end), leads) in places.into_iter().zip(answers) {
+            let n = &db.nodes[targets[t]];
+            let Some(name) = sources.byte_at(&n.file, n.name_at) else { continue };
+            if leads.iter().any(|(f, b)| *f == n.file && *b == name) {
+                found[t].push((file, at, end));
+            }
+        }
+        let mut next = vec![];
+        for (t, occs) in found.into_iter().enumerate() {
+            renames_in(&mut sources, &mut searched, t, &occs, &mut next);
+            refs[t].extend(occs);
+        }
+        pending = next;
+    }
+    Ok(refs)
+}
+
+/// The new names that the `use ... as` lines holding the occurrences give the target (its place in the
+/// list), each searched for once.
+fn renames_in(
+    sources: &mut Sources,
+    searched: &mut BTreeSet<(usize, String)>,
+    t: usize,
+    occs: &[Occurrence],
+    out: &mut Vec<(usize, String)>,
+) {
+    for (file, at, end) in occs {
+        let Some(name) = sources.renamed_at(file, *at, *end) else { continue };
+        if searched.insert((t, name.clone())) {
+            out.push((t, name));
+        }
+    }
+}
+
+/// Where `name` is written in `src` as a whole word: its first bytes.
+fn word_places(src: &str, name: &str) -> Vec<usize> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    src.match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            !src[..at].chars().next_back().is_some_and(word)
+                && !src[at + name.len()..].chars().next().is_some_and(word)
+        })
+        .collect()
+}
+
+/// The links the occurrences make: from the smallest node each is in, to its target. Not a use, as
+/// `rust-analyzer scip` has it: the `Self` keyword, and another node's own name (a trait method's
+/// implementation, which a `references` request gives with the method's uses).
+fn reference_links(
+    project: &Project,
+    db: &Db,
+    targets: &[usize],
+    refs: &[Vec<Occurrence>],
+) -> BTreeSet<Link> {
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, n) in db.nodes.iter().enumerate() {
         by_file.entry(n.file.as_str()).or_default().push(i);
     }
+    let mut texts = Sources::new(project);
     let mut out = BTreeSet::new();
-    for (&t, occs) in targets.iter().zip(&refs) {
+    for (&t, occs) in targets.iter().zip(refs) {
         let to = &db.nodes[t];
         let kind = match to.kind {
             Kind::Function | Kind::Method | Kind::Component | Kind::Test => LinkKind::Calls,
             _ => LinkKind::Uses,
         };
-        for (file, at, _) in occs {
+        for (file, at, end) in occs {
             let Some(here) = by_file.get(file.as_str()) else { continue };
             let from = here
                 .iter()
@@ -661,12 +716,130 @@ pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Res
                 .filter(|n| n.span.start_byte <= *at && *at < n.span.end_byte)
                 .min_by_key(|n| n.span.end_byte - n.span.start_byte);
             let Some(from) = from else { continue };
-            if from.id != to.id && (ids.contains(&from.id) || ids.contains(&to.id)) {
-                out.insert(Link { from: from.id.clone(), to: to.id.clone(), kind });
+            if from.id == to.id {
+                continue;
             }
+            let Some(src) = texts.text(file) else { continue };
+            let word = src.get(*at..*end).unwrap_or("");
+            if word == "Self" {
+                continue;
+            }
+            if word == from.name.rsplit('.').next().unwrap_or(&from.name) {
+                let line_start = src[..*at].rfind('\n').map_or(0, |i| i + 1);
+                if (src[..*at].matches('\n').count() + 1, *at - line_start) == from.name_at {
+                    continue;
+                }
+            }
+            out.insert(Link { from: from.id.clone(), to: to.id.clone(), kind });
         }
     }
-    Ok(out)
+    out
+}
+
+/// Adds to `words` the names that a `use ... as` anywhere in the project gives a new name in `words`
+/// (`number`, for `format_number` after `pub use print::number as format_number`), until none is new:
+/// code that names only the new name uses the item.
+fn with_renamed(project: &Project, db: &Db, words: &mut BTreeSet<String>) {
+    let mut renames: Vec<(String, String)> = vec![];
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+        return;
+    }
+    for f in db.files.iter().filter(|f| f.path.ends_with(".rs")) {
+        let Ok(src) = std::fs::read_to_string(project.root.join(&f.path)) else { continue };
+        if !(src.contains("use ") && src.contains(" as ")) {
+            continue;
+        }
+        let Some(tree) = parser.parse(&src, None) else { continue };
+        let mut stack = vec![tree.root_node()];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "use_as_clause" {
+                if let (Some(path), Some(alias)) =
+                    (n.child_by_field_name("path"), n.child_by_field_name("alias"))
+                {
+                    let old = path.utf8_text(src.as_bytes()).unwrap_or("").rsplit("::").next().unwrap_or("");
+                    let new = alias.utf8_text(src.as_bytes()).unwrap_or("");
+                    renames.push((new.to_string(), old.to_string()));
+                }
+                continue;
+            }
+            let mut c = n.walk();
+            stack.extend(n.children(&mut c));
+        }
+    }
+    loop {
+        let before = words.len();
+        for (new, old) in &renames {
+            if words.contains(new) {
+                words.insert(old.clone());
+            }
+        }
+        if words.len() == before {
+            break;
+        }
+    }
+}
+
+/// The project's files, each read (and parsed, when needed) once.
+struct Sources<'a> {
+    root: &'a Path,
+    files: HashMap<String, Option<(String, Option<tree_sitter::Tree>)>>,
+}
+
+impl<'a> Sources<'a> {
+    fn new(project: &'a Project) -> Self {
+        Sources { root: &project.root, files: HashMap::new() }
+    }
+
+    fn entry(&mut self, file: &str) -> Option<&mut (String, Option<tree_sitter::Tree>)> {
+        let root = self.root;
+        self.files
+            .entry(file.to_string())
+            .or_insert_with(|| std::fs::read_to_string(root.join(file)).ok().map(|t| (t, None)))
+            .as_mut()
+    }
+
+    fn text(&mut self, file: &str) -> Option<&str> {
+        Some(self.entry(file)?.0.as_str())
+    }
+
+    /// The new name when the occurrence `at..end` ends the path of a `use ... as <name>`.
+    fn renamed_at(&mut self, file: &str, at: usize, end: usize) -> Option<String> {
+        let (src, tree) = self.entry(file)?;
+        // Most occurrences are no import: the text after them says so before any parse.
+        let rest = src.get(end..)?.trim_start().strip_prefix("as")?;
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        if tree.is_none() {
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
+            *tree = parser.parse(src.as_str(), None);
+        }
+        let mut node = tree.as_ref()?.root_node().descendant_for_byte_range(at, end)?;
+        loop {
+            let parent = node.parent()?;
+            if parent.kind() == "use_as_clause" {
+                let path = parent.child_by_field_name("path")?;
+                let alias = parent.child_by_field_name("alias")?;
+                if path.end_byte() != end {
+                    return None;
+                }
+                return Some(alias.utf8_text(src.as_bytes()).ok()?.to_string());
+            }
+            if !matches!(parent.kind(), "scoped_identifier" | "identifier") {
+                return None;
+            }
+            node = parent;
+        }
+    }
+
+    /// The byte a name starts at, from its line (from 1) and column.
+    fn byte_at(&mut self, file: &str, (line, col): (usize, usize)) -> Option<usize> {
+        let src = self.text(file)?;
+        let start: usize = src.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
+        Some(start + col)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
