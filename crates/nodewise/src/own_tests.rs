@@ -172,7 +172,6 @@ struct Choice {
     unchanged: usize,
     apart: usize,
     unknown: usize,
-    failing: Vec<String>,
     reached: BTreeSet<String>,
 }
 
@@ -196,7 +195,7 @@ fn choose(project: &Project, db: &Db, ask: Ask, files: Option<&BTreeSet<String>>
     tests.dedup_by(|a, b| (&a.found.package, &a.found.path, &a.found.target, &a.at) == (&b.found.package, &b.found.path, &b.found.target, &b.at));
     let keys = Keys::new(project, db, &graph, packages, &env);
     let changed = files.map(|files| changed(project, db, files, &rec.owed, packages));
-    let mut c = Choice { tests: vec![], keys: vec![], run: BTreeSet::new(), unchanged: 0, apart: 0, unknown: 0, failing: vec![], reached: reached.clone() };
+    let mut c = Choice { tests: vec![], keys: vec![], run: BTreeSet::new(), unchanged: 0, apart: 0, unknown: 0, reached: reached.clone() };
     for (i, t) in tests.iter().enumerate() {
         let seen = graph.from(&t.at);
         let package = packages.iter().find(|p| p.name == t.found.package);
@@ -207,28 +206,48 @@ fn choose(project: &Project, db: &Db, ask: Ask, files: Option<&BTreeSet<String>>
         let last = rec.tests.get(&t.id());
         let same = !unknown && last.is_some_and(|l| l.key == key);
         c.keys.push(key);
-        match ask {
-            Ask::Fresh => {
+        let touched = || changed.as_ref().is_some_and(|c| c.reaches(&seen, &graph, packages, package));
+        match pick(ask, same, last.map(|l| l.passed), unknown, reached.contains(&t.found.package), touched) {
+            Pick::Run => {
                 c.run.insert(i);
             }
-            _ if same && last.is_some_and(|l| l.passed) => c.unchanged += 1,
-            Ask::All => {
-                c.run.insert(i);
-            }
-            // It failed, and this change can neither fix nor break it.
-            _ if same => c.failing.push(t.found.path.clone()),
-            _ if unknown && reached.contains(&t.found.package) => {
+            Pick::Unknown => {
                 c.run.insert(i);
                 c.unknown += 1;
             }
-            _ if !unknown && (last.is_some() || changed.as_ref().is_some_and(|c| c.reaches(&seen, &graph, packages, package))) => {
-                c.run.insert(i);
-            }
-            _ => c.apart += 1,
+            Pick::Unchanged => c.unchanged += 1,
+            Pick::Apart => c.apart += 1,
         }
     }
     c.tests = tests;
     Ok(c)
+}
+
+/// What becomes of a test.
+#[derive(Debug, PartialEq)]
+enum Pick {
+    Run,
+    /// Run: what it reaches is not all known.
+    Unknown,
+    /// Not run: it passed, and nothing it reaches changed since.
+    Unchanged,
+    /// Not run: the change does not reach it.
+    Apart,
+}
+
+/// Whether a test runs. `same`: what it reaches is as at its last run; `last`: whether that run passed;
+/// `reached`: the change reaches its package; `touched`: the change reaches the test.
+fn pick(ask: Ask, same: bool, last: Option<bool>, unknown: bool, reached: bool, touched: impl Fn() -> bool) -> Pick {
+    match ask {
+        Ask::Fresh => Pick::Run,
+        _ if same && last == Some(true) => Pick::Unchanged,
+        // A test that failed runs until it passes: a failure is never taken from the record.
+        Ask::All => Pick::Run,
+        _ if same => Pick::Run,
+        _ if unknown && reached => Pick::Unknown,
+        _ if !unknown && (last.is_some() || touched()) => Pick::Run,
+        _ => Pick::Apart,
+    }
 }
 
 fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: &mut Records) -> (Vec<CheckResult>, Option<String>) {
@@ -287,7 +306,7 @@ fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: 
             why.push(format!("{n} {text}"));
         }
     }
-    let mut line = format!("tests: {ran} run, {} skipped", c.unchanged + c.apart + c.failing.len() + ignored);
+    let mut line = format!("tests: {ran} run, {} skipped", c.unchanged + c.apart + ignored);
     if !why.is_empty() {
         line.push_str(&format!(" ({})", why.join(", ")));
     }
@@ -296,9 +315,6 @@ fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: 
     }
     if absent > 0 {
         line.push_str(&format!("; {absent} gave no result"));
-    }
-    if !c.failing.is_empty() {
-        line.push_str(&format!("; failing from before, not reached by this change: {}", c.failing.join(", ")));
     }
     (results, Some(line))
 }
@@ -600,4 +616,26 @@ fn env_key(project: &Project) -> String {
         h.update(content(&project.root.join(f)).as_bytes());
     }
     h.finalize().to_hex().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_that_failed_runs_again_though_nothing_it_reaches_changed() {
+        let change = Ask::Change(&[]);
+        assert_eq!(pick(change, true, Some(false), false, true, || false), Pick::Run);
+        assert_eq!(pick(change, true, Some(false), false, false, || false), Pick::Run);
+        assert_eq!(pick(Ask::All, true, Some(false), false, true, || false), Pick::Run);
+    }
+
+    #[test]
+    fn only_a_test_that_passed_is_skipped_as_unchanged() {
+        let change = Ask::Change(&[]);
+        assert_eq!(pick(change, true, Some(true), false, true, || true), Pick::Unchanged);
+        assert_eq!(pick(Ask::All, true, Some(true), false, true, || false), Pick::Unchanged);
+        assert_eq!(pick(Ask::Fresh, true, Some(true), false, true, || false), Pick::Run);
+        assert_eq!(pick(change, false, None, false, true, || false), Pick::Apart);
+    }
 }

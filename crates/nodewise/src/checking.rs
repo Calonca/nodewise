@@ -18,7 +18,7 @@ pub fn check_scoped(project: &Project, db: &Db, nodes: &[String], all: bool, app
 
 /// The same; `fresh` runs every node in scope, reusing nothing (`nodewise check --fresh`).
 pub fn check_scoped_with(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
-    check_inner(project, db, nodes, all, approve, fresh, false).map(|(s, mut r, _)| {
+    check_inner(project, db, nodes, all, approve, fresh).map(|(s, mut r)| {
         if all {
             r.extend(crate::prose::check(project));
             r.extend(crate::commands::check(project));
@@ -27,11 +27,15 @@ pub fn check_scoped_with(project: &Project, db: &Db, nodes: &[String], all: bool
     })
 }
 
-/// The check after a change: what the change reaches. Nodes that failed before and reach
-/// nothing that changed are not run again (this change can neither fix nor break them); they are
-/// returned by name, for one line.
-pub fn check_after_change(project: &Project, db: &Db) -> Result<(check::Scope, Vec<CheckResult>, Vec<String>)> {
-    check_inner(project, db, &[], false, false, false, true)
+/// The check after a change: what the change reaches, and what failed at its last run.
+pub fn check_after_change(project: &Project, db: &Db) -> Result<(check::Scope, Vec<CheckResult>)> {
+    check_inner(project, db, &[], false, false, false)
+}
+
+/// Whether a node's last results stand for this run: its key is the same, and they passed (a failure
+/// is never taken from the record: the check runs until it passes).
+fn reusable(r: &check::Record, key: &str) -> bool {
+    !r.key.is_empty() && r.key == key && !r.results.is_empty() && r.results.iter().all(|c| c.status != Status::Failed)
 }
 
 /// Held while checks are written and run: one nodewise process at a time in a project's check folder (the
@@ -160,7 +164,7 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
     out
 }
 
-fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool, after_change: bool) -> Result<(check::Scope, Vec<CheckResult>, Vec<String>)> {
+fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
     crate::warm::yield_to_change(project);
     let _lock = CheckLock::take(project);
     let mut records = check::load_records(project);
@@ -185,21 +189,8 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
                 scope.nodes = scope.why.keys().cloned().collect();
             }
         }
-    let mut before: Vec<String> = vec![];
-    if after_change {
-        // Not those that failed because their package did not build: any change may have fixed that.
-                let old: Vec<String> = scope
-                    .nodes
-                    .iter()
-                    .filter(|id| scope.why.get(*id).is_some_and(|w| w == "failed at its last run"))
-                    .filter(|id| !records.get(*id).is_some_and(|r| r.results.iter().any(|c| c.message.as_deref().is_some_and(|m| m.contains("does not build") || m.contains("does not compile")))))
-                    .cloned()
-                    .collect();
-        scope.nodes.retain(|id| !old.contains(id));
-        before = old;
-    }
     if scope.nodes.is_empty() {
-        return Ok((scope, vec![], before));
+        return Ok((scope, vec![]));
     }
     let t0 = std::time::Instant::now();
     // A node whose sources are all as at its last run (its crate and the crates it depends on,
@@ -209,7 +200,7 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
     let mut to_run: Vec<String> = vec![];
     for id in &scope.nodes {
         match records.get(id) {
-            Some(r) if !approve && !fresh && !r.key.is_empty() && r.key == reuse[id] && !r.results.is_empty() => {
+            Some(r) if !approve && !fresh && reusable(r, &reuse[id]) => {
                 // A build's timing checks (`rebuild <crate>`, `harness start`) are kept with the node
                                 // that had them, so the total does not move with what was reused; a build of this
                                 // run measures them again and its result replaces these (below).
@@ -221,7 +212,7 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
     }
     if to_run.is_empty() {
             one_timing_each(&mut results);
-            return Ok((scope, results, before));
+            return Ok((scope, results));
         }
     // The logic checks and the UI checks at once: two builds in their own folders, each through
     // the machine's queue, and the harness's pictures while the checks run.
@@ -285,7 +276,7 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
             "passed": count(Status::Passed), "failed": count(Status::Failed), "slow": count(Status::Slow),
         }),
     )?;
-    Ok((scope, results, before))
+    Ok((scope, results))
 }
 
 /// A build's timing checks (`rebuild <crate>`, `rebuild harness`, `harness start`) are one per
@@ -707,6 +698,22 @@ impl T {
         let id = db.resolve(node).unwrap().id.clone();
         let scope = check::scope(&db, &records, &[], false, &|i| keys.reach(i)).unwrap();
         (scope.nodes.contains(&id), records[&id].key != keys.reuse(&id))
+    }
+
+    #[test]
+    fn a_failed_result_is_never_reused() {
+        let p = fixture("reuse");
+        let db = index(&p);
+        let mut records = checked(&p, &db);
+        let id = db.resolve("shout").unwrap().id.clone();
+        let key = Keys::new(&p, &db).reuse(&id);
+        let r = records.get_mut(&id).unwrap();
+        r.key = key.clone();
+        let result = |status| CheckResult { node: id.clone(), check: "example 1".into(), text: String::new(), status, ms: 0.0, message: None };
+        r.results = vec![result(Status::Passed)];
+        assert!(reusable(r, &key));
+        r.results.push(result(Status::Failed));
+        assert!(!reusable(r, &key));
     }
 
     #[test]
