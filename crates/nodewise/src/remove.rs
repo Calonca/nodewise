@@ -1104,12 +1104,24 @@ fn node_remove_core(
     // Their names left in docs, the skill and other text files: a removal does not change prose.
     let mut left = vec![];
     for id in &p.removed {
-        let short = id.rsplit(['.', ':']).next().unwrap_or(id);
-        let at = crate::query::word_in_docs(project, short);
+        // A method, field or variant by its type (`Type.name`, `Type::name`): its name alone is often a
+        // plain word. Those of a type that goes too are found by the type's name.
+        let forms: Vec<String> = match id.rsplit_once('.') {
+            Some((ty, _)) if p.removed.contains(&ty.to_string()) => continue,
+            Some((ty, m)) => {
+                let ty = ty.rsplit("::").next().unwrap_or(ty);
+                vec![format!("{ty}.{m}"), format!("{ty}::{m}")]
+            }
+            None => vec![id.rsplit(':').next().unwrap_or(id).to_string()],
+        };
+        let mut at: Vec<String> = forms.iter().flat_map(|f| crate::query::word_in_docs(project, f)).collect();
+        at.sort();
+        at.dedup();
         if !at.is_empty() {
             let more = if at.len() > 8 { format!(" and {} more", at.len() - 8) } else { String::new() };
             left.push(format!(
-                "\"{short}\": {}{more}",
+                "\"{}\": {}{more}",
+                forms[0],
                 at.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
             ));
         }
@@ -1861,6 +1873,30 @@ pub fn target() -> u8 {
         let db = index::open(&p).unwrap();
         node_remove(&p, &db, &["a::tests::one".into()], false).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("crates/a/src/lib.rs")).unwrap(), lib);
+    }
+
+    /// The methods of a type removed with it are not searched for in the docs by their names alone,
+    /// which are often plain words (`full` is in the README).
+    #[test]
+    fn a_removed_types_methods_are_not_looked_for_as_words() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/remove-method-words");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/a\"]\n").unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("crates/a/src/lib.rs"), "pub fn keep() {}\n\npub struct Sx;\n\nimpl Sx {\n    pub fn full(&self) -> u8 {\n        1\n    }\n}\n").unwrap();
+        let p = Project::open(&root).unwrap();
+        let db = index::open(&p).unwrap();
+        let ch = node_remove(&p, &db, &["Sx".into()], false).unwrap();
+        assert!(ch.note.contains("Sx.full"), "{}", ch.note);
+        assert!(!ch.note.contains("\"full\""), "{}", ch.note);
     }
 }
 
