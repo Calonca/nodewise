@@ -4,7 +4,7 @@
 //! crates the change reaches runs, and so does a test that uses something rust-analyzer cannot resolve.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -202,9 +202,16 @@ fn choose(project: &Project, db: &Db, ask: Ask, files: Option<&BTreeSet<String>>
         // Not all it reaches is known: a name rust-analyzer does not resolve, code a project's own
         // procedural macro writes, a program an integration test may start.
         let unknown = package.is_none_or(|p| t.integration() && p.bins) || !graph.units.contains_key(&t.at) || seen.iter().any(|u| graph.units.get(*u).is_some_and(|x| x.unknown || package_of(packages, &x.file).is_some_and(|p| p.proc_macro)));
-        let key = if unknown { String::new() } else { keys.of(t, package, &seen) };
+        // What it reaches not all known: all its package and those it uses may be.
+        let mine: BTreeSet<&str> = if unknown {
+            let dirs: Vec<&str> = package.map(|p| closure(packages, p)).unwrap_or_default().iter().map(|p| p.dir.as_str()).collect();
+            graph.units.iter().filter(|(_, u)| package_of(packages, &u.file).is_some_and(|p| dirs.contains(&p.dir.as_str()))).map(|(id, _)| id.as_str()).collect()
+        } else {
+            BTreeSet::new()
+        };
+        let key = if unknown && package.is_none() { String::new() } else { keys.of(t, package, if unknown { &mine } else { &seen }) };
         let last = rec.tests.get(&t.id());
-        let same = !unknown && last.is_some_and(|l| l.key == key);
+        let same = !key.is_empty() && last.is_some_and(|l| l.key == key);
         c.keys.push(key);
         let touched = || changed.as_ref().is_some_and(|c| c.reaches(&seen, &graph, packages, package));
         match pick(ask, same, last.map(|l| l.passed), unknown, reached.contains(&t.found.package), touched) {
@@ -542,18 +549,14 @@ impl<'a> Keys<'a> {
             above.insert(&f.path, up.map(|o| o.path.as_str()).collect());
         }
         let around = db.files.iter().map(|f| (f.path.as_str(), graph.around(&f.path).0)).collect();
+        let dirs: Vec<&str> = packages.iter().map(|p| p.dir.as_str()).collect();
         let data = |dir: &Path| -> blake3::Hasher {
             let mut h = blake3::Hasher::new();
-            let packages: BTreeSet<PathBuf> = packages.iter().map(|p| project.root.join(&p.dir)).collect();
-            let walk = walkdir::WalkDir::new(dir).sort_by_file_name().into_iter().filter_entry(|e| {
-                let name = e.file_name().to_string_lossy();
-                e.depth() == 0 || !(e.file_type().is_dir() && (name.starts_with('.') || name == "target" || name == "node_modules" || packages.contains(e.path())))
-            });
-            for e in walk.flatten().filter(|e| e.file_type().is_file()) {
-                let rel = e.path().strip_prefix(&project.root).unwrap_or(e.path()).to_string_lossy().to_string();
+            let dir = dir.strip_prefix(&project.root).unwrap_or(dir).to_string_lossy().to_string();
+            for rel in data_files(project, &dir, &dirs) {
                 if !known.contains(rel.as_str()) {
                     h.update(rel.as_bytes());
-                    h.update(content(e.path()).as_bytes());
+                    h.update(content(&project.root.join(&rel)).as_bytes());
                 }
             }
             h
@@ -593,6 +596,13 @@ impl<'a> Keys<'a> {
     }
 }
 
+/// The files under `dir` (from the project's root; empty: the root) that are no other package's
+/// (`packages`: their folders), as paths from the root, sorted; not those git ignores.
+fn data_files(project: &Project, dir: &str, packages: &[&str]) -> Vec<String> {
+    let theirs = |rel: &str| packages.iter().any(|p| p.len() > dir.len() && (dir.is_empty() || p.starts_with(&format!("{dir}/"))) && rel.starts_with(&format!("{p}/")));
+    crate::work::files_under(project, dir).into_iter().filter(|f| !theirs(f)).collect()
+}
+
 /// A file's content; of a big one, its size and time.
 fn content(p: &Path) -> blake3::Hash {
     match std::fs::metadata(p) {
@@ -616,6 +626,40 @@ fn env_key(project: &Project) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_git_ignores_is_no_input() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/ignored-inputs");
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["crates/a/src", "crates/a/tmp", "crates/a/data/out", "crates/b", "tmp"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&root).output().unwrap().status.success());
+        git(&["init", "-q"]);
+        let files = [
+            (".gitignore", "tmp/\n"),
+            ("crates/a/data/.gitignore", "out/\n"),
+            (".git/info/exclude", "*.log\n"),
+            ("Cargo.toml", "[workspace]\n"),
+            ("crates/a/Cargo.toml", "[package]\n"),
+            ("crates/a/src/lib.rs", ""),
+            ("crates/a/fixture.json", "{}"),
+            ("crates/a/data/input.txt", "in"),
+            ("crates/a/data/out/result.txt", "written by a test"),
+            ("crates/a/tmp/result.txt", "written by a test"),
+            ("crates/a/run.log", "written by a test"),
+            ("crates/b/Cargo.toml", "[package]\n"),
+            ("tmp/result.txt", "written by a test"),
+            ("notes.txt", "kept"),
+        ];
+        for (f, text) in files {
+            std::fs::write(root.join(f), text).unwrap();
+        }
+        let p = Project::open(&root).unwrap();
+        let packages = ["", "crates/a", "crates/b"];
+        assert_eq!(data_files(&p, "crates/a", &packages), ["crates/a/Cargo.toml", "crates/a/data/.gitignore", "crates/a/data/input.txt", "crates/a/fixture.json", "crates/a/src/lib.rs"]);
+        assert_eq!(data_files(&p, "", &packages), [".gitignore", "Cargo.toml", "notes.txt"]);
+    }
 
     #[test]
     fn a_test_that_failed_runs_again_though_nothing_it_reaches_changed() {

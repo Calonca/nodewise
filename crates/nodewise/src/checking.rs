@@ -532,7 +532,7 @@ pub fn crate_closure(project: &Project, db: &Db, krate: &str) -> BTreeSet<String
 /// Every file of a crate's folder, by content.
 fn crate_key(project: &Project, db: &Db, krate: &str) -> String {
     match crate_dir(db, krate) {
-        Some(d) if !d.is_empty() => dir_key(&project.root.join(d)),
+        Some(d) if !d.is_empty() => code_key(project, &project.root.join(d)),
         // A crate at the root: its source files (the rest of the root is in the environment).
         _ => {
             let mut h = blake3::Hasher::new();
@@ -540,29 +540,21 @@ fn crate_key(project: &Project, db: &Db, krate: &str) -> String {
                 h.update(f.path.as_bytes());
                 h.update(f.hash.as_bytes());
             }
-            h.update(dir_key(&project.root.join("src")).as_bytes());
+            h.update(code_key(project, &project.root.join("src")).as_bytes());
             h.finalize().to_hex().to_string()
         }
     }
 }
 
-/// Every file under a folder (not `target`), by path and content.
+/// Every file under a folder, by path and content: approved pictures and cargo's settings count
+/// whether git ignores them or not.
 fn dir_key(dir: &std::path::Path) -> String {
-    let mut entries = vec![];
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                if p.file_name().is_some_and(|n| n != "target" && n != ".nodewise" && n != ".git") {
-                    stack.push(p);
-                }
-            } else {
-                entries.push((p.to_string_lossy().to_string(), blake3::hash(&std::fs::read(&p).unwrap_or_default()).to_hex().to_string()));
-            }
-        }
-    }
+    let mut entries: Vec<(String, String)> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .map(|e| (e.path().to_string_lossy().to_string(), blake3::hash(&std::fs::read(e.path()).unwrap_or_default()).to_hex().to_string()))
+        .collect();
     entries.sort();
     let mut h = blake3::Hasher::new();
     for (p, c) in entries {
@@ -572,34 +564,30 @@ fn dir_key(dir: &std::path::Path) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// Every file under the project (path, size, time), but `.git`, `.nodewise`, the target folder and the
-/// pictures (those are in the key of their component).
-fn tree_key(project: &Project) -> String {
-    let skip: Vec<std::path::PathBuf> = vec![
-        project.root.join(".git"),
-        project.state_dir(),
-        project.target_dir(),
-        project.root.join("target"),
-        project.root.join(&project.rules.ui.pictures),
-    ];
-    let mut entries = vec![];
-    let mut stack = vec![project.root.clone()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if skip.contains(&p) {
-                continue;
-            }
-            let Ok(m) = e.metadata() else { continue };
-            if m.is_dir() {
-                stack.push(p);
-            } else {
-                entries.push(format!("{} {} {:?}", p.display(), m.len(), m.modified().ok()));
-            }
-        }
+/// Every file of the project under a folder, by path and content (not what git ignores: `work::files_under`).
+fn code_key(project: &Project, dir: &std::path::Path) -> String {
+    let rel = dir.strip_prefix(&project.root).unwrap_or(dir).to_string_lossy().to_string();
+    let mut h = blake3::Hasher::new();
+    for f in crate::work::files_under(project, &rel) {
+        h.update(f.as_bytes());
+        h.update(blake3::hash(&std::fs::read(project.root.join(&f)).unwrap_or_default()).as_bytes());
     }
-    entries.sort();
+    h.finalize().to_hex().to_string()
+}
+
+/// Every file of the project (path, size, time), but the pictures (those are in the key of their
+/// component) and what git ignores (what a run writes into an ignored folder changes no result).
+fn tree_key(project: &Project) -> String {
+    let pictures = project.root.join(&project.rules.ui.pictures);
+    let mut entries = vec![];
+    for f in crate::work::files_under(project, "") {
+        let p = project.root.join(&f);
+        if p.starts_with(&pictures) {
+            continue;
+        }
+        let Ok(m) = p.metadata() else { continue };
+        entries.push(format!("{f} {} {:?}", m.len(), m.modified().ok()));
+    }
     blake3::hash(entries.join("\n").as_bytes()).to_hex().to_string()
 }
 
