@@ -3644,9 +3644,9 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
     })
 }
 
-/// Adds or replaces JavaScript items in a module (`<mod>::<file>`, a new file too), or methods in a
-/// class (`<mod>::<file>::<Class>`): an item the module has already is replaced; import lines in
-/// the code join the module's.
+/// Adds JavaScript items to a module (`<mod>::<file>`, a new file too), or methods to a class
+/// (`<mod>::<file>::<Class>`); import lines in the code join the module's. A name the module (or
+/// the class) has already is refused, and no file changes: replacing is for body_set.
 fn node_add(
     project: &Project,
     db: &Db,
@@ -3678,24 +3678,22 @@ fn node_add(
     }
     let ftree = parse(&src).ok_or_else(|| anyhow!("{} does not parse", file.rel))?;
     let fitems = items(ftree.root_node(), &src);
-    let (mut added, mut replaced) = (vec![], vec![]);
+    let new_items: Vec<Item> = items(croot, code).into_iter().filter(|i| i.kind != Kind::Method).collect();
+    let found: Vec<String> = new_items
+        .iter()
+        .filter_map(|it| fitems.iter().find(|x| x.kind != Kind::Method && x.name == it.name))
+        .map(|old| described(old, &src, &file.rel))
+        .collect();
+    refuse_duplicates(module, &found)?;
+    let mut added = vec![];
     let mut appended = String::new();
-    for it in items(croot, code).into_iter().filter(|i| i.kind != Kind::Method) {
-        let t = &code[it.from.0..it.whole.end_byte()];
-        match fitems.iter().find(|x| x.kind != Kind::Method && x.name == it.name) {
-            Some(old) => {
-                ed.put(&file.rel, old.from.0, old.whole.end_byte(), t);
-                replaced.push(it.name.clone());
-            }
-            None => {
-                appended.push('\n');
-                appended.push_str(t);
-                appended.push('\n');
-                added.push(it.name.clone());
-            }
-        }
+    for it in &new_items {
+        appended.push('\n');
+        appended.push_str(&code[it.from.0..it.whole.end_byte()]);
+        appended.push('\n');
+        added.push(it.name.clone());
     }
-    if added.is_empty() && replaced.is_empty() {
+    if added.is_empty() {
         bail!("the code has no function, class or constant to add");
     }
     if !appended.is_empty() {
@@ -3714,24 +3712,42 @@ fn node_add(
         ed.put(&file.rel, at, at, format!("{lead}{body}"));
     }
     let files = ed.apply(project, "node_add")?;
-    let mut note = String::new();
-    if !added.is_empty() {
-        note.push_str(&format!("added: {}", added.join(", ")));
-    }
-    if !replaced.is_empty() {
-        note.push_str(&format!(
-            "{}replaced: {}",
-            if note.is_empty() { "" } else { "; " },
-            replaced.join(", ")
-        ));
-    }
-    let first = added.first().or(replaced.first()).cloned().unwrap_or_default();
+    let first = added.first().cloned().unwrap_or_default();
     Ok(crate::edit::Change {
         op: "node_add".into(),
         node: format!("{}::{}::{first}", file.krate, file.module),
         files,
-        note,
+        note: format!("added: {}", added.join(", ")),
     })
+}
+
+/// A node with its kind and place, for messages: `const LIMIT (app/util.js:7)`, `Tally.bump
+/// (app/util.js:12)`.
+fn described(it: &Item, src: &str, rel: &str) -> String {
+    let at = it.name_node.unwrap_or(it.whole);
+    let line = at.start_position().row + 1;
+    if it.kind == Kind::Method {
+        return format!("{} ({rel}:{line})", it.name);
+    }
+    // The keyword before the name: `export async function`, `export default class`, `let`.
+    let head = &src[it.whole.start_byte()..at.start_byte()];
+    let word = head
+        .split(|c: char| !c.is_alphanumeric())
+        .rfind(|w| matches!(*w, "function" | "class" | "const" | "let" | "var"))
+        .unwrap_or("node");
+    format!("{word} {} ({rel}:{line})", it.name)
+}
+
+/// The refusal of a `node_add` of names the module (or class) has already.
+fn refuse_duplicates(place: &str, found: &[String]) -> Result<()> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{place} has {} already: {}. node_add adds only new nodes, and changed no file; change an existing one with body_set (a function's body, or a class's or constant's whole statement), body_replace or rename, or take it away first with node_remove",
+        if found.len() == 1 { "it" } else { "them" },
+        found.join(", ")
+    )
 }
 
 fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<crate::edit::Change> {
@@ -3760,10 +3776,21 @@ fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<c
             .filter(|s| s.trim().is_empty())
             .unwrap_or_else(|| "  ".into())
     };
+    let new_methods: Vec<Item> =
+        items(wtree.root_node(), &wrapped).into_iter().filter(|i| i.kind == Kind::Method).collect();
+    let found: Vec<String> = new_methods
+        .iter()
+        .filter_map(|it| {
+            let mname = it.name.split_once('.').map(|x| x.1).unwrap_or(&it.name);
+            fitems.iter().find(|x| x.kind == Kind::Method && x.name == format!("{cls}.{mname}"))
+        })
+        .map(|old| described(old, &src, &f.rel))
+        .collect();
+    refuse_duplicates(cls, &found)?;
     let mut ed = Edits::default();
-    let (mut added, mut replaced) = (vec![], vec![]);
+    let mut added = vec![];
     let mut appended = String::new();
-    for it in items(wtree.root_node(), &wrapped).into_iter().filter(|i| i.kind == Kind::Method) {
+    for it in &new_methods {
         let raw = &wrapped[it.from.0..it.whole.end_byte()];
         let min = raw
             .lines()
@@ -3789,21 +3816,12 @@ fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<c
             .collect();
         let t = lines.join("\n");
         let mname = it.name.split_once('.').map(|x| x.1).unwrap_or(&it.name).to_string();
-        match fitems.iter().find(|x| x.kind == Kind::Method && x.name == format!("{cls}.{mname}")) {
-            Some(old) => {
-                let ls = src[..old.from.0].rfind('\n').map_or(0, |i| i + 1);
-                ed.put(&f.rel, ls, old.whole.end_byte(), t);
-                replaced.push(mname);
-            }
-            None => {
-                appended.push('\n');
-                appended.push_str(&t);
-                appended.push('\n');
-                added.push(mname);
-            }
-        }
+        appended.push('\n');
+        appended.push_str(&t);
+        appended.push('\n');
+        added.push(mname);
     }
-    if added.is_empty() && replaced.is_empty() {
+    if added.is_empty() {
         bail!("the code has no method to add to {cls}");
     }
     if !appended.is_empty() {
@@ -3814,18 +3832,8 @@ fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<c
         ed.put(&f.rel, at, at, format!("{lead}{}", appended.trim_start_matches('\n')));
     }
     let files = ed.apply(project, "node_add")?;
-    let mut note = String::new();
-    if !added.is_empty() {
-        note.push_str(&format!("added to {cls}: {}", added.join(", ")));
-    }
-    if !replaced.is_empty() {
-        note.push_str(&format!(
-            "{}replaced in {cls}: {}",
-            if note.is_empty() { "" } else { "; " },
-            replaced.join(", ")
-        ));
-    }
-    let first = added.first().or(replaced.first()).cloned().unwrap_or_default();
+    let note = format!("added to {cls}: {}", added.join(", "));
+    let first = added.first().cloned().unwrap_or_default();
     Ok(crate::edit::Change {
         op: "node_add".into(),
         node: format!("{}::{}::{cls}.{first}", f.krate, f.module),
@@ -4130,4 +4138,51 @@ fn guess_shared(root: &std::path::Path) -> Option<String> {
     }
     let (dir, _) = counts.into_iter().max_by_key(|(d, n)| (*n, std::cmp::Reverse(d.components().count())))?;
     Some(dir.strip_prefix(root).ok()?.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An add of a name the module has already (a function, a constant, a `let`, a class, another
+    /// kind with the name, a method of the class) is refused with where the node is, and changes
+    /// no file; a new method goes into the class.
+    #[test]
+    fn a_node_added_with_a_name_the_module_has_is_refused_and_changes_nothing() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/js-node-add-duplicate");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\".nodewise\"]\n\n[ui]\nkind = \"mods\"\n")
+            .unwrap();
+        std::fs::write(root.join("app/mod.json"), "{}\n").unwrap();
+        let util = "// A module.\n\nexport function pad(s) {\n  return s;\n}\n\nexport const LIMIT = 3;\n\nlet count = 0;\n\nexport class Tally {\n  bump() {\n    count += 1;\n  }\n}\n";
+        std::fs::write(root.join("app/util.js"), util).unwrap();
+        let p = Project::open(&root).unwrap();
+        assert!(is_js(&p));
+        let read = || std::fs::read_to_string(root.join("app/util.js")).unwrap();
+        for (module, code, names) in [
+            ("app::util", "export function pad(s) {\n  return s + 1;\n}\n", "function pad (app/util.js:3)"),
+            ("app::util", "export const LIMIT = 4;\n", "const LIMIT (app/util.js:7)"),
+            ("app::util", "let count = 5;\n", "let count (app/util.js:9)"),
+            ("app::util", "export class Tally {\n  other() {}\n}\n", "class Tally (app/util.js:11)"),
+            ("app::util", "function Tally() {}\n", "class Tally (app/util.js:11)"),
+            // With a new node beside it: nothing is added.
+            (
+                "app::util",
+                "export function fresh() {}\n\nexport const LIMIT = 4;\n",
+                "const LIMIT (app/util.js:7)",
+            ),
+            ("app::util::Tally", "bump() {\n  count += 2;\n}\n", "Tally.bump (app/util.js:12)"),
+        ] {
+            let db = crate::index::open(&p).unwrap();
+            let err = format!("{:#}", node_add(&p, &db, module, code, None).unwrap_err());
+            assert!(err.contains(names) && err.contains("changed no file"), "{code}: {err}");
+            assert_eq!(read(), util, "{code}");
+        }
+        let db = crate::index::open(&p).unwrap();
+        node_add(&p, &db, "app::util::Tally", "reset() {\n  count = 0;\n}\n", None).unwrap();
+        assert!(read().contains("count += 1;\n  }\n\n  reset() {"), "{}", read());
+    }
 }
