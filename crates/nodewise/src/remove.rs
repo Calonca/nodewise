@@ -354,6 +354,21 @@ fn apply(project: &Project, db: &Db, p: &Plan) -> Result<(Vec<String>, Vec<Strin
             let (s, e) = (with_head(&new, x.start_byte()), with_tail(&new, x.end_byte()));
             new.replace_range(s..e, "");
         }
+        // An inline module left with nothing in it (a `mod tests` whose last test went) goes, with its
+        // attributes: what stays in it are `use` lines and comments.
+        loop {
+            let tree = nodewise_core::rust::parse(&new);
+            let root = tree.root_node();
+            let empty = (0..root.named_child_count()).map(|i| root.named_child(i).unwrap()).find(|x| {
+                x.kind() == "mod_item"
+                    && x.child_by_field_name("body")
+                        .is_some_and(|b| is_empty_module(&new[b.start_byte() + 1..b.end_byte() - 1]))
+                    && !src.contains(&new[x.byte_range()])
+            });
+            let Some(x) = empty else { break };
+            let (s, e) = (with_head(&new, x.start_byte()), with_tail(&new, x.end_byte()));
+            new.replace_range(s..e, "");
+        }
         let before = new.clone();
         new = drop_unused_uses(
             &new,
@@ -1822,6 +1837,30 @@ pub fn target() -> u8 {
         assert!(msg.contains("== node_remove helper demo::m::c2"), "{msg}");
         crate::journal::rollback();
         assert!(read("crates/demo/src/m.rs").contains("fn helper"));
+    }
+
+    /// A test module whose last test goes goes with it, with its `#[cfg(test)]` and the `use` lines
+    /// that were all it had left.
+    #[test]
+    fn a_test_module_left_empty_goes() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/remove-last-test");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/a\"]\n").unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        let lib = "pub fn f() -> u8 {\n    1\n}\n";
+        std::fs::write(root.join("crates/a/src/lib.rs"), format!("{lib}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn one() {{\n        assert_eq!(f(), 1);\n    }}\n}}\n")).unwrap();
+        let p = Project::open(&root).unwrap();
+        let db = index::open(&p).unwrap();
+        node_remove(&p, &db, &["a::tests::one".into()], false).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("crates/a/src/lib.rs")).unwrap(), lib);
     }
 }
 
