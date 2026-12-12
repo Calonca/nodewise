@@ -1198,8 +1198,9 @@ pub fn item_names(code: &str) -> String {
 }
 
 /// `nodewise.node_add(module, code)`: the code's items in the module, which is made (with its crate
-/// and parents) when it is new. An item that the module has already (same name) is replaced, with
-/// its contract; a body of `todo!()` keeps the body the node has.
+/// and parents) when it is new. It is refused, with no file changed, when the module has one of the
+/// items already (same name; a method by its type): replacing a node is for body_set and the other
+/// calls that change one.
 pub fn node_add(project: &Project, db: &Db, module: &str, code: &str, opts: &AddOptions) -> Result<Change> {
     node_add_inner(project, db, module, code, opts)
         .map_err(|e| e.context(format!("node add {} in {module}", item_names(code))))
@@ -1275,14 +1276,32 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
             && (n.id == module || n.id == format!("{}::{module}", n.krate))
             && matches!(n.owner.as_deref(), Some("struct" | "enum"))
     }) {
+        let have = inherent_methods(db, &t.krate, &t.name);
+        let found: Vec<String> = items_of(code)
+            .iter()
+            .filter_map(|it| have.iter().find(|(m, _)| *m == it.key))
+            .map(|(m, at)| format!("{}.{m} ({at})", t.name))
+            .collect();
+        refuse_duplicates(&t.name, found)?;
         let (file, close) = inherent_impl_close(project, t)?;
         return add_inline(project, db, &file, close, "    ", code);
     }
+    let krate = module.trim_start_matches("crate::").split("::").next().unwrap_or("").to_string();
+    let methods = |ty: &str| inherent_methods(db, &krate, ty);
     // A module written inside its parent's file (`mod tests { }`): the code goes in there.
     if let Some((file, close, indent)) = crate::modules::inline_module(project, module) {
+        let src = read(project, &file)?;
+        let tree = nodewise_core::rust::parse(&src);
+        let body = tree.root_node().descendant_for_byte_range(close, close + 1).and_then(|b| b.parent());
+        let items = body.map(|b| items_in(&src, b)).unwrap_or_default();
+        refuse_duplicates(module, duplicates(code, &items, &file, &methods))?;
         return add_inline(project, db, &file, close, &indent, code);
     }
     let (file, made) = crate::modules::file_for(project, module, opts.public)?;
+    if made.is_empty() {
+        let items = items_of(&read(project, &file)?);
+        refuse_duplicates(module, duplicates(code, &items, &file, &methods))?;
+    }
     let after = opts.after.as_deref();
     if let Some(doc) = opts.doc.as_ref().filter(|d| !d.trim().is_empty()) {
         let mut cur = std::fs::read_to_string(project.root.join(&file)).unwrap_or_default();
@@ -1335,14 +1354,14 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
         db_now = index::open_after(project, "written by nodewise")?;
         &db_now
     };
-    // Items the module has already: replaced where they are.
-    let (code, replaced) = replace_existing(project, db, &file, code)?;
+    // `impl` blocks the module has already: their new members go in there.
+    let (code, merged) = merge_into_impls(project, &file, code)?;
     let has_items = code.lines().any(|l| {
         let t = l.trim();
         !t.is_empty() && !t.starts_with("//") && !t.starts_with("use ") && !t.starts_with("pub use ")
     });
-    if !has_items && !replaced.is_empty() {
-        // Only replacements, and maybe `use` lines.
+    if !has_items && !merged.is_empty() {
+        // Only members of impl blocks there are, and maybe `use` lines.
         let mut new = read(project, &file)?;
         for l in code.lines().map(str::trim_end).filter(|l| {
             l.starts_with("use ") || l.starts_with("pub use ") || l.starts_with("pub(crate) use ")
@@ -1356,7 +1375,7 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
             op: "node_add".into(),
             node: String::new(),
             files: vec![file],
-            note: format!("replaced: {}", replaced.join(", ")),
+            note: format!("added: {}", merged.join(", ")),
         });
     }
     let code = code.as_str();
@@ -1435,9 +1454,6 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
         .collect();
     let mut note =
         format!("added: {}", if added.is_empty() { "no new node".into() } else { added.join(", ") });
-    if !replaced.is_empty() {
-        note.push_str(&format!("; replaced: {}", replaced.join(", ")));
-    }
     if !no_contract.is_empty() {
         note.push_str(&format!(". Without a contract: {}", no_contract.join(", ")));
     }
@@ -1543,14 +1559,21 @@ struct Item {
     key: String,
     start: usize,
     end: usize,
-    /// (key, start with head, end) of each member; the byte just inside the closing brace.
-    members: Vec<(String, usize, usize)>,
+    /// The line of the item itself (1-based, after its comments and attributes).
+    line: usize,
+    /// (key, start with head, end, line) of each member; the byte just inside the closing brace.
+    members: Vec<(String, usize, usize, usize)>,
     close: usize,
 }
 
 fn items_of(code: &str) -> Vec<Item> {
     let tree = nodewise_core::rust::parse(code);
-    let root = tree.root_node();
+    items_in(code, tree.root_node())
+}
+
+/// The items of a list of them: a file's root, or the body (`{ ... }`) of a module written inline.
+fn items_in(code: &str, root: tree_sitter::Node) -> Vec<Item> {
+    let line_of = |b: usize| code[..b].matches('\n').count() + 1;
     let text = |n: tree_sitter::Node| code[n.byte_range()].split_whitespace().collect::<String>();
     let mut out = vec![];
     for i in 0..root.named_child_count() {
@@ -1574,6 +1597,7 @@ fn items_of(code: &str) -> Vec<Item> {
                             format!("{}:{}", m.kind(), &code[nm.byte_range()]),
                             with_head(code, m.start_byte()),
                             m.end_byte(),
+                            line_of(m.start_byte()),
                         ));
                     }
                 }
@@ -1590,6 +1614,7 @@ fn items_of(code: &str) -> Vec<Item> {
             key,
             start: with_head(code, x.start_byte()),
             end: x.end_byte(),
+            line: line_of(x.start_byte()),
             members,
             close,
         });
@@ -1597,99 +1622,122 @@ fn items_of(code: &str) -> Vec<Item> {
     out
 }
 
-/// `new` (an item or a member) with the body of `old` when its own body is `todo!()`: a spec given
-/// again keeps the bodies written since.
-fn keep_body(new: &str, old: &str) -> String {
-    let body = |code: &str| -> Option<std::ops::Range<usize>> {
-        let tree = nodewise_core::rust::parse(code);
-        let mut stack = vec![tree.root_node()];
-        while let Some(x) = stack.pop() {
-            if x.kind() == "function_item" {
-                return x.child_by_field_name("body").map(|b| b.byte_range());
-            }
-            for i in (0..x.child_count()).rev() {
-                stack.push(x.child(i).unwrap());
-            }
-        }
-        None
-    };
-    let (Some(nb), Some(ob)) = (body(new), body(old)) else { return new.to_string() };
-    let norm = |t: &str| t.split_whitespace().collect::<String>();
-    if norm(&new[nb.clone()]) == "{todo!()}" && norm(&old[ob.clone()]) != "{todo!()}" {
-        let mut out = new.to_string();
-        out.replace_range(nb, &old[ob]);
-        return out;
-    }
-    new.to_string()
-}
-
-/// Puts the items of `code` that `file` has already in place of those (by kind and name; an impl's
-/// members by name, new members going into the impl there is), and returns the rest of the code and
-/// the names replaced.
-fn replace_existing(project: &Project, _db: &Db, file: &str, code: &str) -> Result<(String, Vec<String>)> {
-    let src = read(project, file)?;
-    let old_items = items_of(&src);
-    // (start, end, text) in the file; parts of `code` taken.
-    let mut swaps: Vec<(usize, usize, String)> = vec![];
-    let mut taken: Vec<(usize, usize)> = vec![];
-    let mut names = vec![];
+/// The nodes `code` would add that `items` (a module's, in `file`) has already, each named with its
+/// place: `struct Texts (crates/a/src/m.rs:3)`, `Texts.len (crates/a/src/m.rs:8)`. A method is
+/// one already when its type has it in any of its own `impl` blocks (`methods`: name and place),
+/// or when the same trait's `impl` has it.
+fn duplicates(
+    code: &str,
+    items: &[Item],
+    file: &str,
+    methods: &dyn Fn(&str) -> Vec<(String, String)>,
+) -> Vec<String> {
     let short = |k: &str| k.split_once(':').map_or(k, |(_, n)| n).to_string();
+    let word = |k: &str| k.trim_end_matches("_item").replace('_', " ");
+    let mut out = vec![];
     for it in items_of(code) {
         if it.kind == "use_declaration" || it.key.is_empty() {
             continue;
         }
-        let Some(old) = old_items.iter().find(|o| o.kind == it.kind && o.key == it.key) else { continue };
         if it.kind != "impl_item" {
-            let text = keep_head(
-                &keep_body(&code[it.start..it.end], &src[old.start..old.end]),
-                &src[old.start..old.end],
-            );
-            swaps.push((old.start, old.end, text));
-            taken.push((it.start, it.end));
-            names.push(it.key.clone());
+            // A node is named by its module and name whatever its kind (`enum Mode` and `fn Mode`
+            // would be one node); a module is no node.
+            let named = |k: &str| !matches!(k, "impl_item" | "mod_item" | "use_declaration");
+            if let Some(old) = items.iter().find(|o| named(&o.kind) && named(&it.kind) && o.key == it.key) {
+                out.push(format!("{} {} ({file}:{})", word(&old.kind), old.key, old.line));
+            }
             continue;
         }
+        let (tr, ty) = it.key.split_once(" for ").unwrap_or(("", &it.key));
+        let ty = ty.split('<').next().unwrap_or("").rsplit("::").next().unwrap_or("").to_string();
+        let same = items.iter().find(|o| o.kind == "impl_item" && o.key == it.key);
+        for (k, ..) in &it.members {
+            let name = short(k);
+            if let Some((.., line)) = same.and_then(|o| o.members.iter().find(|m| m.0 == *k)) {
+                out.push(format!("{ty}.{name} ({file}:{line})"));
+            } else if tr.is_empty()
+                && let Some((_, at)) = methods(&ty).into_iter().find(|(m, _)| *m == name)
+            {
+                out.push(format!("{ty}.{name} ({at})"));
+            }
+        }
+    }
+    out
+}
+
+/// The inherent methods (not a trait's) a crate's type has: (name, `file:line`).
+fn inherent_methods(db: &Db, krate: &str, ty: &str) -> Vec<(String, String)> {
+    db.nodes
+        .iter()
+        .filter(|n| {
+            n.kind == Kind::Method
+                && n.krate == krate
+                && n.trait_impl.is_none()
+                && n.owner.as_deref() == Some(ty)
+        })
+        .map(|n| {
+            (n.name.rsplit('.').next().unwrap_or("").to_string(), format!("{}:{}", n.file, n.span.start_line))
+        })
+        .collect()
+}
+
+/// The refusal of a `node_add` of nodes the module has already: replacing is for the calls that
+/// change a node.
+fn refuse_duplicates(module: &str, found: Vec<String>) -> Result<()> {
+    if found.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{module} has {} already: {}. node_add adds only new nodes, and changed no file; change an existing one with body_set (a function's body, or a type's whole item), signature_set, contract_set or rename, or take it away first with node_remove",
+        if found.len() == 1 { "it" } else { "them" },
+        found.join(", ")
+    )
+}
+
+/// Puts the members of each `impl` block of `code` that `file` has already (same trait and type)
+/// into that block, and returns the rest of the code and the names added. The code adds no member
+/// the file has (`duplicates` refused it before).
+fn merge_into_impls(project: &Project, file: &str, code: &str) -> Result<(String, Vec<String>)> {
+    let src = read(project, file)?;
+    let old_items = items_of(&src);
+    // Where to put members (the closing brace of an impl) and the text; parts of `code` taken.
+    let mut inserts: Vec<(usize, String)> = vec![];
+    let mut taken: Vec<(usize, usize)> = vec![];
+    let mut names = vec![];
+    let short = |k: &str| k.split_once(':').map_or(k, |(_, n)| n).to_string();
+    for it in items_of(code) {
+        if it.kind != "impl_item" {
+            continue;
+        }
+        let Some(old) = old_items.iter().find(|o| o.kind == it.kind && o.key == it.key) else { continue };
         let ty = it.key.rsplit(" for ").next().unwrap_or("").split('<').next().unwrap_or("").to_string();
         let mut added = String::new();
-        for (k, ms, me) in &it.members {
-            match old.members.iter().find(|(ok, _, _)| ok == k) {
-                Some((_, os, oe)) => swaps.push((
-                    *os,
-                    *oe,
-                    keep_head(&keep_body(&code[*ms..*me], &src[*os..*oe]), &src[*os..*oe]),
-                )),
-                None => added.push_str(&format!("\n{}\n", &code[*ms..*me])),
-            }
+        for (k, ms, me, _) in &it.members {
+            added.push_str(&format!("\n{}\n", &code[*ms..*me]));
             names.push(format!("{ty}.{}", short(k)));
         }
         if !added.is_empty() {
-            swaps.push((old.close, old.close, added));
+            inserts.push((old.close, added));
         }
         taken.push((it.start, it.end));
     }
-    if swaps.is_empty() {
+    if taken.is_empty() {
         return Ok((code.to_string(), names));
     }
     // The file, last first so earlier places stay right.
-    swaps.sort_by_key(|s| std::cmp::Reverse(s.0));
+    inserts.sort_by_key(|s| std::cmp::Reverse(s.0));
     let mut new = src.clone();
-    for (s0, e0, text) in &swaps {
-        if s0 == e0 {
-            // Members into an impl: indented one step more than the impl's own line.
-            let indent = format!("{}    ", indent_of(&src, *s0));
-            let block = indent_block(text, &indent);
-            let at = line_start(&new, *s0);
-            let lead = if new[..at].trim_end().ends_with('{') { "" } else { "\n" };
-            new.insert_str(at, &format!("{lead}{}\n", block.trim_end()));
-            continue;
-        }
-        // `s0` is a line's start: every line gets the old item's indent, after losing its own.
-        let first = src[*s0..].lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        let indent: String = first.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-        new.replace_range(*s0..*e0, indent_block(text, &indent).trim_start_matches('\n'));
-        // replace_range takes the item from its first line's start; the indent is in the text.
+    for (at0, text) in &inserts {
+        // Members into an impl: indented one step more than the impl's own line.
+        let indent = format!("{}    ", indent_of(&src, *at0));
+        let block = indent_block(text, &indent);
+        let at = line_start(&new, *at0);
+        let lead = if new[..at].trim_end().ends_with('{') { "" } else { "\n" };
+        new.insert_str(at, &format!("{lead}{}\n", block.trim_end()));
     }
-    write_checked(project, file, &new, "the new version", swaps.last().map(|s| s.0).unwrap_or(0))?;
+    if let Some((at, _)) = inserts.last() {
+        write_checked(project, file, &new, "the new members", *at)?;
+    }
     taken.sort();
     let mut rest = String::new();
     let mut at = 0;
@@ -1699,33 +1747,6 @@ fn replace_existing(project: &Project, _db: &Db, file: &str, code: &str) -> Resu
     }
     rest.push_str(&code[at..]);
     Ok((rest, names))
-}
-
-// contract keep_head
-//   example keep_head("enum A { X }", "#[derive(Clone)]\n/// A.\nenum A { Y }") = "#[derive(Clone)]\n/// A.\nenum A { X }"
-//   example keep_head("/// New.\nenum A { X }", "#[derive(Clone)]\nenum A { Y }") = "/// New.\nenum A { X }"
-//   example keep_head("fn f() {}", "fn f() { 1 }") = "fn f() {}"
-//   example keep_head("fn f() {}", "    #[test]\n    fn f() { 1 }") = "#[test]\nfn f() {}"
-/// The new text of an item, with the old one's attributes and doc lines in front when the new
-/// one has none of its own (code taken from `nodewise.show(..).source`, which has neither).
-pub fn keep_head(new: &str, old: &str) -> String {
-    let is_head = |l: &str| {
-        let t = l.trim_start();
-        t.starts_with("#[") || t.starts_with("///")
-    };
-    if new.lines().find(|l| !l.trim().is_empty()).is_some_and(is_head) {
-        return new.to_string();
-    }
-    let head: Vec<&str> = old
-        .lines()
-        .take_while(|l| is_head(l) || l.trim().is_empty())
-        .filter(|l| !l.trim().is_empty())
-        .map(str::trim_start)
-        .collect();
-    if head.is_empty() {
-        return new.to_string();
-    }
-    format!("{}\n{new}", head.join("\n"))
 }
 
 /// Renames a node where it is defined, where its callers name it, in `use` lines, and in contracts.
@@ -2308,7 +2329,7 @@ pub fn signature_set(project: &Project, db: &Db, node: &str, sig: &str) -> Resul
                 format!("{sig} "),
             ),
             Kind::Type => bail!(
-                "a type's signature is its whole item: `nodewise.node_add(<its module>, \"<the item>\")` replaces it (`{}`)",
+                "a type's signature is its whole item: `nodewise.body_set(\"{}\", \"<the item>\")` replaces it",
                 m.name
             ),
             _ => bail!("{} has no signature to change", m.name),
@@ -2773,7 +2794,7 @@ mod tests {
     use super::*;
 
     /// A module named by its path is made with its crate, its parents and their `mod` lines; given
-    /// again with no body it keeps the body; a failed change leaves every file as it was.
+    /// again it is refused; a failed change leaves every file as it was.
     #[test]
     fn white_space_at_the_ends_of_the_search_text_counts() {
         let all = ReplaceOpts { all: true, ..Default::default() };
@@ -2807,7 +2828,8 @@ mod tests {
         assert!(read("crates/b-c/src/m.rs").contains("mod n;"));
         assert!(read("Cargo.toml").contains("crates/b-c"));
         let db = index::open(&p).unwrap();
-        node_add(&p, &db, "b_c::m::n", "pub fn f() -> u8;", &opts).unwrap();
+        // Given again, it is refused: replacing is for body_set and the calls that change a node.
+        assert!(node_add(&p, &db, "b_c::m::n", "pub fn f() -> u8;", &opts).is_err());
         assert_eq!(read("crates/b-c/src/m/n.rs"), "pub fn f() -> u8 {\n    1\n}\n");
 
         let before = read("Cargo.toml");
@@ -2822,6 +2844,59 @@ mod tests {
         crate::journal::rollback();
         assert!(!root.join("crates/d").exists());
         assert_eq!(read("Cargo.toml"), before);
+    }
+
+    /// An add of a name the module has already (any kind, a method by its type) is refused with
+    /// where the node is, and changes no file; new members of an `impl` block there is go in it.
+    #[test]
+    fn a_node_added_with_a_name_the_module_has_is_refused_and_changes_nothing() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/node-add-duplicate");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\nmembers = [\"crates/a\"]\n")
+            .unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("crates/a/src/lib.rs"), "//! The library.\n\npub mod m;\n").unwrap();
+        let m = "//! A module.\n\npub struct Texts {\n    pub a: u8,\n}\n\nimpl Texts {\n    pub fn len(&self) -> usize {\n        1\n    }\n}\n\npub enum Mode {\n    A,\n}\n\npub trait Show {\n    fn show(&self);\n}\n\npub const LIMIT: u8 = 3;\n\npub fn f() -> u8 {\n    1\n}\n\nmod inner {\n    pub fn g() {}\n}\n";
+        std::fs::write(root.join("crates/a/src/m.rs"), m).unwrap();
+        let p = Project::open(&root).unwrap();
+        let read = || std::fs::read_to_string(root.join("crates/a/src/m.rs")).unwrap();
+        let opts = AddOptions::default();
+        for (module, code, names) in [
+            ("a::m", "pub struct Texts {\n    pub b: String,\n}\n", "struct Texts (crates/a/src/m.rs:3)"),
+            ("a::m", "pub enum Mode {\n    B,\n}\n", "enum Mode (crates/a/src/m.rs:13)"),
+            ("a::m", "pub trait Show {\n    fn other(&self);\n}\n", "trait Show (crates/a/src/m.rs:17)"),
+            ("a::m", "pub const LIMIT: u8 = 4;\n", "const LIMIT (crates/a/src/m.rs:21)"),
+            ("a::m", "pub fn f() -> u8 {\n    2\n}\n", "function f (crates/a/src/m.rs:23)"),
+            // Another kind with the same name would be the same node.
+            ("a::m", "pub enum Texts {\n    X,\n}\n", "struct Texts (crates/a/src/m.rs:3)"),
+            ("a::m", "pub fn Mode() {}\n", "enum Mode (crates/a/src/m.rs:13)"),
+            // With a new node beside it: nothing is added.
+            ("a::m", "pub fn h() {}\n\npub fn f() -> u8;\n", "function f (crates/a/src/m.rs:23)"),
+            (
+                "a::m",
+                "impl Texts {\n    pub fn len(&self) -> usize {\n        2\n    }\n}\n",
+                "Texts.len (crates/a/src/m.rs:8)",
+            ),
+            ("a::m::Texts", "pub fn len(&self) -> usize {\n    3\n}\n", "Texts.len (crates/a/src/m.rs:8)"),
+            ("a::m::inner", "pub fn g() {}\n", "function g (crates/a/src/m.rs:28)"),
+        ] {
+            let db = index::open(&p).unwrap();
+            let err = format!("{:#}", node_add(&p, &db, module, code, &opts).unwrap_err());
+            assert!(err.contains(names) && err.contains("changed no file"), "{code}: {err}");
+            assert_eq!(read(), m, "{code}");
+        }
+        let db = index::open(&p).unwrap();
+        let code = "impl Texts {\n    pub fn width(&self) -> usize {\n        2\n    }\n}\n";
+        node_add(&p, &db, "a::m", code, &opts).unwrap();
+        assert!(read().contains("        1\n    }\n\n    pub fn width(&self) -> usize {"), "{}", read());
     }
 
     #[test]

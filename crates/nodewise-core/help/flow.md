@@ -85,7 +85,7 @@ The design is checked before any body: contracts parse, the skeleton builds, sta
 examples, and two examples that contradict each other fail here.
 
 **2. The bodies, in one script**: `nodewise run scripts/bodies.js` with `nodewise.body_set(node, "{ ... }")`
-for each function, or the same `node_add` with the bodies (an add of an existing node replaces it).
+for each function (`node_add` adds only new nodes: one the module has already is refused).
 One build, every check, one verdict with only what failed:
 
 ```

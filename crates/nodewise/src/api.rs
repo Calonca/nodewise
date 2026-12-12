@@ -220,7 +220,7 @@ static OPS: &[Op] = &[
     Op {
         def: OpDef {
             name: "node_add",
-            doc: "Add code (items, each with its `// contract` block above it) to a module (`calc_core::convert`), at its end or after the node `after`. nodewise decides the file: a new module is made (with its `mod` line, `pub` when `public`), and its crate when that is new; `use` lines go with the module's own, and a `use` of another crate of the workspace makes it a dependency. An item the module has already (same name; a method by its type) is replaced with its contract; a body of `todo!()` keeps the one written.",
+            doc: "Add code (items, each with its `// contract` block above it) to a module (`calc_core::convert`), at its end or after the node `after`. nodewise decides the file: a new module is made (with its `mod` line, `pub` when `public`), and its crate when that is new; `use` lines go with the module's own, and a `use` of another crate of the workspace makes it a dependency. It adds only new nodes: a name the module has already (a method by its type) is refused, with where that node is, and no file changed; an existing node is changed with body_set (a type's whole item too), signature_set, contract_set or rename.",
             params: &[
                 ("module", "string"),
                 ("code", "string"),
