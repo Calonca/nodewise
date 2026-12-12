@@ -1233,14 +1233,9 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
             if lib {
                 args.push("--lib");
             }
-            let feats = project.rules.rust.features.get(&pkg).map(|f| f.join(",")).unwrap_or_default();
-            if !feats.is_empty() {
-                args.push("--features");
-                args.push(&feats);
-            }
-            if project.rules.rust.no_default_features.contains(&pkg) {
-                args.push("--no-default-features");
-            }
+            // (`cargo test` with no target option builds what `--tests` does.)
+            let features = crate::modules::feature_args(project, &pkg, &[if lib { "--lib" } else { "--tests" }.to_string()]);
+            args.extend(features.iter().map(String::as_str));
             args.push("--no-run");
             let kind = format!("check-{pkg}");
             // The test program for exactly these sources, flags and environment: kept, and run

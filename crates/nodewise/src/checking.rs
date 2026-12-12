@@ -18,7 +18,7 @@ pub fn check_scoped(project: &Project, db: &Db, nodes: &[String], all: bool, app
 
 /// The same; `fresh` runs every node in scope, reusing nothing (`nodewise check --fresh`).
 pub fn check_scoped_with(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
-    check_inner(project, db, nodes, all, approve, fresh, false).map(|(s, mut r, _)| {
+    check_inner(project, db, nodes, all, approve, fresh).map(|(s, mut r)| {
         if all {
             r.extend(crate::prose::check(project));
             r.extend(crate::commands::check(project));
@@ -27,11 +27,15 @@ pub fn check_scoped_with(project: &Project, db: &Db, nodes: &[String], all: bool
     })
 }
 
-/// The check after a change: what the change reaches. Nodes that failed before and reach
-/// nothing that changed are not run again (this change can neither fix nor break them); they are
-/// returned by name, for one line.
-pub fn check_after_change(project: &Project, db: &Db) -> Result<(check::Scope, Vec<CheckResult>, Vec<String>)> {
-    check_inner(project, db, &[], false, false, false, true)
+/// The check after a change: what the change reaches, and what failed at its last run.
+pub fn check_after_change(project: &Project, db: &Db) -> Result<(check::Scope, Vec<CheckResult>)> {
+    check_inner(project, db, &[], false, false, false)
+}
+
+/// Whether a node's last results stand for this run: its key is the same, and they passed (a failure
+/// is never taken from the record: the check runs until it passes).
+fn reusable(r: &check::Record, key: &str) -> bool {
+    !r.key.is_empty() && r.key == key && !r.results.is_empty() && r.results.iter().all(|c| c.status != Status::Failed)
 }
 
 /// Held while checks are written and run: one nodewise process at a time in a project's check folder (the
@@ -90,13 +94,8 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
                         args.push("--tests".into());
                     }
                 }
-                let feats = project.rules.rust.features.get(&c.package).map(|f| f.join(",")).unwrap_or_default();
-                if !feats.is_empty() {
-                    args.extend(["--features".to_string(), feats]);
-                }
-                if no_def {
-                    args.push("--no-default-features".into());
-                }
+                let targets = args[5..].to_vec();
+                args.extend(crate::modules::feature_args(project, &c.package, &targets));
             }
             (None, Some(m), false) => args.extend(["--manifest-path".to_string(), m.clone()]),
             (None, None, false) => continue,
@@ -160,7 +159,7 @@ pub fn compile_unbuilt(project: &Project, db: &Db, files: &[String], results: &[
     out
 }
 
-fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool, after_change: bool) -> Result<(check::Scope, Vec<CheckResult>, Vec<String>)> {
+fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve: bool, fresh: bool) -> Result<(check::Scope, Vec<CheckResult>)> {
     crate::warm::yield_to_change(project);
     let _lock = CheckLock::take(project);
     let mut records = check::load_records(project);
@@ -185,21 +184,8 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
                 scope.nodes = scope.why.keys().cloned().collect();
             }
         }
-    let mut before: Vec<String> = vec![];
-    if after_change {
-        // Not those that failed because their package did not build: any change may have fixed that.
-                let old: Vec<String> = scope
-                    .nodes
-                    .iter()
-                    .filter(|id| scope.why.get(*id).is_some_and(|w| w == "failed at its last run"))
-                    .filter(|id| !records.get(*id).is_some_and(|r| r.results.iter().any(|c| c.message.as_deref().is_some_and(|m| m.contains("does not build") || m.contains("does not compile")))))
-                    .cloned()
-                    .collect();
-        scope.nodes.retain(|id| !old.contains(id));
-        before = old;
-    }
     if scope.nodes.is_empty() {
-        return Ok((scope, vec![], before));
+        return Ok((scope, vec![]));
     }
     let t0 = std::time::Instant::now();
     // A node whose sources are all as at its last run (its crate and the crates it depends on,
@@ -209,7 +195,7 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
     let mut to_run: Vec<String> = vec![];
     for id in &scope.nodes {
         match records.get(id) {
-            Some(r) if !approve && !fresh && !r.key.is_empty() && r.key == reuse[id] && !r.results.is_empty() => {
+            Some(r) if !approve && !fresh && reusable(r, &reuse[id]) => {
                 // A build's timing checks (`rebuild <crate>`, `harness start`) are kept with the node
                                 // that had them, so the total does not move with what was reused; a build of this
                                 // run measures them again and its result replaces these (below).
@@ -221,7 +207,7 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
     }
     if to_run.is_empty() {
             one_timing_each(&mut results);
-            return Ok((scope, results, before));
+            return Ok((scope, results));
         }
     // The logic checks and the UI checks at once: two builds in their own folders, each through
     // the machine's queue, and the harness's pictures while the checks run.
@@ -285,7 +271,7 @@ fn check_inner(project: &Project, db: &Db, nodes: &[String], all: bool, approve:
             "passed": count(Status::Passed), "failed": count(Status::Failed), "slow": count(Status::Slow),
         }),
     )?;
-    Ok((scope, results, before))
+    Ok((scope, results))
 }
 
 /// A build's timing checks (`rebuild <crate>`, `rebuild harness`, `harness start`) are one per
@@ -546,7 +532,7 @@ pub fn crate_closure(project: &Project, db: &Db, krate: &str) -> BTreeSet<String
 /// Every file of a crate's folder, by content.
 fn crate_key(project: &Project, db: &Db, krate: &str) -> String {
     match crate_dir(db, krate) {
-        Some(d) if !d.is_empty() => dir_key(&project.root.join(d)),
+        Some(d) if !d.is_empty() => code_key(project, &project.root.join(d)),
         // A crate at the root: its source files (the rest of the root is in the environment).
         _ => {
             let mut h = blake3::Hasher::new();
@@ -554,29 +540,21 @@ fn crate_key(project: &Project, db: &Db, krate: &str) -> String {
                 h.update(f.path.as_bytes());
                 h.update(f.hash.as_bytes());
             }
-            h.update(dir_key(&project.root.join("src")).as_bytes());
+            h.update(code_key(project, &project.root.join("src")).as_bytes());
             h.finalize().to_hex().to_string()
         }
     }
 }
 
-/// Every file under a folder (not `target`), by path and content.
+/// Every file under a folder, by path and content: approved pictures and cargo's settings count
+/// whether git ignores them or not.
 fn dir_key(dir: &std::path::Path) -> String {
-    let mut entries = vec![];
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                if p.file_name().is_some_and(|n| n != "target" && n != ".nodewise" && n != ".git") {
-                    stack.push(p);
-                }
-            } else {
-                entries.push((p.to_string_lossy().to_string(), blake3::hash(&std::fs::read(&p).unwrap_or_default()).to_hex().to_string()));
-            }
-        }
-    }
+    let mut entries: Vec<(String, String)> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .map(|e| (e.path().to_string_lossy().to_string(), blake3::hash(&std::fs::read(e.path()).unwrap_or_default()).to_hex().to_string()))
+        .collect();
     entries.sort();
     let mut h = blake3::Hasher::new();
     for (p, c) in entries {
@@ -586,34 +564,30 @@ fn dir_key(dir: &std::path::Path) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// Every file under the project (path, size, time), but `.git`, `.nodewise`, the target folder and the
-/// pictures (those are in the key of their component).
-fn tree_key(project: &Project) -> String {
-    let skip: Vec<std::path::PathBuf> = vec![
-        project.root.join(".git"),
-        project.state_dir(),
-        project.target_dir(),
-        project.root.join("target"),
-        project.root.join(&project.rules.ui.pictures),
-    ];
-    let mut entries = vec![];
-    let mut stack = vec![project.root.clone()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if skip.contains(&p) {
-                continue;
-            }
-            let Ok(m) = e.metadata() else { continue };
-            if m.is_dir() {
-                stack.push(p);
-            } else {
-                entries.push(format!("{} {} {:?}", p.display(), m.len(), m.modified().ok()));
-            }
-        }
+/// Every file of the project under a folder, by path and content (not what git ignores: `work::files_under`).
+fn code_key(project: &Project, dir: &std::path::Path) -> String {
+    let rel = dir.strip_prefix(&project.root).unwrap_or(dir).to_string_lossy().to_string();
+    let mut h = blake3::Hasher::new();
+    for f in crate::work::files_under(project, &rel) {
+        h.update(f.as_bytes());
+        h.update(blake3::hash(&std::fs::read(project.root.join(&f)).unwrap_or_default()).as_bytes());
     }
-    entries.sort();
+    h.finalize().to_hex().to_string()
+}
+
+/// Every file of the project (path, size, time), but the pictures (those are in the key of their
+/// component) and what git ignores (what a run writes into an ignored folder changes no result).
+fn tree_key(project: &Project) -> String {
+    let pictures = project.root.join(&project.rules.ui.pictures);
+    let mut entries = vec![];
+    for f in crate::work::files_under(project, "") {
+        let p = project.root.join(&f);
+        if p.starts_with(&pictures) {
+            continue;
+        }
+        let Ok(m) = p.metadata() else { continue };
+        entries.push(format!("{f} {} {:?}", m.len(), m.modified().ok()));
+    }
     blake3::hash(entries.join("\n").as_bytes()).to_hex().to_string()
 }
 
@@ -707,6 +681,22 @@ impl T {
         let id = db.resolve(node).unwrap().id.clone();
         let scope = check::scope(&db, &records, &[], false, &|i| keys.reach(i)).unwrap();
         (scope.nodes.contains(&id), records[&id].key != keys.reuse(&id))
+    }
+
+    #[test]
+    fn a_failed_result_is_never_reused() {
+        let p = fixture("reuse");
+        let db = index(&p);
+        let mut records = checked(&p, &db);
+        let id = db.resolve("shout").unwrap().id.clone();
+        let key = Keys::new(&p, &db).reuse(&id);
+        let r = records.get_mut(&id).unwrap();
+        r.key = key.clone();
+        let result = |status| CheckResult { node: id.clone(), check: "example 1".into(), text: String::new(), status, ms: 0.0, message: None };
+        r.results = vec![result(Status::Passed)];
+        assert!(reusable(r, &key));
+        r.results.push(result(Status::Failed));
+        assert!(!reusable(r, &key));
     }
 
     #[test]

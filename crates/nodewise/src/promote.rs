@@ -53,6 +53,7 @@ pub fn build_trial(project: &Project) -> Result<(PathBuf, f64)> {
     let env = project.build_env_for(build_name);
     let queue = crate::work::queue_of(project);
     let mut args: Vec<String> = vec!["build".into(), "-p".into(), package.clone(), "--bin".into(), bin.clone(), "--message-format=json".into(), "--keep-going".into()];
+    args.extend(crate::modules::feature_args(project, &package, &["--bin".into(), bin.clone()]));
     if let Some(prof) = &profile {
         args.extend(["--profile".into(), prof.clone()]);
     }
@@ -123,7 +124,9 @@ pub fn promote(project: &Project, back: bool) -> Result<String> {
     let env = project.build_env_for("promote");
     let queue = crate::work::queue_of(project);
     // A release build: every hook call runs the kept program.
-    let args = ["build", "--release", "-p", package.as_str(), "--bin", bin.as_str(), "--message-format=json", "--keep-going"];
+    let features = crate::modules::feature_args(project, &package, &["--bin".into(), bin.clone()]);
+    let mut args = vec!["build", "--release", "-p", package.as_str(), "--bin", bin.as_str(), "--message-format=json", "--keep-going"];
+    args.extend(features.iter().map(String::as_str));
     let (out, _, _) = crate::work::run_queued(project, "build program", true, |big| {
         let mut c = crate::work::queued(&queue, big, "cargo", &args);
         c.current_dir(&project.root).envs(env.iter().map(|(k, v)| (k, v)));

@@ -333,6 +333,34 @@ fn in_trait_impl(src: &str, at: usize) -> bool {
 }
 
 /// The package that holds a file: (package name, crate folder relative to the root, has lib.rs).
+/// The files under `dir` (from the project's root; empty: the root) that are the project's, as paths
+/// from the root, sorted. In a git repository, what git lists: tracked files and new ones it does not
+/// ignore (every `.gitignore`, `.git/info/exclude`, the user's rules), so what a test writes into an
+/// ignored folder is never an input. Outside git, or in a folder git ignores, every file but those in `target`, `.nodewise`, `.git`,
+/// `node_modules` and what nodewise.toml excludes.
+pub fn files_under(project: &Project, dir: &str) -> Vec<String> {
+    let root = &project.root;
+    let keep = |f: &str| !project.is_excluded(Path::new(f));
+    let pathspec = if dir.is_empty() { "." } else { dir };
+    // (A project in a folder its enclosing repository ignores is none of git's.)
+    let ignored = Command::new("git").args(["check-ignore", "-q", "."]).current_dir(root).status().is_ok_and(|s| s.success());
+    let listed = Command::new("git").args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", pathspec]).current_dir(root).output();
+    let mut out: Vec<String> = match listed {
+        Ok(o) if o.status.success() && !ignored => String::from_utf8_lossy(&o.stdout).split('\0').filter(|f| !f.is_empty() && keep(f) && root.join(f).is_file()).map(str::to_string).collect(),
+        _ => walkdir::WalkDir::new(root.join(dir))
+            .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !(e.file_type().is_dir() && matches!(e.file_name().to_str(), Some("target" | ".nodewise" | ".git" | "node_modules"))))
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| e.path().strip_prefix(root).unwrap_or(e.path()).to_string_lossy().to_string())
+            .filter(|f| keep(f))
+            .collect(),
+    };
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn package_of(project: &Project, file: &str) -> Result<(String, String, bool)> {
     let mut at = project.root.join(file);
     while at.pop() {

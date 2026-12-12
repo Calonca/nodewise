@@ -555,9 +555,8 @@ fn verdict(files: &[String]) -> Result<()> {
     // crate it is in (more checks to run, the same build), never a language-server wait here.
     let db = index::open(&p)?;
     let run_all = RUN_ALL.load(std::sync::atomic::Ordering::Relaxed);
-    let (scope, results, before) = if run_all {
-        let (s, r) = checking::check_scoped_with(&p, &db, &[], true, false, false)?;
-        (s, r, vec![])
+    let (scope, results) = if run_all {
+        checking::check_scoped_with(&p, &db, &[], true, false, false)?
     } else {
         timing::part("check prepare", || checking::check_after_change(&p, &db))?
     };
@@ -582,10 +581,6 @@ fn verdict(files: &[String]) -> Result<()> {
     print_orphans(&db);
     if let Some(l) = tests_line {
         println!("{l}");
-    }
-    if !before.is_empty() {
-        let names: Vec<&str> = before.iter().map(|id| db.node(id).map_or(id.as_str(), |n| n.name.as_str())).collect();
-        println!("failing from before, not reached by this change (not run; `nodewise check` runs them): {}", names.join(", "));
     }
     let spec = edit::SPEC.load(std::sync::atomic::Ordering::Relaxed);
     let mut results = results;
