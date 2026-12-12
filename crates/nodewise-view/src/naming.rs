@@ -29,7 +29,8 @@ pub struct Name {
 pub fn name_of(root: &Path) -> Name {
     let real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let temporary = is_temporary(&real);
-    if let Some(given) = std::fs::read_to_string(root.join("nodewise.toml")).ok().and_then(|t| given_name(&t)) {
+    if let Some(given) = std::fs::read_to_string(root.join("nodewise.toml")).ok().and_then(|t| given_name(&t))
+    {
         return Name { name: given, given: true, temporary, ..Default::default() };
     }
     let Some(g) = git_of(&real) else {
@@ -38,14 +39,19 @@ pub fn name_of(root: &Path) -> Name {
         let name = parent.map_or(last.clone(), |p| format!("{p}/{last}"));
         return Name { name, temporary, ..Default::default() };
     };
-    let sub = real.strip_prefix(&g.top).ok().map(|p| p.to_string_lossy().to_string()).filter(|s| !s.is_empty());
+    let sub =
+        real.strip_prefix(&g.top).ok().map(|p| p.to_string_lossy().to_string()).filter(|s| !s.is_empty());
     let branch = match (&g.branch, g.linked) {
         (Some(b), _) if Some(b) != g.default.as_ref() => Some(b.clone()),
         (Some(_), true) | (None, true) => g.worktree.clone(),
         (None, false) => Some("detached".into()),
         _ => None,
     };
-    let name = [Some(g.repo.clone()), branch.clone(), sub.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let name = [Some(g.repo.clone()), branch.clone(), sub.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
     Name { name, repo: Some(g.repo), branch, sub, given: false, temporary }
 }
 
@@ -55,7 +61,8 @@ pub fn given_name(toml: &str) -> Option<String> {
     for line in toml.lines() {
         let l = line.trim();
         if l.starts_with('[') {
-            in_project = l.trim_start_matches('[').trim_end_matches(']').trim() == "project" && !l.starts_with("[[");
+            in_project =
+                l.trim_start_matches('[').trim_end_matches(']').trim() == "project" && !l.starts_with("[[");
             continue;
         }
         if !in_project {
@@ -104,7 +111,9 @@ fn git_of(start: &Path) -> Option<Git> {
             let text = read(&dot)?;
             let gd = text.strip_prefix("gitdir:")?.trim();
             let gitdir = if Path::new(gd).is_absolute() { PathBuf::from(gd) } else { d.join(gd) };
-            let common = read(&gitdir.join("commondir")).map(|c| if Path::new(&c).is_absolute() { PathBuf::from(c) } else { gitdir.join(c) }).unwrap_or_else(|| gitdir.clone());
+            let common = read(&gitdir.join("commondir"))
+                .map(|c| if Path::new(&c).is_absolute() { PathBuf::from(c) } else { gitdir.join(c) })
+                .unwrap_or_else(|| gitdir.clone());
             let common = common.canonicalize().unwrap_or(common);
             return Some(git_from(d, &gitdir, &common, true));
         }
@@ -114,9 +123,15 @@ fn git_of(start: &Path) -> Option<Git> {
 }
 
 fn git_from(top: &Path, gitdir: &Path, common: &Path, linked: bool) -> Git {
-    let head = |dir: &Path| read(&dir.join("HEAD")).and_then(|h| h.strip_prefix("ref: refs/heads/").map(str::to_string));
+    let head = |dir: &Path| {
+        read(&dir.join("HEAD")).and_then(|h| h.strip_prefix("ref: refs/heads/").map(str::to_string))
+    };
     let branch = head(gitdir);
-    let main_checkout = if common.file_name().is_some_and(|n| n == ".git") { common.parent().map(Path::to_path_buf) } else { None };
+    let main_checkout = if common.file_name().is_some_and(|n| n == ".git") {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        None
+    };
     let folder = main_checkout
         .as_deref()
         .or(Some(common))
@@ -129,7 +144,12 @@ fn git_from(top: &Path, gitdir: &Path, common: &Path, linked: bool) -> Git {
         .or_else(|| if linked { head(common) } else { None })
         .or_else(|| {
             let packed = read(&common.join("packed-refs")).unwrap_or_default();
-            ["main", "master"].into_iter().find(|b| common.join("refs/heads").join(b).is_file() || packed.contains(&format!("refs/heads/{b}"))).map(str::to_string)
+            ["main", "master"]
+                .into_iter()
+                .find(|b| {
+                    common.join("refs/heads").join(b).is_file() || packed.contains(&format!("refs/heads/{b}"))
+                })
+                .map(str::to_string)
         });
     let worktree = linked.then(|| top.file_name().map(|n| n.to_string_lossy().to_string())).flatten();
     Git { top: top.to_path_buf(), repo, branch, default, linked, worktree }
@@ -187,12 +207,15 @@ pub fn parse_spaces(text: &str) -> Vec<(PathBuf, String)> {
 pub fn space_of(root: &Path, spaces: &[(PathBuf, String)]) -> Option<String> {
     let real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     // Each folder from the project up, with its depth below the project (0 = the project).
-    let ups: Vec<(usize, Option<(u64, u64)>, &Path)> = real.ancestors().enumerate().map(|(i, a)| (i, file_id(a), a)).collect();
+    let ups: Vec<(usize, Option<(u64, u64)>, &Path)> =
+        real.ancestors().enumerate().map(|(i, a)| (i, file_id(a), a)).collect();
     spaces
         .iter()
         .filter_map(|(f, label)| {
             let id = file_id(f);
-            ups.iter().find(|(_, aid, a)| *a == f.as_path() || (id.is_some() && *aid == id)).map(|(i, _, _)| (*i, label))
+            ups.iter()
+                .find(|(_, aid, a)| *a == f.as_path() || (id.is_some() && *aid == id))
+                .map(|(i, _, _)| (*i, label))
         })
         .min_by_key(|(i, _)| *i)
         .map(|(_, l)| l.clone())
@@ -217,7 +240,10 @@ mod tests {
     #[test]
     fn reads_a_given_name() {
         assert_eq!(given_name("[project]\nname = \"calc\"\n"), Some("calc".into()));
-        assert_eq!(given_name("[rust]\nname = \"x\"\n[project]\n# note\nname='The calc'  # mine\n"), Some("The calc".into()));
+        assert_eq!(
+            given_name("[rust]\nname = \"x\"\n[project]\n# note\nname='The calc'  # mine\n"),
+            Some("The calc".into())
+        );
         assert_eq!(given_name("name = \"top\"\n[project]\nroot = \"a\"\n"), None);
         assert_eq!(given_name("[[project]]\nname = \"x\"\n"), None);
         assert_eq!(given_name("[project]\nname = \"\"\n"), None);

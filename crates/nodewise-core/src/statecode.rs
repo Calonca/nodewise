@@ -28,7 +28,8 @@ enum Ty {
     Other,
 }
 
-const PRIMS: &[&str] = &["bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "f32", "f64"];
+const PRIMS: &[&str] =
+    &["bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "f32", "f64"];
 
 /// What nodewise makes of a type of the crate.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +37,9 @@ enum Shape {
     /// A struct holding wrappers or other states: read, and set field by field.
     State,
     /// A struct of plain values: read, and made from a value when every field is visible.
-    Value { all_visible: bool },
+    Value {
+        all_visible: bool,
+    },
     /// An enum without data: its variant's name.
     Unit,
     Opaque,
@@ -63,7 +66,9 @@ impl<'a> Model<'a> {
             ("String", []) => Ty::Str,
             ("Option", [a]) => Ty::Opt(Box::new(self.ty(a))),
             ("Vec", [a]) => Ty::List(Box::new(self.ty(a))),
-            (h, [a]) if self.project.rules.rust.readers.contains_key(h) => Ty::Held(h.into(), Box::new(self.ty(a))),
+            (h, [a]) if self.project.rules.rust.readers.contains_key(h) => {
+                Ty::Held(h.into(), Box::new(self.ty(a)))
+            }
             (n, []) if self.type_node(n).is_some() => Ty::Named(n.into()),
             _ => Ty::Other,
         }
@@ -91,7 +96,9 @@ impl<'a> Model<'a> {
     }
 
     fn is_struct(t: &Node) -> bool {
-        t.signature.contains("struct ") && !t.members.is_empty() && t.members.iter().all(|(m, ty)| !ty.is_empty() && !m.chars().all(|c| c.is_ascii_digit()))
+        t.signature.contains("struct ")
+            && !t.members.is_empty()
+            && t.members.iter().all(|(m, ty)| !ty.is_empty() && !m.chars().all(|c| c.is_ascii_digit()))
     }
 
     /// Decides the shape of every crate type reached from `name`.
@@ -123,7 +130,10 @@ impl<'a> Model<'a> {
         for n in &names {
             self.learn(n);
         }
-        let state = held || t.members.iter().any(|(_, ty)| matches!(self.ty(ty), Ty::Named(n) if self.shapes.get(&n) == Some(&Shape::State)));
+        let state = held
+            || t.members.iter().any(
+                |(_, ty)| matches!(self.ty(ty), Ty::Named(n) if self.shapes.get(&n) == Some(&Shape::State)),
+            );
         let (_, all) = self.visible_fields(t);
         self.shapes.insert(name.into(), if state { Shape::State } else { Shape::Value { all_visible: all } });
     }
@@ -133,7 +143,9 @@ impl<'a> Model<'a> {
         match ty {
             Ty::Prim | Ty::Str | Ty::StaticStr => true,
             Ty::Opt(a) | Ty::List(a) => self.makes(a),
-            Ty::Named(n) => matches!(self.shapes.get(n), Some(Shape::Unit) | Some(Shape::Value { all_visible: true })),
+            Ty::Named(n) => {
+                matches!(self.shapes.get(n), Some(Shape::Unit) | Some(Shape::Value { all_visible: true }))
+            }
             Ty::Held(..) | Ty::Other => false,
         }
     }
@@ -143,7 +155,10 @@ impl<'a> Model<'a> {
         match ty {
             Ty::Prim | Ty::Str | Ty::StaticStr => true,
             Ty::Opt(a) | Ty::List(a) => self.gets(a),
-            Ty::Named(n) => matches!(self.shapes.get(n), Some(Shape::Unit) | Some(Shape::Value { .. }) | Some(Shape::State)),
+            Ty::Named(n) => matches!(
+                self.shapes.get(n),
+                Some(Shape::Unit) | Some(Shape::Value { .. }) | Some(Shape::State)
+            ),
             Ty::Held(..) | Ty::Other => false,
         }
     }
@@ -158,7 +173,11 @@ impl<'a> Model<'a> {
         match ty {
             Ty::Held(h, inner) => {
                 let read = self.project.rules.rust.readers[h].replacen("{}", expr, 1);
-                if self.gets(inner) { format!("Nodewise::get(&{read})") } else { format!("(&__W(&{read})).__j()") }
+                if self.gets(inner) {
+                    format!("Nodewise::get(&{read})")
+                } else {
+                    format!("(&__W(&{read})).__j()")
+                }
             }
             t if self.gets(t) => format!("Nodewise::get(&{expr})"),
             _ => format!("(&__W(&{expr})).__j()"),
@@ -172,7 +191,9 @@ impl<'a> Model<'a> {
                 let w = self.project.rules.rust.writers.get(h)?;
                 Some(format!("{};", w.replacen("{}", expr, 1).replacen("{}", "Nodewise::make(v)?", 1)))
             }
-            Ty::Named(n) if self.shapes.get(n) == Some(&Shape::State) => Some(format!("Nodewise::put(&{expr}, v)?;")),
+            Ty::Named(n) if self.shapes.get(n) == Some(&Shape::State) => {
+                Some(format!("Nodewise::put(&{expr}, v)?;"))
+            }
             _ => None,
         }
     }
@@ -252,7 +273,14 @@ fn __norm(s: &str) -> String { s.chars().filter(|c| *c != '_').flat_map(char::to
 
 /// The same functions for a list with no state nodewise can read: no fields, no methods.
 fn stubs(reg: &Registry) -> String {
-    let args = reg.args.split(',').next().unwrap_or("").split_once(':').map(|(_, t)| t.trim().to_string()).unwrap_or_else(|| "()".into());
+    let args = reg
+        .args
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .split_once(':')
+        .map(|(_, t)| t.trim().to_string())
+        .unwrap_or_else(|| "()".into());
     format!(
         "\n#[derive(Debug, Clone, PartialEq)]\npub enum J {{ Null, Bool(bool), Num(f64), Str(String), List(Vec<J>), Obj(Vec<(String, J)>) }}\n\
          pub fn state_get(_: {args}) -> J {{ J::Null }}\n\
@@ -266,7 +294,11 @@ fn stubs(reg: &Registry) -> String {
 pub fn code(project: &Project, db: &Db, reg: &Registry) -> String {
     let mut m = Model { project, db, krate: reg.krate.clone(), shapes: BTreeMap::new() };
     // The state: the type of the list's parameter (`calc: crate::Calculator`).
-    let Some((var, root)) = reg.values.iter().find_map(|(t, v)| m.type_node(t).filter(|n| Model::is_struct(n)).map(|_| (v.clone(), t.clone()))) else {
+    let Some((var, root)) = reg
+        .values
+        .iter()
+        .find_map(|(t, v)| m.type_node(t).filter(|n| Model::is_struct(n)).map(|_| (v.clone(), t.clone())))
+    else {
         return stubs(reg);
     };
     m.learn(&root);
@@ -274,9 +306,12 @@ pub fn code(project: &Project, db: &Db, reg: &Registry) -> String {
         return stubs(reg);
     }
     // The types the state's methods take (an enum given only as an argument).
-    let states: Vec<String> = m.shapes.iter().filter(|(_, s)| **s == Shape::State).map(|(n, _)| n.clone()).collect();
+    let states: Vec<String> =
+        m.shapes.iter().filter(|(_, s)| **s == Shape::State).map(|(n, _)| n.clone()).collect();
     let krate = m.krate.clone();
-    for n in db.nodes.iter().filter(|n| n.kind == Kind::Method && n.krate == krate && n.owner.as_ref().is_some_and(|o| states.contains(o))) {
+    for n in db.nodes.iter().filter(|n| {
+        n.kind == Kind::Method && n.krate == krate && n.owner.as_ref().is_some_and(|o| states.contains(o))
+    }) {
         for p in n.params.iter().skip(1) {
             let mut names = BTreeSet::new();
             collect_named(&m.ty(&p.ty), &mut names);
@@ -294,7 +329,10 @@ pub fn code(project: &Project, db: &Db, reg: &Registry) -> String {
             Shape::Unit => {
                 let vars: Vec<&String> = t.members.iter().map(|(v, _)| v).collect();
                 let gets: Vec<String> = vars.iter().map(|v| format!("Self::{v} => \"{v}\"")).collect();
-                let makes: Vec<String> = vars.iter().map(|v| format!("\"{}\" => Ok(Self::{v})", v.replace('_', "").to_lowercase())).collect();
+                let makes: Vec<String> = vars
+                    .iter()
+                    .map(|v| format!("\"{}\" => Ok(Self::{v})", v.replace('_', "").to_lowercase()))
+                    .collect();
                 out.push_str(&format!(
                     "\nimpl Nodewise for {path} {{\n    fn get(&self) -> J {{ J::Str(match self {{ {} }}.into()) }}\n    fn make(j: &J) -> Result<Self, String> {{\n        let s = String::make(j)?;\n        match __norm(&s).as_str() {{ {}, _ => Err(format!(\"`{{s}}` is not a {name}: {}\")) }}\n    }}\n}}\n",
                     gets.join(", "),
@@ -304,8 +342,16 @@ pub fn code(project: &Project, db: &Db, reg: &Registry) -> String {
             }
             Shape::State | Shape::Value { .. } => {
                 let (fields, _) = m.visible_fields(t);
-                let gets: Vec<String> = fields.iter().map(|(f, ty)| format!("(\"{f}\".into(), {})", m.get_expr(&format!("self.{f}"), &m.ty(ty)))).collect();
-                out.push_str(&format!("\nimpl Nodewise for {path} {{\n    fn get(&self) -> J {{ J::Obj(vec![{}]) }}\n", gets.join(", ")));
+                let gets: Vec<String> = fields
+                    .iter()
+                    .map(|(f, ty)| {
+                        format!("(\"{f}\".into(), {})", m.get_expr(&format!("self.{f}"), &m.ty(ty)))
+                    })
+                    .collect();
+                out.push_str(&format!(
+                    "\nimpl Nodewise for {path} {{\n    fn get(&self) -> J {{ J::Obj(vec![{}]) }}\n",
+                    gets.join(", ")
+                ));
                 if shape == Shape::State {
                     let puts: Vec<String> = fields
                         .iter()
@@ -323,10 +369,21 @@ pub fn code(project: &Project, db: &Db, reg: &Registry) -> String {
                             }
                         })
                         .collect();
-                    out.push_str(&format!("    fn put(&self, j: &J) -> Result<(), String> {{\n{}        Ok(())\n    }}\n", puts.concat()));
-                } else if shape == (Shape::Value { all_visible: true }) && fields.iter().all(|(_, ty)| m.makes(&m.ty(ty))) {
-                    let makes: Vec<String> = fields.iter().map(|(f, _)| format!("{f}: Nodewise::make(j.at(\"{f}\").unwrap_or(&J::Null))?")).collect();
-                    out.push_str(&format!("    fn make(j: &J) -> Result<Self, String> {{ Ok(Self {{ {} }}) }}\n", makes.join(", ")));
+                    out.push_str(&format!(
+                        "    fn put(&self, j: &J) -> Result<(), String> {{\n{}        Ok(())\n    }}\n",
+                        puts.concat()
+                    ));
+                } else if shape == (Shape::Value { all_visible: true })
+                    && fields.iter().all(|(_, ty)| m.makes(&m.ty(ty)))
+                {
+                    let makes: Vec<String> = fields
+                        .iter()
+                        .map(|(f, _)| format!("{f}: Nodewise::make(j.at(\"{f}\").unwrap_or(&J::Null))?"))
+                        .collect();
+                    out.push_str(&format!(
+                        "    fn make(j: &J) -> Result<Self, String> {{ Ok(Self {{ {} }}) }}\n",
+                        makes.join(", ")
+                    ));
                 }
                 out.push_str("}\n");
             }
@@ -346,7 +403,9 @@ pub fn code(project: &Project, db: &Db, reg: &Registry) -> String {
         let mut methods: Vec<&Node> = db
             .nodes
             .iter()
-            .filter(|n| n.kind == Kind::Method && n.krate == m.krate && n.owner.as_deref() == Some(ty.as_str()))
+            .filter(|n| {
+                n.kind == Kind::Method && n.krate == m.krate && n.owner.as_deref() == Some(ty.as_str())
+            })
             .filter(|n| n.params.first().is_some_and(|p| p.name == "self"))
             .filter(|n| {
                 let s = n.signature.trim_start();
@@ -378,7 +437,11 @@ pub fn code(project: &Project, db: &Db, reg: &Registry) -> String {
                 continue;
             }
             let path = format!("{prefix}{short}");
-            let target = if prefix.is_empty() { var.clone() } else { format!("{var}.{}", prefix.trim_end_matches('.')) };
+            let target = if prefix.is_empty() {
+                var.clone()
+            } else {
+                format!("{var}.{}", prefix.trim_end_matches('.'))
+            };
             arms.push(format!("        \"{path}\" => {{ let _ = {target}.{short}({}); }}", args.join(", ")));
             names.push(if shown.is_empty() { path } else { format!("{path}({})", shown.join(", ")) });
         }
@@ -418,10 +481,16 @@ fn field_is_pub(code: &str, m: &str) -> bool {
             from = at + vis.len();
             // At the start of a line, or after `{`, `,` or an attribute's `]` on the same line.
             let line = &body[body[..at].rfind('\n').map_or(0, |i| i + 1)..at];
-            let before = if line.trim().is_empty() { Some('{') } else { body[..at].chars().rev().find(|c| !c.is_whitespace()) };
+            let before = if line.trim().is_empty() {
+                Some('{')
+            } else {
+                body[..at].chars().rev().find(|c| !c.is_whitespace())
+            };
             let rest = body[from..].trim_start();
             let after = rest.strip_prefix(m).map(str::trim_start);
-            if matches!(before, Some('{' | ',' | ']')) && after.is_some_and(|a| a.starts_with(':') && !a.starts_with("::")) {
+            if matches!(before, Some('{' | ',' | ']'))
+                && after.is_some_and(|a| a.starts_with(':') && !a.starts_with("::"))
+            {
                 return true;
             }
         }

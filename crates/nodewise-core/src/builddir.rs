@@ -8,9 +8,9 @@
 //! other features or environments are never mixed: cargo takes them for fresh and rustc refuses
 //! them.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::collections::BTreeMap;
 
 use crate::config::Project;
 use crate::config::dir;
@@ -26,7 +26,9 @@ pub fn members(project: &Project) -> BTreeSet<String> {
         if e.file_name() != "Cargo.toml" {
             continue;
         }
-        let Ok(t) = std::fs::read_to_string(e.path()).unwrap_or_default().parse::<toml::Table>() else { continue };
+        let Ok(t) = std::fs::read_to_string(e.path()).unwrap_or_default().parse::<toml::Table>() else {
+            continue;
+        };
         if let Some(name) = t.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
             out.insert(name.to_string());
             out.insert(name.replace('-', "_"));
@@ -37,7 +39,9 @@ pub fn members(project: &Project) -> BTreeSet<String> {
 
 /// Whether a unit's file or folder name is one of the project's own crates.
 pub fn is_member(name: &str, members: &BTreeSet<String>) -> bool {
-    let of = |n: &str| members.iter().any(|m| n == m || n.starts_with(&format!("{m}-")) || n.starts_with(&format!("{m}.")));
+    let of = |n: &str| {
+        members.iter().any(|m| n == m || n.starts_with(&format!("{m}-")) || n.starts_with(&format!("{m}.")))
+    };
     of(name) || name.strip_prefix("lib").is_some_and(of)
 }
 
@@ -50,7 +54,14 @@ fn locked(project: &Project) -> Option<BTreeSet<String>> {
     });
     for e in walker.flatten().filter(|e| e.file_name() == "Cargo.lock") {
         let t = std::fs::read_to_string(e.path()).ok()?.parse::<toml::Table>().ok()?;
-        out.extend(t.get("package").and_then(|p| p.as_array()).into_iter().flatten().filter_map(|p| p.get("name")?.as_str()).map(String::from));
+        out.extend(
+            t.get("package")
+                .and_then(|p| p.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.get("name")?.as_str())
+                .map(String::from),
+        );
     }
     (!out.is_empty()).then_some(out)
 }
@@ -76,7 +87,10 @@ fn check_profile(project: &Project) -> &str {
 fn drop_foreign(root: &Path, locked: &BTreeSet<String>, members: &BTreeSet<String>) {
     for profile in profiles(root) {
         let p = root.join(&profile);
-        let foreign: BTreeSet<String> = units(&p).filter(|(package, _)| !locked.contains(package) && !members.contains(package)).map(|(_, hash)| hash).collect();
+        let foreign: BTreeSet<String> = units(&p)
+            .filter(|(package, _)| !locked.contains(package) && !members.contains(package))
+            .map(|(_, hash)| hash)
+            .collect();
         if foreign.is_empty() {
             continue;
         }
@@ -84,7 +98,11 @@ fn drop_foreign(root: &Path, locked: &BTreeSet<String>, members: &BTreeSet<Strin
         for sub in [".fingerprint", "build", "deps"] {
             for e in std::fs::read_dir(p.join(sub)).into_iter().flatten().flatten() {
                 if unit_hash(&e.file_name().to_string_lossy()).is_some_and(|h| foreign.contains(&h)) {
-                    let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+                    let _ = if e.path().is_dir() {
+                        std::fs::remove_dir_all(e.path())
+                    } else {
+                        std::fs::remove_file(e.path())
+                    };
                 }
             }
         }
@@ -103,7 +121,10 @@ fn units(profile: &Path) -> impl Iterator<Item = (String, String)> {
 /// The profile folders of a build folder (`fast`, `debug`): those holding `.fingerprint`.
 fn profiles(root: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(root) else { return vec![] };
-    rd.flatten().filter(|e| e.path().join(".fingerprint").is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect()
+    rd.flatten()
+        .filter(|e| e.path().join(".fingerprint").is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect()
 }
 
 /// Copies the dependency units `from` has and `to` lacks. Outputs (`deps`) go before the records
@@ -111,20 +132,34 @@ fn profiles(root: &Path) -> Vec<String> {
 /// reading `to` never sees half of one. Only `only`'s: units of the packages it names, in its profile
 /// folder (a folder of every project's units holds far more than one needs). Returns how many
 /// entries were copied.
-fn sync(from: &Path, to: &Path, members: &BTreeSet<String>, only: Option<(&BTreeSet<String>, Option<&str>)>) -> usize {
+fn sync(
+    from: &Path,
+    to: &Path,
+    members: &BTreeSet<String>,
+    only: Option<(&BTreeSet<String>, Option<&str>)>,
+) -> usize {
     let mut copied = 0;
     for profile in profiles(from).into_iter().filter(|p| only.and_then(|o| o.1).is_none_or(|o| o == p)) {
-        let hashes: Option<BTreeSet<String>> = only.map(|(packages, _)| units(&from.join(&profile)).filter(|(package, _)| packages.contains(package)).map(|(_, hash)| hash).collect());
+        let hashes: Option<BTreeSet<String>> = only.map(|(packages, _)| {
+            units(&from.join(&profile))
+                .filter(|(package, _)| packages.contains(package))
+                .map(|(_, hash)| hash)
+                .collect()
+        });
         let asked = |n: &str| hashes.as_ref().is_none_or(|h| unit_hash(n).is_none_or(|u| h.contains(&u)));
         for sub in ["deps", "build", ".fingerprint"] {
             let src = from.join(&profile).join(sub);
             let dst = to.join(&profile).join(sub);
             let Ok(rd) = std::fs::read_dir(&src) else { continue };
-            let have: BTreeSet<String> = std::fs::read_dir(&dst).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+            let have: BTreeSet<String> = std::fs::read_dir(&dst)
+                .map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+                .unwrap_or_default();
             let missing: Vec<String> = rd
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| !n.starts_with(".nodewise-tmp") && !have.contains(n) && !is_member(n, members) && asked(n))
+                .filter(|n| {
+                    !n.starts_with(".nodewise-tmp") && !have.contains(n) && !is_member(n, members) && asked(n)
+                })
                 .collect();
             if missing.is_empty() {
                 continue;
@@ -196,11 +231,19 @@ pub fn heal(root: &Path) -> usize {
     let mut gone = 0;
     for profile in profiles(root) {
         let p = root.join(&profile);
-        let have: std::collections::HashSet<String> =
-            std::fs::read_dir(p.join("deps")).into_iter().flatten().flatten().filter_map(|e| unit_hash(&e.file_name().to_string_lossy())).collect();
+        let have: std::collections::HashSet<String> = std::fs::read_dir(p.join("deps"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| unit_hash(&e.file_name().to_string_lossy()))
+            .collect();
         for e in std::fs::read_dir(p.join(".fingerprint")).into_iter().flatten().flatten() {
             let Some(h) = unit_hash(&e.file_name().to_string_lossy()) else { continue };
-            let lib = std::fs::read_dir(e.path()).into_iter().flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with("lib-"));
+            let lib = std::fs::read_dir(e.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|f| f.file_name().to_string_lossy().starts_with("lib-"));
             if lib && !have.contains(&h) && std::fs::remove_dir_all(e.path()).is_ok() {
                 gone += 1;
             }
@@ -212,9 +255,22 @@ pub fn heal(root: &Path) -> usize {
 /// Removes the compiler's older saved sessions: it reads a crate's newest one, and leaves the one before
 /// it (`incremental/<crate>/s-<time>-...`), which can double the folder.
 fn drop_old_sessions(root: &Path) {
-    let folders = |d: &Path| -> Vec<PathBuf> { std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect() };
+    let folders = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
     for krate in profiles(root).iter().flat_map(|p| folders(&root.join(p).join("incremental"))) {
-        let mut sessions: Vec<String> = folders(&krate).iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).filter(|n| n.starts_with("s-")).collect();
+        let mut sessions: Vec<String> = folders(&krate)
+            .iter()
+            .filter_map(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| n.starts_with("s-"))
+            .collect();
         // One being written: the compiler is at work here, and tidies up itself.
         if sessions.iter().any(|n| n.ends_with("-working")) {
             continue;
@@ -278,7 +334,13 @@ pub fn forget_members(project: &Project, name: &str) -> usize {
 
 /// The bytes under `p` (files' sizes; shared reflinked blocks are counted in each copy).
 fn size(p: &Path) -> u64 {
-    walkdir::WalkDir::new(p).into_iter().flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
+    walkdir::WalkDir::new(p)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
 }
 
 /// Keeps the build folders (`.nodewise/build`) under `[build] keep_gb`: first the profile folders no longer built, then
@@ -309,12 +371,29 @@ pub fn prune(project: &Project, used: &str) -> Vec<PathBuf> {
     let mut others: Vec<(std::time::SystemTime, &PathBuf)> = copies
         .iter()
         .filter(|c| c.file_name().is_some_and(|n| n != used))
-                // Never the folders every check builds in: the checkout stays warm, and a new worktree
-                // starts from them (`crate::worktree`).
-                .filter(|c| c.file_name().is_none_or(|n| !["check", "tests", "main", "window", "scip"].contains(&n.to_string_lossy().as_ref())))
+        // Never the folders every check builds in: the checkout stays warm, and a new worktree
+        // starts from them (`crate::worktree`).
+        .filter(|c| {
+            c.file_name().is_none_or(|n| {
+                !["check", "tests", "main", "window", "scip"].contains(&n.to_string_lossy().as_ref())
+            })
+        })
         // Nor one a build of this moment may use (the checks and the harness build at once).
-        .filter(|c| std::fs::metadata(c.join(current).join(".fingerprint")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age > std::time::Duration::from_secs(600)))
-        .map(|c| (std::fs::metadata(c.join(current).join(".fingerprint")).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), c))
+        .filter(|c| {
+            std::fs::metadata(c.join(current).join(".fingerprint"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_none_or(|age| age > std::time::Duration::from_secs(600))
+        })
+        .map(|c| {
+            (
+                std::fs::metadata(c.join(current).join(".fingerprint"))
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH),
+                c,
+            )
+        })
         .collect();
     others.sort();
     for (_, c) in others {
@@ -328,7 +407,11 @@ pub fn prune(project: &Project, used: &str) -> Vec<PathBuf> {
         }
     }
     if !gone.is_empty() {
-        let _ = crate::log::record(project, "build-pruned", serde_json::json!({"deleted": gone.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "left_bytes": total}));
+        let _ = crate::log::record(
+            project,
+            "build-pruned",
+            serde_json::json!({"deleted": gone.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "left_bytes": total}),
+        );
     }
     gone
 }
@@ -352,13 +435,15 @@ pub fn machine(project: &Project, name: &str) -> Option<PathBuf> {
     let env: Vec<(String, String)> = project
         .build_env_for(name)
         .into_iter()
-        .filter(|(k, _)| !["CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR", "NODEWISE_SHARED_DIR"].contains(&k.as_str()))
+        .filter(|(k, _)| {
+            !["CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR", "NODEWISE_SHARED_DIR"].contains(&k.as_str())
+        })
         .collect();
     // And the kind of build (the folder's name: checks, harness, window): builds with other features
-        // leave units that do not hold together when mixed (rustc refuses them, E0463).
-        // The background build and the tests build what the checks need: the checks' units.
-            let kind = if for_checks(name) { "check" } else { name };
-            let key = blake3::hash(format!("{compiler}{env:?}{kind}").as_bytes()).to_hex()[..16].to_string();
+    // leave units that do not hold together when mixed (rustc refuses them, E0463).
+    // The background build and the tests build what the checks need: the checks' units.
+    let kind = if for_checks(name) { "check" } else { name };
+    let key = blake3::hash(format!("{compiler}{env:?}{kind}").as_bytes()).to_hex()[..16].to_string();
     Some(crate::config::machine_cache().join("deps").join(key))
 }
 
@@ -404,7 +489,13 @@ fn mark_used(cache: &Path, dir: &Path) {
         for e in std::fs::read_dir(dir.join(&profile).join(".fingerprint")).into_iter().flatten().flatten() {
             if let Some(h) = unit_hash(&e.file_name().to_string_lossy()) {
                 let p = used.join(&h);
-                if !p.exists() || std::fs::File::options().write(true).open(&p).and_then(|f| f.set_modified(std::time::SystemTime::now())).is_err() {
+                if !p.exists()
+                    || std::fs::File::options()
+                        .write(true)
+                        .open(&p)
+                        .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+                        .is_err()
+                {
                     let _ = std::fs::write(&p, "");
                 }
             }
@@ -422,7 +513,13 @@ pub fn prune_machine(cache: &Path) -> u64 {
     if total <= limit {
         return 0;
     }
-    let keys: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let keys: Vec<PathBuf> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
     let mut units: BTreeMap<(PathBuf, String), (std::time::SystemTime, Vec<PathBuf>, u64)> = BTreeMap::new();
     for key in &keys {
         for profile in profiles(key) {
@@ -431,7 +528,9 @@ pub fn prune_machine(cache: &Path) -> u64 {
                     let Some(h) = unit_hash(&e.file_name().to_string_lossy()) else { continue };
                     let s = size(&e.path());
                     let u = units.entry((key.clone(), h.clone())).or_insert_with(|| {
-                        let t = std::fs::metadata(key.join(".used").join(&h)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                        let t = std::fs::metadata(key.join(".used").join(&h))
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::UNIX_EPOCH);
                         (t, vec![], 0)
                     });
                     u.1.push(e.path());
@@ -440,7 +539,8 @@ pub fn prune_machine(cache: &Path) -> u64 {
             }
         }
     }
-    let mut order: Vec<(std::time::SystemTime, (PathBuf, String))> = units.iter().map(|(k, u)| (u.0, k.clone())).collect();
+    let mut order: Vec<(std::time::SystemTime, (PathBuf, String))> =
+        units.iter().map(|(k, u)| (u.0, k.clone())).collect();
     order.sort();
     let mut left = total;
     let mut freed = 0;
@@ -458,7 +558,9 @@ pub fn prune_machine(cache: &Path) -> u64 {
     }
     // A key's folder with no unit left goes whole.
     for key in &keys {
-        let empty = profiles(key).iter().all(|p| std::fs::read_dir(key.join(p).join("deps")).map_or(true, |mut d| d.next().is_none()));
+        let empty = profiles(key)
+            .iter()
+            .all(|p| std::fs::read_dir(key.join(p).join("deps")).map_or(true, |mut d| d.next().is_none()));
         if empty && key != cache {
             let _ = std::fs::remove_dir_all(key);
         }
@@ -472,8 +574,16 @@ mod tests {
 
     #[test]
     fn the_project_s_units_are_never_shared() {
-        let m: BTreeSet<String> = ["calc-app", "calc_app", "calc-core", "calc_core"].iter().map(|s| s.to_string()).collect();
-        for n in ["libcalc_app.rlib", "libcalc_app.so", "calc_app.d", "libcalc_core-1db6b1bb2f54b750.rlib", "calc-app-7c076cf42630b01f", "calc_app-41f1847d66d5ac5b"] {
+        let m: BTreeSet<String> =
+            ["calc-app", "calc_app", "calc-core", "calc_core"].iter().map(|s| s.to_string()).collect();
+        for n in [
+            "libcalc_app.rlib",
+            "libcalc_app.so",
+            "calc_app.d",
+            "libcalc_core-1db6b1bb2f54b750.rlib",
+            "calc-app-7c076cf42630b01f",
+            "calc_app-41f1847d66d5ac5b",
+        ] {
             assert!(is_member(n, &m), "{n}");
         }
         for n in ["libc-0a1b.rlib", "libgtk4-12ab.rlib", "serde-99", "calc-0a1b", "libcalculus-ff.rlib"] {

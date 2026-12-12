@@ -102,7 +102,11 @@ impl Display for Expr {
                     Expr::Binary { op: o, .. } => prec(o) < me || (right && prec(o) == me),
                     _ => false,
                 };
-                if wrap(left, false) { write!(f, "({left})")? } else { write!(f, "{left}")? }
+                if wrap(left, false) {
+                    write!(f, "({left})")?
+                } else {
+                    write!(f, "{left}")?
+                }
                 write!(f, " {o} ")?;
                 if wrap(right, true) { write!(f, "({right})") } else { write!(f, "{right}") }
             }
@@ -261,7 +265,10 @@ impl Display for UiExample {
             parts.push(format!("state {s}"));
         }
         if !self.events.is_empty() {
-            parts.push(format!("on {}", self.events.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", ")));
+            parts.push(format!(
+                "on {}",
+                self.events.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", ")
+            ));
         }
         for o in &self.outcomes {
             parts.push(o.to_string());

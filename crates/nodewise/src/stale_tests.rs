@@ -18,7 +18,11 @@ fn two_crates(name: &str) -> Project {
     }
     std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n\n[profile.dev]\noverflow-checks = false\n").unwrap();
     std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
-    std::fs::write(root.join("crates/a/Cargo.toml"), "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+    std::fs::write(
+        root.join("crates/a/Cargo.toml"),
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
     std::fs::write(
         root.join("crates/a/src/lib.rs"),
         "// contract half\n//   example half(4.0) = 2\npub fn half(x: f64) -> f64 {\n    x / 2.0\n}\n\n// contract bump\n//   example bump(255) = 0\npub fn bump(x: u8) -> u8 {\n    x + 1\n}\n",

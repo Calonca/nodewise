@@ -338,7 +338,8 @@ pub struct SourceRead {
 /// `nodewise.toml`, on or off) with the Read or Grep tool or a shell command.
 fn source_reads(s: &Session) -> Vec<SourceRead> {
     let mut out = vec![];
-    let parts = std::iter::once(("main".to_string(), &s.main.path)).chain(s.agents.iter().map(|a| (short(&a.id).to_string(), &a.path)));
+    let parts = std::iter::once(("main".to_string(), &s.main.path))
+        .chain(s.agents.iter().map(|a| (short(&a.id).to_string(), &a.path)));
     for (who, path) in parts {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         let t = nodewise_sessions::parse::Transcript::parse(&text);
@@ -372,7 +373,11 @@ fn show_reads(reads: &[SourceRead]) {
     let mut files: Vec<&str> = reads.iter().flat_map(|r| r.files.iter().map(String::as_str)).collect();
     files.sort();
     files.dedup();
-    println!("source reads: {} calls read source files of a nodewise project directly, {} files:", reads.len(), files.len());
+    println!(
+        "source reads: {} calls read source files of a nodewise project directly, {} files:",
+        reads.len(),
+        files.len()
+    );
     for r in reads.iter().take(20) {
         println!("  {:<8} {:<5} {}", cut(&r.who, 8), r.tool, tail(&r.what, 90));
     }

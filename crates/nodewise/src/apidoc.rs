@@ -13,7 +13,10 @@ use nodewise_core::config::Project;
 /// The source folders of the packages, from `cargo metadata` of the project.
 fn sources(project: &Project, packages: &[&str]) -> Result<Vec<(String, PathBuf)>> {
     let out = crate::work::keeping_lock(project, || {
-        std::process::Command::new("cargo").args(["metadata", "--format-version", "1", "--offline"]).current_dir(&project.root).output()
+        std::process::Command::new("cargo")
+            .args(["metadata", "--format-version", "1", "--offline"])
+            .current_dir(&project.root)
+            .output()
     })
     .context("running cargo metadata")?;
     if !out.status.success() {
@@ -29,7 +32,11 @@ fn sources(project: &Project, packages: &[&str]) -> Result<Vec<(String, PathBuf)
             .flatten()
             .filter(|p| p["name"] == *want)
             .max_by_key(|p| p["version"].as_str().unwrap_or("").to_string())
-            .and_then(|p| p["manifest_path"].as_str().map(|m| Path::new(m).parent().unwrap_or(Path::new(".")).join("src")));
+            .and_then(|p| {
+                p["manifest_path"]
+                    .as_str()
+                    .map(|m| Path::new(m).parent().unwrap_or(Path::new(".")).join("src"))
+            });
         match dir {
             Some(d) => found.push((want.to_string(), d)),
             None => bail!("{want} is not a dependency of this project (cargo metadata does not list it)"),
@@ -85,18 +92,27 @@ pub fn page(project: &Project, name: &str) -> Result<String> {
         }
         files.sort();
         // What `prelude` brings in: the names in its `pub use` lists (a crate with none: all).
-        let prelude: Option<std::collections::BTreeSet<String>> = std::fs::read_to_string(dir.join("prelude.rs")).ok().map(|t| {
-            let mut names = std::collections::BTreeSet::new();
-            for part in t.split("pub use").skip(1) {
-                let part = part.split(';').next().unwrap_or("");
-                for w in part.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
-                    names.insert(w.to_string());
+        let prelude: Option<std::collections::BTreeSet<String>> =
+            std::fs::read_to_string(dir.join("prelude.rs")).ok().map(|t| {
+                let mut names = std::collections::BTreeSet::new();
+                for part in t.split("pub use").skip(1) {
+                    let part = part.split(';').next().unwrap_or("");
+                    for w in
+                        part.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty())
+                    {
+                        names.insert(w.to_string());
+                    }
                 }
-            }
-            names
-        });
+                names
+            });
         for f in &files {
-            let module = f.strip_prefix(&dir).unwrap_or(f).with_extension("").to_string_lossy().replace('/', "::").replace("::mod", "");
+            let module = f
+                .strip_prefix(&dir)
+                .unwrap_or(f)
+                .with_extension("")
+                .to_string_lossy()
+                .replace('/', "::")
+                .replace("::mod", "");
             let module = if module == "lib" { String::new() } else { module };
             let src = std::fs::read_to_string(f)?;
             read_file(&src, &module, &mut page);
@@ -108,7 +124,11 @@ pub fn page(project: &Project, name: &str) -> Result<String> {
             // listed apart, with the `use` line it needs.
             let makes_named = |l: &String| {
                 let ret = l.split(" -> ").nth(1).unwrap_or("").split(" — ").next().unwrap_or("");
-                let ty = ret.trim_start_matches("impl ").split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
+                let ty = ret
+                    .trim_start_matches("impl ")
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or("");
                 !ty.is_empty() && names.contains(ty)
             };
             let crate_name = package.replace('-', "_");
@@ -138,11 +158,13 @@ pub fn page(project: &Project, name: &str) -> Result<String> {
             .chain(page.methods.values())
             .chain(page.events.values())
             .flatten()
-            .flat_map(|l| l.split(|c: char| !(c.is_alphanumeric() || c == '_')).map(str::to_string).collect::<Vec<_>>())
+            .flat_map(|l| {
+                l.split(|c: char| !(c.is_alphanumeric() || c == '_')).map(str::to_string).collect::<Vec<_>>()
+            })
             .chain(prelude.iter().flatten().cloned())
             .collect();
         page.types.retain(|n, members| words.contains(n) && !members.is_empty() && members.len() <= 60);
-        let count =|m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
+        let count = |m: &BTreeMap<String, Vec<String>>| m.values().map(Vec::len).sum::<usize>();
         text.push_str(&format!(
             "# {package}\n\n{} functions, {} methods, {} events. `use {}::prelude::*;` brings most in.\n",
             count(&page.functions),
@@ -150,7 +172,11 @@ pub fn page(project: &Project, name: &str) -> Result<String> {
             count(&page.events),
             package.replace('-', "_")
         ));
-        for (title, map) in [("Functions that make things, by module", &page.functions), ("Builder and style methods, by the trait or type that has them", &page.methods), ("Events (`on_*`), by the trait or type that has them", &page.events)] {
+        for (title, map) in [
+            ("Functions that make things, by module", &page.functions),
+            ("Builder and style methods, by the trait or type that has them", &page.methods),
+            ("Events (`on_*`), by the trait or type that has them", &page.events),
+        ] {
             text.push_str(&format!("\n## {title}\n"));
             for (owner, lines) in map {
                 text.push_str(&format!("\n{}\n", if owner.is_empty() { "(crate root)" } else { owner }));
@@ -210,7 +236,13 @@ pub fn page(project: &Project, name: &str) -> Result<String> {
                 .filter_map(|t| {
                     let (name, rest) = t.split_once(',')?;
                     let name = name.trim();
-                    name.starts_with('"').then(|| format!("{}={}pt", name.trim_matches('"'), rest.split(')').next().unwrap_or("").trim().trim_end_matches(".0")))
+                    name.starts_with('"').then(|| {
+                        format!(
+                            "{}={}pt",
+                            name.trim_matches('"'),
+                            rest.split(')').next().unwrap_or("").trim().trim_end_matches(".0")
+                        )
+                    })
                 })
                 .collect();
             text.push_str(&format!(
@@ -250,7 +282,8 @@ fn read_file(src: &str, module: &str, page: &mut Page) {
                 if let Some(body) = item.child_by_field_name("body") {
                     let mut c = body.walk();
                     for m in body.children(&mut c) {
-                        if matches!(m.kind(), "function_item" | "function_signature_item") && !hidden(m, src) {
+                        if matches!(m.kind(), "function_item" | "function_signature_item") && !hidden(m, src)
+                        {
                             push_method(page, &format!("trait {name}"), m, src);
                         } else if m.kind() == "macro_invocation" && text(m, src).contains("style_helpers!") {
                             // `/// doc` then `name => [Keys],`: a length setter each, and its fixed steps.
@@ -270,7 +303,11 @@ fn read_file(src: &str, module: &str, page: &mut Page) {
                     }
                 }
             }
-            "impl_item" if item.child_by_field_name("trait").is_some_and(|t| text(t, src).starts_with("IntoReactive<")) => {
+            "impl_item"
+                if item
+                    .child_by_field_name("trait")
+                    .is_some_and(|t| text(t, src).starts_with("IntoReactive<")) =>
+            {
                 let t = item.child_by_field_name("trait").map(|t| text(t, src)).unwrap_or_default();
                 let target = t.trim_start_matches("IntoReactive<").trim_end_matches('>').to_string();
                 let from = item.child_by_field_name("type").map(|n| text(n, src)).unwrap_or_default();
@@ -309,7 +346,9 @@ fn read_file(src: &str, module: &str, page: &mut Page) {
                 }
                 page.types.insert(name, members);
             }
-            "macro_invocation" | "expression_statement" if text(item, src).trim_start().starts_with("hues!") => {
+            "macro_invocation" | "expression_statement"
+                if text(item, src).trim_start().starts_with("hues!") =>
+            {
                 let hues: Vec<String> = text(item, src)
                     .lines()
                     .filter_map(|l| l.trim().split_once(" = ").map(|(n, _)| n.trim().to_string()))
@@ -321,11 +360,16 @@ fn read_file(src: &str, module: &str, page: &mut Page) {
                 let name = item.child_by_field_name("name").map(|n| text(n, src)).unwrap_or_default();
                 let body = text(item, src);
                 if name == "NAMED" {
-                    let named: Vec<String> = body.split("(\"").skip(1).filter_map(|t| t.split('"').next().map(str::to_string)).collect();
+                    let named: Vec<String> = body
+                        .split("(\"")
+                        .skip(1)
+                        .filter_map(|t| t.split('"').next().map(str::to_string))
+                        .collect();
                     page.keys.get_or_insert_with(Default::default).0 = named;
                 } else if name == "SHIFTED" {
                     // `('+', '='),` a line each: `+` is `shift+=`.
-                    let pairs: Vec<String> = body.lines().filter_map(char_pair).map(|(a, b)| format!("{a} = shift+{b}")).collect();
+                    let pairs: Vec<String> =
+                        body.lines().filter_map(char_pair).map(|(a, b)| format!("{a} = shift+{b}")).collect();
                     page.keys.get_or_insert_with(Default::default).1 = pairs;
                 }
             }
@@ -403,21 +447,22 @@ fn public_path(reexports: &BTreeMap<String, String>, module: &str, name: &str) -
 /// (through `pub use`), when the package defines it.
 pub fn use_line(project: &Project, package: &str, name: &str) -> Option<String> {
     // Each name once per run: a verdict may ask for it from several errors.
-        static SEEN: std::sync::Mutex<BTreeMap<(String, String), Option<String>>> = std::sync::Mutex::new(BTreeMap::new());
-        let key = (package.to_string(), name.to_string());
-        if let Some(v) = SEEN.lock().ok().and_then(|s| s.get(&key).cloned()) {
-            return v;
-        }
-        let found = use_line_now(project, package, name);
-        if let Ok(mut s) = SEEN.lock() {
-            s.insert(key, found.clone());
-        }
-        found
+    static SEEN: std::sync::Mutex<BTreeMap<(String, String), Option<String>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let key = (package.to_string(), name.to_string());
+    if let Some(v) = SEEN.lock().ok().and_then(|s| s.get(&key).cloned()) {
+        return v;
     }
+    let found = use_line_now(project, package, name);
+    if let Ok(mut s) = SEEN.lock() {
+        s.insert(key, found.clone());
+    }
+    found
+}
 
-    /// `use_line`, read from the package's sources.
-    fn use_line_now(project: &Project, package: &str, name: &str) -> Option<String> {
-        let (_, dir) = sources(project, &[package]).ok()?.into_iter().next()?;
+/// `use_line`, read from the package's sources.
+fn use_line_now(project: &Project, package: &str, name: &str) -> Option<String> {
+    let (_, dir) = sources(project, &[package]).ok()?.into_iter().next()?;
     let mut files = vec![];
     let mut stack = vec![dir.clone()];
     while let Some(d) = stack.pop() {
@@ -434,7 +479,13 @@ pub fn use_line(project: &Project, package: &str, name: &str) -> Option<String> 
     let mut page = Page::default();
     let mut home: Option<String> = None;
     for f in &files {
-        let module = f.strip_prefix(&dir).unwrap_or(f).with_extension("").to_string_lossy().replace('/', "::").replace("::mod", "");
+        let module = f
+            .strip_prefix(&dir)
+            .unwrap_or(f)
+            .with_extension("")
+            .to_string_lossy()
+            .replace('/', "::")
+            .replace("::mod", "");
         let module = if module == "lib" { String::new() } else { module };
         let Ok(src) = std::fs::read_to_string(f) else { continue };
         read_file(&src, &module, &mut page);
@@ -455,7 +506,8 @@ pub fn use_line(project: &Project, package: &str, name: &str) -> Option<String> 
 pub fn defines(src: &str, name: &str) -> bool {
     ["struct", "enum", "fn", "trait", "type", "const", "static"].iter().any(|k| {
         let head = format!("pub {k} {name}");
-        src.match_indices(&head).any(|(i, _)| !src[i + head.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        src.match_indices(&head)
+            .any(|(i, _)| !src[i + head.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
     })
 }
 
@@ -468,7 +520,9 @@ pub fn compile_hint(project: &Project, message: &str) -> Option<String> {
         let (krate, name) = if let Some(r) = l.split("unresolved import `").nth(1) {
             let path = r.split('`').next().unwrap_or("");
             (path.split("::").next().map(String::from), path.rsplit("::").next().unwrap_or("").to_string())
-        } else if let Some(r) = l.split("cannot find ").nth(1).filter(|r| r.contains(" in this scope") || r.contains(" in crate")) {
+        } else if let Some(r) =
+            l.split("cannot find ").nth(1).filter(|r| r.contains(" in this scope") || r.contains(" in crate"))
+        {
             let name = r.split('`').nth(1).unwrap_or("").to_string();
             (r.split(" in crate `").nth(1).and_then(|c| c.split('`').next()).map(String::from), name)
         } else {
@@ -477,7 +531,8 @@ pub fn compile_hint(project: &Project, message: &str) -> Option<String> {
         if name.is_empty() {
             continue;
         }
-        let packages: Vec<String> = match krate.filter(|k| !["crate", "self", "super"].contains(&k.as_str())) {
+        let packages: Vec<String> = match krate.filter(|k| !["crate", "self", "super"].contains(&k.as_str()))
+        {
             Some(k) => vec![k.replace('_', "-"), k],
             None if project.rules.ui.kind.as_deref() == Some("nsh") => vec!["nsh-core".to_string()],
             None => vec![],
@@ -495,23 +550,29 @@ pub fn compile_hint(project: &Project, message: &str) -> Option<String> {
 /// The hints nodewise can add to failed checks: where a name that is not found is.
 pub fn add_hints(project: &Project, results: &mut [crate::check::CheckResult]) {
     // One look per message: many checks share one compile error.
-        let mut hints: BTreeMap<String, Option<String>> = BTreeMap::new();
-        for r in results.iter_mut().filter(|r| r.status != crate::check::Status::Passed) {
+    let mut hints: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for r in results.iter_mut().filter(|r| r.status != crate::check::Status::Passed) {
         let Some(m) = r.message.clone() else { continue };
-                // A key pressed in a field goes to the field: a window key fires there only when told to.
-                if project.rules.ui.kind.as_deref() == Some("nsh") && r.check.starts_with("ui") && r.text.contains("on focus(") && r.text.contains("key(") && !m.contains("nodewise: a key") {
-                    let uses: Vec<String> = ["KeyOptions", "When"].iter().filter_map(|n| use_line(project, "nsh-core", n)).collect();
-                    r.message = Some(format!(
-                        "{m}\nnodewise: a key pressed while a field has the focus goes to the field; a key the window binds fires there only with `on_key_with(\"<key>\", KeyOptions {{ when: When::Always, ..Default::default() }}, ...)`{}",
-                        if uses.is_empty() { String::new() } else { format!(" ({})", uses.join(" ")) }
-                    ));
-                    continue;
-                }
+        // A key pressed in a field goes to the field: a window key fires there only when told to.
+        if project.rules.ui.kind.as_deref() == Some("nsh")
+            && r.check.starts_with("ui")
+            && r.text.contains("on focus(")
+            && r.text.contains("key(")
+            && !m.contains("nodewise: a key")
+        {
+            let uses: Vec<String> =
+                ["KeyOptions", "When"].iter().filter_map(|n| use_line(project, "nsh-core", n)).collect();
+            r.message = Some(format!(
+                "{m}\nnodewise: a key pressed while a field has the focus goes to the field; a key the window binds fires there only with `on_key_with(\"<key>\", KeyOptions {{ when: When::Always, ..Default::default() }}, ...)`{}",
+                if uses.is_empty() { String::new() } else { format!(" ({})", uses.join(" ")) }
+            ));
+            continue;
+        }
         if !(m.contains("unresolved import") || m.contains("cannot find ")) {
             continue;
         }
         let hint = hints.entry(m.clone()).or_insert_with(|| compile_hint(project, &m)).clone();
-                if let Some(h) = hint {
+        if let Some(h) = hint {
             r.message = Some(format!("{m}\n{h}"));
         }
     }
@@ -526,7 +587,12 @@ fn char_pair(line: &str) -> Option<(String, String)> {
     let inner = line.trim().strip_prefix('(')?.trim_end_matches(',').strip_suffix(')')?;
     let lit = |t: &str| -> Option<(String, usize)> {
         let t = t.strip_prefix('\'')?;
-        let (c, len) = if let Some(rest) = t.strip_prefix('\\') { (rest.chars().next()?.to_string(), 2 + rest.chars().next()?.len_utf8()) } else { let c = t.chars().next()?; (c.to_string(), 1 + c.len_utf8()) };
+        let (c, len) = if let Some(rest) = t.strip_prefix('\\') {
+            (rest.chars().next()?.to_string(), 2 + rest.chars().next()?.len_utf8())
+        } else {
+            let c = t.chars().next()?;
+            (c.to_string(), 1 + c.len_utf8())
+        };
         t[len - 1..].starts_with('\'').then_some((c, len + 1))
     };
     let (a, used) = lit(inner)?;
@@ -539,7 +605,8 @@ fn char_pair(line: &str) -> Option<(String, String)> {
 fn line(n: tree_sitter::Node, src: &str) -> Option<String> {
     let name = text(n.child_by_field_name("name")?, src);
     let params = n.child_by_field_name("parameters").map(|p| text(p, src)).unwrap_or_default();
-    let ret = n.child_by_field_name("return_type").map(|r| format!(" -> {}", text(r, src))).unwrap_or_default();
+    let ret =
+        n.child_by_field_name("return_type").map(|r| format!(" -> {}", text(r, src))).unwrap_or_default();
     let generics = n.child_by_field_name("type_parameters").map(|g| text(g, src)).unwrap_or_default();
     let sig = format!("{name}{generics}{params}{ret}").split_whitespace().collect::<Vec<_>>().join(" ");
     let doc = doc_line(n, src);

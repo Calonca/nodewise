@@ -9,10 +9,10 @@
 use std::rc::Rc;
 use std::time::Instant;
 
+use anyhow::bail;
 use anyhow::{Result, anyhow};
 use rquickjs::context::EvalOptions;
 use rquickjs::{Context, Exception, Function, Runtime};
-use anyhow::bail;
 
 use crate::api::{self, Ctx};
 use nodewise_core::config::Project;
@@ -117,7 +117,12 @@ pub fn plain_script(text: &str) -> Result<String> {
             "false" => serde_json::Value::Bool(false),
             _ => match v.parse::<i64>() {
                 Ok(n) => serde_json::Value::from(n),
-                Err(_) => v.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(serde_json::Value::Number).unwrap_or_else(|| serde_json::Value::String(v.to_string())),
+                Err(_) => v
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                    .map(serde_json::Value::Number)
+                    .unwrap_or_else(|| serde_json::Value::String(v.to_string())),
             },
         }
     }
@@ -133,7 +138,9 @@ pub fn plain_script(text: &str) -> Result<String> {
                 }
             }
             let words: Vec<&str> = head.split_whitespace().collect();
-            let Some(op) = words.first() else { bail!("line {}: `==` with no op (`nodewise api` lists them)", i + 1) };
+            let Some(op) = words.first() else {
+                bail!("line {}: `==` with no op (`nodewise api` lists them)", i + 1)
+            };
             if *op == "with" {
                 if steps.is_empty() {
                     bail!("line {}: `== with` with no step above it", i + 1);
@@ -153,7 +160,11 @@ pub fn plain_script(text: &str) -> Result<String> {
                     .iter()
                     .map(|o| {
                         let n = o.def.name;
-                        let d = if n.contains(&op_norm) || op_norm.contains(n) { 0 } else { nodewise_core::db::edit_distance(&op_norm, n) };
+                        let d = if n.contains(&op_norm) || op_norm.contains(n) {
+                            0
+                        } else {
+                            nodewise_core::db::edit_distance(&op_norm, n)
+                        };
                         (d, n)
                     })
                     .filter(|(d, _)| *d <= 4)
@@ -166,7 +177,10 @@ pub fn plain_script(text: &str) -> Result<String> {
                 bail!("line {}: no op `{op}`. Did you mean: {}", i + 1, hint.join(", "));
             }
             let mut s = Step { op: op_norm, args: vec![], opts: Default::default() };
-            let inline_text_op = matches!(s.op.as_str(), "use_add" | "use_remove" | "signature_set" | "example_add" | "doc_set");
+            let inline_text_op = matches!(
+                s.op.as_str(),
+                "use_add" | "use_remove" | "signature_set" | "example_add" | "doc_set"
+            );
             if inline_text_op && words.len() > 2 {
                 s.args.push(word(words[1]));
                 // Preserve `use a::b;`, `pub fn f(x: i32)`, `f(1) = 2` written on the header line.
@@ -178,7 +192,11 @@ pub fn plain_script(text: &str) -> Result<String> {
             } else {
                 for w in &words[1..] {
                     match w.split_once('=') {
-                        Some((k, v)) if !k.is_empty() && !v.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => {
+                        Some((k, v))
+                            if !k.is_empty()
+                                && !v.is_empty()
+                                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+                        {
                             s.opts.insert(k.to_string(), word(v));
                         }
                         _ => s.args.push(word(w)),
@@ -231,7 +249,9 @@ pub fn eval(project: Project, src: &str, file: &str) -> Result<()> {
             if let Ok(p) = Project::find(Some(&root)) {
                 let _ = crate::index::open_after(&p, "a script undone");
             }
-            return res.map_err(|e| anyhow!("{e:#}\nnothing was written: the script's {n} file changes are undone"));
+            return res.map_err(|e| {
+                anyhow!("{e:#}\nnothing was written: the script's {n} file changes are undone")
+            });
         }
     } else {
         crate::journal::commit();
@@ -248,9 +268,15 @@ fn eval_inner(project: Project, src: &str, file: &str) -> Result<()> {
     context.with(|ctx| -> Result<()> {
         let call = {
             let cx = cx.clone();
-            Function::new(ctx.clone(), move |ctx: rquickjs::Ctx<'_>, name: String, args: String| -> rquickjs::Result<Option<String>> {
-                call_op(&cx, &name, &args).map_err(|e| Exception::throw_message(&ctx, &format!("{e:#}")))
-            })?
+            Function::new(
+                ctx.clone(),
+                move |ctx: rquickjs::Ctx<'_>,
+                      name: String,
+                      args: String|
+                      -> rquickjs::Result<Option<String>> {
+                    call_op(&cx, &name, &args).map_err(|e| Exception::throw_message(&ctx, &format!("{e:#}")))
+                },
+            )?
         };
         let out = Function::new(ctx.clone(), |line: String| println!("{line}"))?;
         let names: Vec<&str> = api::ops().iter().map(|o| o.def.name).collect();
@@ -277,54 +303,54 @@ fn eval_inner(project: Project, src: &str, file: &str) -> Result<()> {
                 // Its check would wait long for the background build: nothing is kept, and it says why.
                 // Any change is checked (a design too: `nodewise spec add` is mostly node_add).
                 if !changes.is_empty() {
-                                    if let Some(line) = crate::warm::too_long(&cx.project) {
-                                        return Err(anyhow!("{line}"));
-                                    }
-                                }
-                                // A file a step left broken must parse again by now, or the script is undone.
-                                crate::timing::part("script end", || crate::edit::deferred_check(&cx.project.root))?;
-                                crate::timing::part("script end", || crate::remove::deferred_remove_check(&cx.project))?;
-                                crate::timing::part("script end", || crate::remove::deferred_js_check(&cx.project))?;
-                                crate::timing::part("script end", || crate::edit::private_check(&cx.project, &changes))?;
-                                // Placements left unused: judged once, here, at the script's end.
-                                let unused = crate::ecma::unused_at_end(&cx.project)?;
-                                if !unused.is_empty() {
-                                    for u in &unused {
-                                        println!("placements: {u}");
-                                    }
-                                }
-                                crate::timing::part("rustfmt", || crate::format::written(&cx.project))?;
-                                // The files stay; the verdict is the script's, whatever it says.
-                                crate::journal::commit();
-                                let problems: String = globals.get::<_, Function>("__nodewise_problems")?.call(())?;
-                                if !problems.is_empty() {
-                                    eprintln!("{}", spec_report(&problems, None));
-                                }
-                                crate::after_script(&changes)?;
+                    if let Some(line) = crate::warm::too_long(&cx.project) {
+                        return Err(anyhow!("{line}"));
+                    }
+                }
+                // A file a step left broken must parse again by now, or the script is undone.
+                crate::timing::part("script end", || crate::edit::deferred_check(&cx.project.root))?;
+                crate::timing::part("script end", || crate::remove::deferred_remove_check(&cx.project))?;
+                crate::timing::part("script end", || crate::remove::deferred_js_check(&cx.project))?;
+                crate::timing::part("script end", || crate::edit::private_check(&cx.project, &changes))?;
+                // Placements left unused: judged once, here, at the script's end.
+                let unused = crate::ecma::unused_at_end(&cx.project)?;
+                if !unused.is_empty() {
+                    for u in &unused {
+                        println!("placements: {u}");
+                    }
+                }
+                crate::timing::part("rustfmt", || crate::format::written(&cx.project))?;
+                // The files stay; the verdict is the script's, whatever it says.
+                crate::journal::commit();
+                let problems: String = globals.get::<_, Function>("__nodewise_problems")?.call(())?;
+                if !problems.is_empty() {
+                    eprintln!("{}", spec_report(&problems, None));
+                }
+                crate::after_script(&changes)?;
                 if let Some(s) = shown {
                     // The last change is printed already.
                     if serde_json::from_str::<serde_json::Value>(&s).ok() != last || last.is_none() {
-                                            println!("{s}");
-                                        }
-                                    }
-                                    if let Some(n) = problems.split(' ').next().filter(|_| !problems.is_empty()) {
-                                                        return Err(anyhow!("{n} calls of the spec failed (listed above)"));
-                                                    }
-                                                    Ok(())
+                        println!("{s}");
+                    }
+                }
+                if let Some(n) = problems.split(' ').next().filter(|_| !problems.is_empty()) {
+                    return Err(anyhow!("{n} calls of the spec failed (listed above)"));
+                }
+                Ok(())
             }
             Err(rquickjs::Error::Exception) => {
                 let e = ctx.catch();
                 let describe: Function = globals.get("__nodewise_error")?;
                 let text: String = describe.call((e,)).unwrap_or_else(|_| "uncaught exception".into());
-                                // A spec keeps what worked before the script stopped, and says all it met.
-                                if spec {
-                                    let problems: String = globals.get::<_, Function>("__nodewise_problems")?.call(())?;
-                                    crate::format::written(&cx.project)?;
-                                    crate::journal::commit();
-                                                        eprintln!("{}", spec_report(&problems, Some(text.trim_end())));
-                                                        crate::after_script(&changes)?;
-                                                        return Err(anyhow!("the spec stopped (above)"));
-                                }
+                // A spec keeps what worked before the script stopped, and says all it met.
+                if spec {
+                    let problems: String = globals.get::<_, Function>("__nodewise_problems")?.call(())?;
+                    crate::format::written(&cx.project)?;
+                    crate::journal::commit();
+                    eprintln!("{}", spec_report(&problems, Some(text.trim_end())));
+                    crate::after_script(&changes)?;
+                    return Err(anyhow!("the spec stopped (above)"));
+                }
                 Err(anyhow!("{}", text.trim_end()))
             }
             Err(e) => Err(e.into()),
@@ -347,24 +373,54 @@ fn call_op(cx: &Ctx, name: &str, args: &str) -> Result<Option<String>> {
     texts(&args, &mut GIVEN.lock().unwrap());
     // A change while the dependencies build for long: said before anything is done or queued.
     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !crate::record::is_read(name) && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    if !crate::record::is_read(name)
+        && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
         && let Some(line) = crate::warm::too_long(&cx.project)
     {
         return Err(anyhow::anyhow!("{line}"));
+    }
+    // A change starts from rust-analyzer's links as the files are, or does not start.
+    if !crate::record::is_read(name) {
+        cx.exact_db()?;
     }
     let n0 = crate::record::before_op(cx, name);
     let t0 = Instant::now();
     // A JavaScript project has its own rename, removal, move and add; a node several mods hold is
     // written in each placement.
-    let changes = ["body_set", "body_replace", "replace_in", "rename", "node_remove", "node_move", "node_add", "doc_set", "use_add", "use_remove", "file_set", "placements_from_use"];
-    let snap = (crate::ecma::is_js(&cx.project) && changes.contains(&op.def.name)).then(|| crate::timing::part("copies read", || crate::ecma::snapshot(&cx.project)));
-    let res = crate::timing::part(op.def.name, || crate::ecma::op(cx, op.def.name, &args).unwrap_or_else(|| (op.run)(cx, args.clone())));
+    let changes = [
+        "body_set",
+        "body_replace",
+        "replace_in",
+        "rename",
+        "node_remove",
+        "node_move",
+        "node_add",
+        "doc_set",
+        "use_add",
+        "use_remove",
+        "file_set",
+        "placements_from_use",
+    ];
+    let snap = (crate::ecma::is_js(&cx.project) && changes.contains(&op.def.name))
+        .then(|| crate::timing::part("copies read", || crate::ecma::snapshot(&cx.project)));
+    let res = crate::timing::part(op.def.name, || {
+        crate::ecma::op(cx, op.def.name, &args).unwrap_or_else(|| (op.run)(cx, args.clone()))
+    });
     if res.is_ok()
         && let Some(s) = &snap
     {
-        let (files, notes) = crate::timing::part("copies write", || crate::ecma::spread(&cx.project, s, op.def.name))?;
+        let (files, notes) =
+            crate::timing::part("copies write", || crate::ecma::spread(&cx.project, s, op.def.name))?;
         if !files.is_empty() || !notes.is_empty() {
-            crate::api::changed(cx, crate::edit::Change { op: "placements".into(), node: String::new(), files, note: notes.join("; ") })?;
+            crate::api::changed(
+                cx,
+                crate::edit::Change {
+                    op: "placements".into(),
+                    node: String::new(),
+                    files,
+                    note: notes.join("; "),
+                },
+            )?;
         }
     }
     let ms = t0.elapsed().as_millis() as u64;
@@ -388,7 +444,10 @@ pub fn spec_report(problems: &str, stopped: Option<&str>) -> String {
     let listed: Vec<String> = lines.map(|l| format!("  {l}")).collect();
     let mut out = String::new();
     if !head.is_empty() {
-        out.push_str(&format!("nodewise spec add: {head}; the others are written, and their nodes can be named:\n{}\n", listed.join("\n")));
+        out.push_str(&format!(
+            "nodewise spec add: {head}; the others are written, and their nodes can be named:\n{}\n",
+            listed.join("\n")
+        ));
     }
     match stopped {
         Some(e) => {
@@ -399,7 +458,9 @@ pub fn spec_report(problems: &str, stopped: Option<&str>) -> String {
             }
             out.push_str("A script of the rest, put right, finishes the design: `nodewise spec add fix.js`.");
         }
-        None => out.push_str("A script of just these calls, put right, finishes the design: `nodewise spec add fix.js`."),
+        None => out.push_str(
+            "A script of just these calls, put right, finishes the design: `nodewise spec add fix.js`.",
+        ),
     }
     out
 }
@@ -479,9 +540,16 @@ pub fn line_diff(old: &str, new: &str) -> Vec<(usize, Vec<String>, Vec<String>)>
 /// What the script changed, file by file, as short diffs: what nodewise wrote beyond the texts the
 /// script gave (paths, `use` lines, `mod` lines, callers) is shown; a hunk of only given lines is
 /// counted. At most 12 lines a file and 80 in all.
-pub(crate) fn diff_text(root: &std::path::Path, before: &std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>) -> String {
-    let given: std::collections::HashSet<String> =
-        GIVEN.lock().unwrap().iter().flat_map(|t| t.lines().map(|l| l.trim().to_string()).collect::<Vec<_>>()).collect();
+pub(crate) fn diff_text(
+    root: &std::path::Path,
+    before: &std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+) -> String {
+    let given: std::collections::HashSet<String> = GIVEN
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t.lines().map(|l| l.trim().to_string()).collect::<Vec<_>>())
+        .collect();
     let mine = |l: &String| l.trim().is_empty() || given.contains(l.trim());
     let mut out = String::new();
     let mut total = 0;
@@ -491,13 +559,17 @@ pub(crate) fn diff_text(root: &std::path::Path, before: &std::collections::BTree
         }
         let rel = path.strip_prefix(root).map(|p| p.display().to_string()).unwrap_or_else(|_| {
             // A file beside the project (docs, skill): from the folder above it.
-            root.parent().and_then(|r| path.strip_prefix(r).ok()).map(|p| format!("../{}", p.display())).unwrap_or_else(|| path.display().to_string())
+            root.parent()
+                .and_then(|r| path.strip_prefix(r).ok())
+                .map(|p| format!("../{}", p.display()))
+                .unwrap_or_else(|| path.display().to_string())
         });
         if rel.starts_with(".nodewise/") || rel.contains("/.nodewise/") {
             continue;
         }
         let now = std::fs::read(path).ok();
-        let (old_s, new_s) = (old.as_deref().map(String::from_utf8_lossy), now.as_deref().map(String::from_utf8_lossy));
+        let (old_s, new_s) =
+            (old.as_deref().map(String::from_utf8_lossy), now.as_deref().map(String::from_utf8_lossy));
         match (&old_s, &new_s) {
             (None, None) => continue,
             (None, Some(n)) => {
@@ -514,7 +586,8 @@ pub(crate) fn diff_text(root: &std::path::Path, before: &std::collections::BTree
         if hunks.is_empty() {
             continue;
         }
-        let (plus, minus): (usize, usize) = hunks.iter().fold((0, 0), |(p, m), h| (p + h.2.len(), m + h.1.len()));
+        let (plus, minus): (usize, usize) =
+            hunks.iter().fold((0, 0), |(p, m), h| (p + h.2.len(), m + h.1.len()));
         let mut lines = vec![];
         let mut as_given = 0;
         for (at, gone, put) in &hunks {
@@ -525,7 +598,11 @@ pub(crate) fn diff_text(root: &std::path::Path, before: &std::collections::BTree
             }
             // A block taken out whole (a removed node, an arm): one line, not its code again.
             if put.is_empty() && gone.len() > 3 {
-                lines.push(format!("    {at:>5} - {} lines taken out, from `{}`", gone.len(), gone.iter().find(|g| !g.trim().is_empty()).map(|g| g.trim()).unwrap_or("")));
+                lines.push(format!(
+                    "    {at:>5} - {} lines taken out, from `{}`",
+                    gone.len(),
+                    gone.iter().find(|g| !g.trim().is_empty()).map(|g| g.trim()).unwrap_or("")
+                ));
                 continue;
             }
             for g in gone {

@@ -7,9 +7,9 @@ use anyhow::{Context, Result, bail};
 use nodewise_contract::{parse_contract, same_name};
 use serde::Serialize;
 
+use crate::{index, log, rust};
 use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Kind, Node};
-use crate::{index, log, rust};
 
 /// What a change did.
 #[derive(Debug, Clone, Serialize)]
@@ -83,11 +83,15 @@ pub(crate) fn write_checked(project: &Project, file: &str, new: &str, what: &str
     let err = if js { crate::ecma::syntax_error(new) } else { syntax_error_near(new, from) };
     if let Some(e) = err {
         let before = read(project, file).unwrap_or_default();
-        let was_bad = if js { crate::ecma::syntax_error(&before).is_some() } else { syntax_error(&before).is_some() };
+        let was_bad =
+            if js { crate::ecma::syntax_error(&before).is_some() } else { syntax_error(&before).is_some() };
         if !was_bad {
             // In a script, the steps are judged together: a later step may close what this one opened.
             if crate::journal::is_open() {
-                DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).push((file.to_string(), format!("{what} breaks {} ({e})", module_name(project, file))));
+                DEFERRED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((file.to_string(), format!("{what} breaks {} ({e})", module_name(project, file))));
             } else {
                 bail!("{what} would break {} ({e}); nothing was written", module_name(project, file));
             }
@@ -109,7 +113,8 @@ pub(crate) fn indent_of(src: &str, at: usize) -> String {
 
 /// A contract's text as a comment block: `// contract <name>` and its lines.
 pub fn render_block(text: &str, name: &str, indent: &str) -> Result<String> {
-    let mut lines: Vec<String> = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let mut lines: Vec<String> =
+        text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     // Comment marks given by the caller are dropped.
     for l in &mut lines {
         if let Some(r) = l.strip_prefix("//") {
@@ -120,7 +125,10 @@ pub fn render_block(text: &str, name: &str, indent: &str) -> Result<String> {
     match lines.first() {
         Some(first) if first.starts_with("contract ") || first == "contract" => {
             let given = first.trim_start_matches("contract").trim();
-            if !given.is_empty() && given != name && !same_name(given, name.rsplit('.').next().unwrap_or(name)) {
+            if !given.is_empty()
+                && given != name
+                && !same_name(given, name.rsplit('.').next().unwrap_or(name))
+            {
                 bail!("the contract is named `{given}` but the node is `{name}`");
             }
             lines.remove(0);
@@ -172,7 +180,11 @@ pub fn contract_set(project: &Project, db: &Db, node: &str, text: &str) -> Resul
         new.replace_range(start..end, &block);
         write_checked(project, &n.file, &new, "the contract", start)?;
     }
-    let callers = db.callers_transitive(&n.id).iter().filter(|c| db.node(c).is_some_and(|x| x.contract.is_some())).count();
+    let callers = db
+        .callers_transitive(&n.id)
+        .iter()
+        .filter(|c| db.node(c).is_some_and(|x| x.contract.is_some()))
+        .count();
     Ok(Change {
         op: "contract_set".into(),
         node: n.id.clone(),
@@ -180,7 +192,11 @@ pub fn contract_set(project: &Project, db: &Db, node: &str, text: &str) -> Resul
         note: format!(
             "contract {verb}. `nodewise check {}` runs its checks{}",
             n.name,
-            if callers > 0 { format!(" and those of {callers} callers with contracts") } else { String::new() }
+            if callers > 0 {
+                format!(" and those of {callers} callers with contracts")
+            } else {
+                String::new()
+            }
         ),
     })
 }
@@ -193,7 +209,15 @@ pub fn example_set(project: &Project, db: &Db, node: &str, which: &str, new: Opt
     let n = db.resolve(node)?;
     let Some(c) = &n.contract else { bail!("{} has no contract", n.name) };
     let mut lines: Vec<String> = c.text.lines().map(|l| l.trim().to_string()).collect();
-    let listing = || lines.iter().enumerate().skip(1).map(|(i, l)| format!("  {} {l}", i + 1)).collect::<Vec<_>>().join("\n");
+    let listing = || {
+        lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(i, l)| format!("  {} {l}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let at = match which.trim().parse::<usize>() {
         Ok(k) if k >= 2 && k <= lines.len() => k - 1,
         Ok(k) => bail!("{} has no line {k}; its lines:\n{}", n.name, listing()),
@@ -201,11 +225,21 @@ pub fn example_set(project: &Project, db: &Db, node: &str, which: &str, new: Opt
             // Runs of spaces count as one: a contract aligns its columns, a check's text does not.
             let squeeze = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
             let want = squeeze(which);
-            let hits: Vec<usize> = lines.iter().enumerate().skip(1).filter(|(_, l)| squeeze(l).contains(&want)).map(|(i, _)| i).collect();
+            let hits: Vec<usize> = lines
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(_, l)| squeeze(l).contains(&want))
+                .map(|(i, _)| i)
+                .collect();
             match hits.as_slice() {
                 [i] => *i,
                 [] => bail!("no line of {}'s contract holds `{which}`; its lines:\n{}", n.name, listing()),
-                _ => bail!("several lines of {}'s contract hold `{which}`: give the number; its lines:\n{}", n.name, listing()),
+                _ => bail!(
+                    "several lines of {}'s contract hold `{which}`: give the number; its lines:\n{}",
+                    n.name,
+                    listing()
+                ),
             }
         }
     };
@@ -213,7 +247,22 @@ pub fn example_set(project: &Project, db: &Db, node: &str, which: &str, new: Opt
         Some(t) => {
             let t = t.trim();
             let keyword = t.split_whitespace().next().unwrap_or("");
-            let kinds = ["example", "recorded", "rule", "gen", "when", "note", "size", "error", "in", "out", "calls", "emits", "type", "exception"];
+            let kinds = [
+                "example",
+                "recorded",
+                "rule",
+                "gen",
+                "when",
+                "note",
+                "size",
+                "error",
+                "in",
+                "out",
+                "calls",
+                "emits",
+                "type",
+                "exception",
+            ];
             lines[at] = if kinds.contains(&keyword) { t.to_string() } else { format!("example {t}") };
             "example_set"
         }
@@ -240,7 +289,10 @@ pub fn example_add(project: &Project, db: &Db, node: &str, line: &str) -> Result
     };
     let mut lines: Vec<String> = c.text.lines().skip(1).map(|l| l.trim().to_string()).collect();
     let new_line = format!("example {line}");
-    if lines.iter().any(|l| l.split_whitespace().collect::<Vec<_>>() == new_line.split_whitespace().collect::<Vec<_>>()) {
+    if lines
+        .iter()
+        .any(|l| l.split_whitespace().collect::<Vec<_>>() == new_line.split_whitespace().collect::<Vec<_>>())
+    {
         bail!("{} already has this example", n.name);
     }
     let last = lines.iter().rposition(|l| l.starts_with("example"));
@@ -277,7 +329,12 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
         // After the keyword: an attribute before it has parentheses of its own.
         let kw = ["struct ", "enum ", "union "].iter().filter_map(|k| item.find(k)).min().unwrap_or(0);
         let rest = &item[kw..];
-        let at = kw + rest.find('{').or_else(|| rest.find('(')).or_else(|| rest.rfind(';')).ok_or_else(|| anyhow::anyhow!("{} has no body to replace", n.name))?;
+        let at = kw
+            + rest
+                .find('{')
+                .or_else(|| rest.find('('))
+                .or_else(|| rest.rfind(';'))
+                .ok_or_else(|| anyhow::anyhow!("{} has no body to replace", n.name))?;
         let head_end = n.span.start_byte + item[..at].trim_end().len();
         (head_end, n.span.end_byte, format!(" {}", reindent(body, &indent_of(&src, n.span.start_byte))))
     } else if n.kind == Kind::Type || n.kind == Kind::Constant || n.kind == Kind::Macro {
@@ -294,7 +351,10 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
         } else {
             let unit = if js { "  " } else { "    " };
             let flat = body.lines().filter(|l| !l.trim().is_empty()).all(|l| !l.starts_with([' ', '\t']));
-            let inner: Vec<String> = body.lines().map(|l| if flat && !l.trim().is_empty() { format!("{unit}{l}") } else { l.to_string() }).collect();
+            let inner: Vec<String> = body
+                .lines()
+                .map(|l| if flat && !l.trim().is_empty() { format!("{unit}{l}") } else { l.to_string() })
+                .collect();
             format!("{{\n{}\n}}", inner.join("\n"))
         };
         (n.body.start_byte, n.body.end_byte, reindent(&b, &indent_of(&src, n.body.start_byte)))
@@ -415,7 +475,11 @@ fn nearest_lines(src: &str, s0: usize, e0: usize, old: &str, label: &str) -> Str
         let shared = old_toks.intersection(&block_toks).count();
         let mut bonus = 0usize;
         for ol in &old_lines {
-            if ol.len() >= 4 && lines[i..i + win].iter().any(|l| l.trim().contains(ol) || ol.contains(l.trim()) && l.trim().len() >= 4) {
+            if ol.len() >= 4
+                && lines[i..i + win]
+                    .iter()
+                    .any(|l| l.trim().contains(ol) || ol.contains(l.trim()) && l.trim().len() >= 4)
+            {
                 bonus += 3;
             }
         }
@@ -445,7 +509,15 @@ fn nearest_lines(src: &str, s0: usize, e0: usize, old: &str, label: &str) -> Str
 }
 
 /// Applies `old -> new` to `src` within `s0..e0` according to `opts`, returning `(new_src, first_byte, count)`.
-fn apply_replace(src: &str, s0: usize, e0: usize, old: &str, new: &str, opts: &ReplaceOpts, label: &str) -> Result<(String, usize, usize)> {
+fn apply_replace(
+    src: &str,
+    s0: usize,
+    e0: usize,
+    old: &str,
+    new: &str,
+    opts: &ReplaceOpts,
+    label: &str,
+) -> Result<(String, usize, usize)> {
     let mut old_owned = None;
     let mut new_owned = None;
     let mut found = matches_loose(&src[s0..e0], old);
@@ -476,19 +548,23 @@ fn apply_replace(src: &str, s0: usize, e0: usize, old: &str, new: &str, opts: &R
         let (a, b) = found[k - 1];
         vec![(s0 + a, s0 + b)]
     } else if let Some(near) = opts.near {
-        let best = found
-            .iter()
-            .min_by_key(|(a, _)| line_of(s0 + *a).abs_diff(near))
-            .unwrap();
+        let best = found.iter().min_by_key(|(a, _)| line_of(s0 + *a).abs_diff(near)).unwrap();
         vec![(s0 + best.0, s0 + best.1)]
     } else if found.len() == 1 {
         vec![(s0 + found[0].0, s0 + found[0].1)]
     } else {
-        let mut msg = format!("the text is {} times in {label} (pass nth=K, near=LINE, all=true, or give more context):\n", found.len());
+        let mut msg = format!(
+            "the text is {} times in {label} (pass nth=K, near=LINE, all=true, or give more context):\n",
+            found.len()
+        );
         for (i, (a, _)) in found.iter().enumerate() {
             let ln = line_of(s0 + *a);
             let txt = src.lines().nth(ln.saturating_sub(1)).unwrap_or("").trim();
-            msg.push_str(&format!("  {} (line {ln}): {}\n", i + 1, txt.chars().take(100).collect::<String>()));
+            msg.push_str(&format!(
+                "  {} (line {ln}): {}\n",
+                i + 1,
+                txt.chars().take(100).collect::<String>()
+            ));
         }
         bail!("{}", msg.trim_end());
     };
@@ -500,8 +576,19 @@ fn apply_replace(src: &str, s0: usize, e0: usize, old: &str, new: &str, opts: &R
     let edges = |out: &str, a: usize, b: usize| {
         let gone = |f: fn(&str) -> bool| f(old) && !f(new);
         let before = out[..a].trim_end_matches([' ', '\t']);
-        let a = if gone(|t| t.starts_with(char::is_whitespace)) && !before.is_empty() && !before.ends_with('\n') { before.len() } else { a };
-        let b = if gone(|t| t.ends_with(char::is_whitespace)) { out.len() - out[b..].trim_start_matches([' ', '\t']).len() } else { b };
+        let a = if gone(|t| t.starts_with(char::is_whitespace))
+            && !before.is_empty()
+            && !before.ends_with('\n')
+        {
+            before.len()
+        } else {
+            a
+        };
+        let b = if gone(|t| t.ends_with(char::is_whitespace)) {
+            out.len() - out[b..].trim_start_matches([' ', '\t']).len()
+        } else {
+            b
+        };
         (a, b)
     };
     for (a, b) in ranges.into_iter().rev() {
@@ -532,7 +619,9 @@ fn apply_replace(src: &str, s0: usize, e0: usize, old: &str, new: &str, opts: &R
 pub fn body_replace(project: &Project, db: &Db, node: &str, old: &str, new: &str) -> Result<Change> {
     match body_replace_with(project, db, node, old, new, &ReplaceOpts::default()) {
         Err(e) => match crate::remove::gone_with_arm(old) {
-            Some(note) => Ok(Change { op: "body_replace".into(), node: node.to_string(), files: vec![], note }),
+            Some(note) => {
+                Ok(Change { op: "body_replace".into(), node: node.to_string(), files: vec![], note })
+            }
             None => Err(e),
         },
         ok => ok,
@@ -540,7 +629,14 @@ pub fn body_replace(project: &Project, db: &Db, node: &str, old: &str, new: &str
 }
 
 /// `body_replace` with occurrence options (`nth`, `near`, `all`).
-pub fn body_replace_with(project: &Project, db: &Db, node: &str, old: &str, new: &str, opts: &ReplaceOpts) -> Result<Change> {
+pub fn body_replace_with(
+    project: &Project,
+    db: &Db,
+    node: &str,
+    old: &str,
+    new: &str,
+    opts: &ReplaceOpts,
+) -> Result<Change> {
     let n = match db.resolve(node) {
         Ok(n) => n,
         Err(e) => {
@@ -554,23 +650,42 @@ pub fn body_replace_with(project: &Project, db: &Db, node: &str, old: &str, new:
                 }
                 crate::journal::write(&abs, &out)?;
                 let plural = if count > 1 { format!(" ({count} places)") } else { String::new() };
-                return Ok(Change { op: "body_replace".into(), node: rel.clone(), files: vec![rel.clone()], note: format!("replaced in {rel}{plural}") });
+                return Ok(Change {
+                    op: "body_replace".into(),
+                    node: rel.clone(),
+                    files: vec![rel.clone()],
+                    note: format!("replaced in {rel}{plural}"),
+                });
             }
             // Fall back to a module (`nodewise::main`, `nodewise`) or Rust source file path so top-level
             // declarations (`mod`, `use`, `#![...]`) can be edited with `body_replace` too.
-            let mod_file = match crate::ecma::module_file(project, node).map(Ok).unwrap_or_else(|| crate::modules::file_of(project, node)) {
+            let mod_file = match crate::ecma::module_file(project, node)
+                .map(Ok)
+                .unwrap_or_else(|| crate::modules::file_of(project, node))
+            {
                 Ok(f) => Some(f),
                 Err(_) => {
                     // A file path: the one file it names, never the first of several (`main.rs`).
                     let want = node.trim().trim_start_matches("./");
-                    let of: Vec<&str> = db.files.iter().filter(|f| f.path == want || f.path.ends_with(&format!("/{want}"))).map(|f| f.path.as_str()).collect();
+                    let of: Vec<&str> = db
+                        .files
+                        .iter()
+                        .filter(|f| f.path == want || f.path.ends_with(&format!("/{want}")))
+                        .map(|f| f.path.as_str())
+                        .collect();
                     match of.as_slice() {
                         // A Rust file of no crate the project builds (a file nodewise ships and writes
                         // out, such as a harness's): its text, as any file.
-                        [] if want.ends_with(".rs") && project.root.join(want).is_file() => Some(want.to_string()),
+                        [] if want.ends_with(".rs") && project.root.join(want).is_file() => {
+                            Some(want.to_string())
+                        }
                         [] => None,
                         [one] => Some(one.to_string()),
-                        many => bail!("`{node}` names {} files; give the path of one: {}", many.len(), many.join(", ")),
+                        many => bail!(
+                            "`{node}` names {} files; give the path of one: {}",
+                            many.len(),
+                            many.join(", ")
+                        ),
                     }
                 }
             };
@@ -579,18 +694,29 @@ pub fn body_replace_with(project: &Project, db: &Db, node: &str, old: &str, new:
                 let (out, a, count) = apply_replace(&src, 0, src.len(), old, new, opts, &file)?;
                 write_checked(project, &file, &out, "the change", a)?;
                 let plural = if count > 1 { format!(" ({count} places)") } else { String::new() };
-                return Ok(Change { op: "body_replace".into(), node: file.clone(), files: vec![file.clone()], note: format!("replaced in {file}{plural}") });
+                return Ok(Change {
+                    op: "body_replace".into(),
+                    node: file.clone(),
+                    files: vec![file.clone()],
+                    note: format!("replaced in {file}{plural}"),
+                });
             }
             let q = node.replace("::", ".");
             let holds: Vec<&Node> = db
                 .nodes
                 .iter()
                 .filter(|m| m.name == q || m.id.replace("::", ".").ends_with(&format!(".{q}")))
-                .filter(|m| read(project, &m.file).is_ok_and(|s| !matches_loose(&s[m.span.start_byte..m.span.end_byte.min(s.len())], old).is_empty()))
+                .filter(|m| {
+                    read(project, &m.file).is_ok_and(|s| {
+                        !matches_loose(&s[m.span.start_byte..m.span.end_byte.min(s.len())], old).is_empty()
+                    })
+                })
                 .collect();
             // A change goes only to the node named: one that holds the text is offered, not taken.
             match holds.as_slice() {
-                [one] => bail!("{e}. The text is in {} ({}:{}): name it", one.id, one.file, one.span.start_line),
+                [one] => {
+                    bail!("{e}. The text is in {} ({}:{}): name it", one.id, one.file, one.span.start_line)
+                }
                 _ => return Err(e),
             }
         }
@@ -603,14 +729,22 @@ pub fn body_replace_with(project: &Project, db: &Db, node: &str, old: &str, new:
             if let Some(c) = &n.contract
                 && !matches_loose(&src[c.span.start_byte..c.span.end_byte.min(src.len())], old).is_empty()
             {
-                bail!("the text is in {}'s contract block, not its code; use `example_set`, `example_remove`, or `contract_set`", n.name);
+                bail!(
+                    "the text is in {}'s contract block, not its code; use `example_set`, `example_remove`, or `contract_set`",
+                    n.name
+                );
             }
             if let Some(other) = db.nodes.iter().find(|m| {
                 m.file == n.file
                     && m.id != n.id
                     && !matches_loose(&src[m.span.start_byte..m.span.end_byte.min(src.len())], old).is_empty()
             }) {
-                bail!("{e:#}\n(hint: that text is in {} at {}:{})", other.id, other.file, other.span.start_line);
+                bail!(
+                    "{e:#}\n(hint: that text is in {} at {}:{})",
+                    other.id,
+                    other.file,
+                    other.span.start_line
+                );
             }
             return Err(e);
         }
@@ -621,7 +755,12 @@ pub fn body_replace_with(project: &Project, db: &Db, node: &str, old: &str, new:
         write_checked(project, &n.file, &out, "the change", a)?;
     }
     let plural = if count > 1 { format!(" ({count} places)") } else { String::new() };
-    Ok(Change { op: "body_replace".into(), node: n.id.clone(), files: vec![n.file.clone()], note: format!("replaced in {}{plural}. `nodewise check {}` runs its checks", n.name, n.name) })
+    Ok(Change {
+        op: "body_replace".into(),
+        node: n.id.clone(),
+        files: vec![n.file.clone()],
+        note: format!("replaced in {}{plural}. `nodewise check {}` runs its checks", n.name, n.name),
+    })
 }
 
 /// `nodewise.replace_in(targets, old, new)`: replace `old` with `new` across many nodes/files in one
@@ -654,14 +793,24 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
             } else if let Ok(n) = db.resolve(part) {
                 searched.push(n.id.clone());
                 scopes.entry(n.file.clone()).or_default().push((n.span.start_byte, n.span.end_byte));
-            } else if let Some(f) = crate::ecma::module_file(project, part).or_else(|| crate::modules::file_of(project, part).ok()) {
+            } else if let Some(f) = crate::ecma::module_file(project, part)
+                .or_else(|| crate::modules::file_of(project, part).ok())
+            {
                 let len = read(project, &f).map(|s| s.len()).unwrap_or(0);
                 searched.push(format!("{part} ({f})"));
                 scopes.insert(f, vec![(0, len)]);
             } else if let Some(f) = {
-                let of: Vec<&nodewise_core::db::FileInfo> = db.files.iter().filter(|f| f.path == part || f.path.ends_with(&format!("/{part}"))).collect();
+                let of: Vec<&nodewise_core::db::FileInfo> = db
+                    .files
+                    .iter()
+                    .filter(|f| f.path == part || f.path.ends_with(&format!("/{part}")))
+                    .collect();
                 if of.len() > 1 {
-                    bail!("`{part}` names {} files; give the path of one: {}", of.len(), of.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", "));
+                    bail!(
+                        "`{part}` names {} files; give the path of one: {}",
+                        of.len(),
+                        of.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ")
+                    );
                 }
                 of.first().copied()
             } {
@@ -738,9 +887,17 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
         bail!(
             "the text was not found in {}",
             match searched.as_slice() {
-                [] => format!("`{}`, which names no code (nothing calls it, or there are no docs)", targets.join(",")),
+                [] => format!(
+                    "`{}`, which names no code (nothing calls it, or there are no docs)",
+                    targets.join(",")
+                ),
                 all if all.len() <= 5 => all.join(", "),
-                all => format!("any of the {} places searched: {} and {} more", all.len(), all[..5].join(", "), all.len() - 5),
+                all => format!(
+                    "any of the {} places searched: {} and {} more",
+                    all.len(),
+                    all[..5].join(", "),
+                    all.len() - 5
+                ),
             }
         );
     }
@@ -759,9 +916,14 @@ fn broken_home(project: &Project, node: &str) -> Option<String> {
         return None;
     }
     let (module, _) = node.rsplit_once("::")?;
-    let f = crate::ecma::module_file(project, module).or_else(|| crate::modules::file_of(project, module).ok())?;
+    let f = crate::ecma::module_file(project, module)
+        .or_else(|| crate::modules::file_of(project, module).ok())?;
     let src = read(project, &f).ok()?;
-    let broken = if f.ends_with(".js") || f.ends_with(".mjs") { crate::ecma::syntax_error(&src).is_some() } else { syntax_error(&src).is_some() };
+    let broken = if f.ends_with(".js") || f.ends_with(".mjs") {
+        crate::ecma::syntax_error(&src).is_some()
+    } else {
+        syntax_error(&src).is_some()
+    };
     broken.then_some(f)
 }
 
@@ -819,7 +981,9 @@ pub fn file_set(project: &Project, path: &str, text: &str) -> Result<Change> {
             bail!("`{rel}` is not JavaScript: nodewise.file_set writes a JavaScript file outside the mods");
         }
         if crate::ecma::in_mods(project, &at) {
-            bail!("`{rel}` is in a mod: its code goes in with `nodewise.node_add(module, code)` (and is changed with body_set, replace_in...)");
+            bail!(
+                "`{rel}` is in a mod: its code goes in with `nodewise.node_add(module, code)` (and is changed with body_set, replace_in...)"
+            );
         }
         if let Some(e) = crate::ecma::syntax_error(text) {
             bail!("{rel} would not parse as JavaScript ({e}); nothing was written");
@@ -829,7 +993,15 @@ pub fn file_set(project: &Project, path: &str, text: &str) -> Result<Change> {
             std::fs::create_dir_all(d)?;
         }
         crate::journal::write(at, text)?;
-        return Ok(Change { op: "file_set".into(), node: rel.clone(), files: vec![rel.clone()], note: format!("{rel} {} (outside the mods: nodewise does not index it)", if existed { "replaced" } else { "made" }) });
+        return Ok(Change {
+            op: "file_set".into(),
+            node: rel.clone(),
+            files: vec![rel.clone()],
+            note: format!(
+                "{rel} {} (outside the mods: nodewise does not index it)",
+                if existed { "replaced" } else { "made" }
+            ),
+        });
     }
     let kind = if name == "Cargo.toml" {
         "manifest"
@@ -838,7 +1010,9 @@ pub fn file_set(project: &Project, path: &str, text: &str) -> Result<Change> {
     } else if name == "main.rs" || in_bin {
         "program root"
     } else {
-        bail!("`{rel}` is not a manifest (Cargo.toml), a build script (build.rs) or a program root (src/main.rs, src/bin/<name>.rs): other code goes in with `nodewise.node_add(module, code)`")
+        bail!(
+            "`{rel}` is not a manifest (Cargo.toml), a build script (build.rs) or a program root (src/main.rs, src/bin/<name>.rs): other code goes in with `nodewise.node_add(module, code)`"
+        )
     };
     if kind == "manifest" {
         if let Err(e) = text.parse::<toml::Table>() {
@@ -853,20 +1027,39 @@ pub fn file_set(project: &Project, path: &str, text: &str) -> Result<Change> {
         std::fs::create_dir_all(d)?;
     }
     crate::journal::write(at, text)?;
-    Ok(Change { op: "file_set".into(), node: rel.clone(), files: vec![rel.clone()], note: format!("{kind} {}", if existed { "replaced" } else { "made" }) })
+    Ok(Change {
+        op: "file_set".into(),
+        node: rel.clone(),
+        files: vec![rel.clone()],
+        note: format!("{kind} {}", if existed { "replaced" } else { "made" }),
+    })
 }
 
 /// A whole fn given to `body set` (doc, attributes and signature too): its body when the
 /// signature is the node's, an error naming the command that changes a signature otherwise.
 fn whole_fn_body(text: &str, n: &Node) -> Result<Option<String>> {
-    let lines: Vec<&str> = text.lines().skip_while(|l| {
-        let t = l.trim_start();
-        t.starts_with("///") || t.starts_with("//") || t.starts_with("#[") || t.is_empty()
-    }).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .skip_while(|l| {
+            let t = l.trim_start();
+            t.starts_with("///") || t.starts_with("//") || t.starts_with("#[") || t.is_empty()
+        })
+        .collect();
     let first = lines.first().map(|l| l.trim_start()).unwrap_or("");
-    let is_fn = ["fn ", "pub fn ", "pub(crate) fn ", "pub(super) fn ", "async fn ", "pub async fn ", "const fn ", "pub const fn ", "unsafe fn ", "pub unsafe fn "]
-        .iter()
-        .any(|k| first.starts_with(k));
+    let is_fn = [
+        "fn ",
+        "pub fn ",
+        "pub(crate) fn ",
+        "pub(super) fn ",
+        "async fn ",
+        "pub async fn ",
+        "const fn ",
+        "pub const fn ",
+        "unsafe fn ",
+        "pub unsafe fn ",
+    ]
+    .iter()
+    .any(|k| first.starts_with(k));
     if !is_fn {
         return Ok(None);
     }
@@ -881,7 +1074,8 @@ fn whole_fn_body(text: &str, n: &Node) -> Result<Option<String>> {
             if sig.trim_end_matches(" where") != want && sig != want {
                 bail!(
                     "this is a whole fn, and its signature `{sig}` is not {}'s `{want}`. `nodewise.body_set` takes the body (`{{ ... }}`); `nodewise.signature_set(\"{}\", \"<signature>\")` changes the signature",
-                    n.name, n.name
+                    n.name,
+                    n.name
                 );
             }
             return Ok(Some(code[b.start_byte()..b.end_byte()].to_string()));
@@ -897,10 +1091,21 @@ fn whole_fn_body(text: &str, n: &Node) -> Result<Option<String>> {
 /// `text` with its common indent taken off and `indent` put on every line that is not empty.
 fn indent_block(text: &str, indent: &str) -> String {
     let lines: Vec<&str> = text.trim_matches('\n').lines().collect();
-    let common = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let common = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
     lines
         .iter()
-        .map(|l| if l.trim().is_empty() { String::new() } else { format!("{indent}{}", &l[common.min(l.len() - l.trim_start().len())..]) })
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                format!("{indent}{}", &l[common.min(l.len() - l.trim_start().len())..])
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -920,7 +1125,12 @@ fn reindent(text: &str, indent: &str) -> String {
         }
         _ => 0,
     };
-    let text: String = lines.iter().enumerate().map(|(i, l)| if i > 0 && l.len() >= base { &l[base..] } else { *l }).collect::<Vec<_>>().join("\n");
+    let text: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| if i > 0 && l.len() >= base { &l[base..] } else { *l })
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut out = String::new();
     for (i, l) in text.lines().enumerate() {
         if i > 0 {
@@ -945,8 +1155,13 @@ fn written_bodies(code: &str) -> Vec<String> {
     while let Some(x) = stack.pop() {
         if x.kind() == "function_item" {
             // A `const fn` is data (a table's entries): a spec gives it whole.
-            let is_const = code[x.byte_range()].split('(').next().is_some_and(|h| h.split_whitespace().any(|w| w == "const"));
-            if let (Some(b), Some(nm), false) = (x.child_by_field_name("body"), x.child_by_field_name("name"), is_const) {
+            let is_const = code[x.byte_range()]
+                .split('(')
+                .next()
+                .is_some_and(|h| h.split_whitespace().any(|w| w == "const"));
+            if let (Some(b), Some(nm), false) =
+                (x.child_by_field_name("body"), x.child_by_field_name("name"), is_const)
+            {
                 let norm = code[b.byte_range()].split_whitespace().collect::<String>();
                 if norm != "{todo!()}" && !norm.starts_with("{todo!()as") {
                     out.push(code[nm.byte_range()].to_string());
@@ -971,8 +1186,14 @@ pub struct AddOptions {
 
 /// The names of the items in a piece of code (for messages): `convert, Unit`.
 pub fn item_names(code: &str) -> String {
-    let read = nodewise_core::rust::read_file(code, "new.rs", "new", "", &nodewise_core::config::Rules::default());
-    let names: Vec<String> = read.nodes.iter().filter(|n| n.owner.is_none() || n.kind == Kind::Type).map(|n| n.name.clone()).collect();
+    let read =
+        nodewise_core::rust::read_file(code, "new.rs", "new", "", &nodewise_core::config::Rules::default());
+    let names: Vec<String> = read
+        .nodes
+        .iter()
+        .filter(|n| n.owner.is_none() || n.kind == Kind::Type)
+        .map(|n| n.name.clone())
+        .collect();
     if names.is_empty() { "the code".into() } else { names.join(", ") }
 }
 
@@ -980,7 +1201,8 @@ pub fn item_names(code: &str) -> String {
 /// and parents) when it is new. An item that the module has already (same name) is replaced, with
 /// its contract; a body of `todo!()` keeps the body the node has.
 pub fn node_add(project: &Project, db: &Db, module: &str, code: &str, opts: &AddOptions) -> Result<Change> {
-    node_add_inner(project, db, module, code, opts).map_err(|e| e.context(format!("node add {} in {module}", item_names(code))))
+    node_add_inner(project, db, module, code, opts)
+        .map_err(|e| e.context(format!("node add {} in {module}", item_names(code))))
 }
 
 /// `fn f(x: f64) -> f64;` (a signature with no body, outside a trait) as `fn f(x: f64) -> f64 { todo!() }`:
@@ -991,9 +1213,15 @@ pub fn with_stand_in_bodies(project: &Project, code: &str) -> String {
     let mut ends: Vec<(usize, Option<String>)> = vec![];
     let mut todo_bodies: Vec<(std::ops::Range<usize>, String)> = vec![];
     let mut stack = vec![tree.root_node()];
-    let ret_of = |x: tree_sitter::Node| x.child_by_field_name("return_type").map(|r| code[r.byte_range()].to_string()).and_then(|r| crate::standin::impl_type(project, &r));
+    let ret_of = |x: tree_sitter::Node| {
+        x.child_by_field_name("return_type")
+            .map(|r| code[r.byte_range()].to_string())
+            .and_then(|r| crate::standin::impl_type(project, &r))
+    };
     while let Some(x) = stack.pop() {
-        if x.kind() == "function_signature_item" && !x.parent().is_some_and(|p| p.parent().is_some_and(|t| t.kind() == "trait_item")) {
+        if x.kind() == "function_signature_item"
+            && !x.parent().is_some_and(|p| p.parent().is_some_and(|t| t.kind() == "trait_item"))
+        {
             ends.push((x.end_byte(), ret_of(x)));
         }
         if x.kind() == "function_item"
@@ -1042,8 +1270,11 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
     }
     // A type named as the place: the code is its methods, in its own `impl` block (made when it
     // has none), never a module of that name.
-    if let Some(t) = db.nodes.iter().find(|n| n.kind == Kind::Type && (n.id == module || n.id == format!("{}::{module}", n.krate)) && matches!(n.owner.as_deref(), Some("struct" | "enum")))
-    {
+    if let Some(t) = db.nodes.iter().find(|n| {
+        n.kind == Kind::Type
+            && (n.id == module || n.id == format!("{}::{module}", n.krate))
+            && matches!(n.owner.as_deref(), Some("struct" | "enum"))
+    }) {
         let (file, close) = inherent_impl_close(project, t)?;
         return add_inline(project, db, &file, close, "    ", code);
     }
@@ -1062,8 +1293,14 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
             }
         }
         if !cur.trim_start().starts_with("//!") {
-            let lines: String = doc.lines().map(|l| if l.trim().is_empty() { "//!\n".to_string() } else { format!("//! {l}\n") }).collect();
-            crate::journal::write(project.root.join(&file), format!("{lines}{}{cur}", if cur.is_empty() { "" } else { "\n" }))?;
+            let lines: String = doc
+                .lines()
+                .map(|l| if l.trim().is_empty() { "//!\n".to_string() } else { format!("//! {l}\n") })
+                .collect();
+            crate::journal::write(
+                project.root.join(&file),
+                format!("{lines}{}{cur}", if cur.is_empty() { "" } else { "\n" }),
+            )?;
         }
     }
     // Workspace crates the code uses: dependencies of this one.
@@ -1071,7 +1308,8 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
     let crates = crate::modules::crates(project);
     let own_pkg = crates.iter().find(|(n, _)| *n == own).map(|(_, c)| (c.package.clone(), c.dir.clone()));
     if let Some((own_pkg, own_dir)) = &own_pkg {
-        let manifest = std::fs::read_to_string(project.root.join(own_dir).join("Cargo.toml")).unwrap_or_default();
+        let manifest =
+            std::fs::read_to_string(project.root.join(own_dir).join("Cargo.toml")).unwrap_or_default();
         for l in code.lines().map(str::trim) {
             let Some(rest) = l.strip_prefix("use ").or_else(|| l.strip_prefix("pub use ")) else { continue };
             let first = rest.split("::").next().unwrap_or("").trim_start_matches('{').trim();
@@ -1079,7 +1317,11 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
                 continue;
             }
             if let Some((_, c)) = crates.iter().find(|(n, _)| n == first) {
-                let has = manifest.lines().any(|m| m.trim_start().starts_with(&format!("{} ", c.package)) || m.trim_start().starts_with(&format!("{}=", c.package)) || m.trim_start().starts_with(&format!("{} =", c.package)));
+                let has = manifest.lines().any(|m| {
+                    m.trim_start().starts_with(&format!("{} ", c.package))
+                        || m.trim_start().starts_with(&format!("{}=", c.package))
+                        || m.trim_start().starts_with(&format!("{} =", c.package))
+                });
                 if !has {
                     crate::cratecmd::dep(project, own_pkg, &c.package)?;
                 }
@@ -1087,7 +1329,9 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
         }
     }
     let db_now;
-    let db = if made.is_empty() && opts.doc.is_none() { db } else {
+    let db = if made.is_empty() && opts.doc.is_none() {
+        db
+    } else {
         db_now = index::open_after(project, "written by nodewise")?;
         &db_now
     };
@@ -1100,20 +1344,33 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
     if !has_items && !replaced.is_empty() {
         // Only replacements, and maybe `use` lines.
         let mut new = read(project, &file)?;
-        for l in code.lines().map(str::trim_end).filter(|l| l.starts_with("use ") || l.starts_with("pub use ") || l.starts_with("pub(crate) use ")) {
+        for l in code.lines().map(str::trim_end).filter(|l| {
+            l.starts_with("use ") || l.starts_with("pub use ") || l.starts_with("pub(crate) use ")
+        }) {
             if let Some((with, _)) = insert_use(&new, l) {
                 new = with;
             }
         }
         write_checked(project, &file, &new, "the use lines", 0)?;
-        return Ok(Change { op: "node_add".into(), node: String::new(), files: vec![file], note: format!("replaced: {}", replaced.join(", ")) });
+        return Ok(Change {
+            op: "node_add".into(),
+            node: String::new(),
+            files: vec![file],
+            note: format!("replaced: {}", replaced.join(", ")),
+        });
     }
     let code = code.as_str();
     let src = read(project, &file)?;
     let at = match after {
         Some(a) => {
             // A short name is read in the module first: `after: "build"` in `nodewise::index`.
-            let n = match db.nodes.iter().filter(|m| m.file == file && (m.name == a || m.name.ends_with(&format!(".{a}")))).collect::<Vec<_>>().as_slice() {
+            let n = match db
+                .nodes
+                .iter()
+                .filter(|m| m.file == file && (m.name == a || m.name.ends_with(&format!(".{a}"))))
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
                 [one] => *one,
                 _ => db.resolve(a)?,
             };
@@ -1143,7 +1400,9 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
     let mut body = vec![];
     for l in code.lines() {
         let t = l.trim_end();
-        let is_use = !l.starts_with(char::is_whitespace) && (t.starts_with("use ") || t.starts_with("pub use ") || t.starts_with("pub(crate) use ")) && t.ends_with(';');
+        let is_use = !l.starts_with(char::is_whitespace)
+            && (t.starts_with("use ") || t.starts_with("pub use ") || t.starts_with("pub(crate) use "))
+            && t.ends_with(';');
         if is_use { uses.push(t.to_string()) } else { body.push(l) }
     }
     let code = body.join("\n");
@@ -1166,26 +1425,40 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
     write_checked(project, &file, &new, "the new code", at)?;
     let before: BTreeSet<&str> = db.nodes.iter().map(|n| n.id.as_str()).collect();
     let fresh = index::open_after(project, "written by nodewise")?;
-    let added: Vec<String> = fresh.nodes.iter().filter(|n| !before.contains(n.id.as_str())).map(|n| n.name.clone()).collect();
+    let added: Vec<String> =
+        fresh.nodes.iter().filter(|n| !before.contains(n.id.as_str())).map(|n| n.name.clone()).collect();
     let no_contract: Vec<String> = fresh
         .nodes
         .iter()
         .filter(|n| !before.contains(n.id.as_str()) && n.contract.is_none() && n.kind.needs_contract())
         .map(|n| n.name.clone())
         .collect();
-    let mut note = format!("added: {}", if added.is_empty() { "no new node".into() } else { added.join(", ") });
+    let mut note =
+        format!("added: {}", if added.is_empty() { "no new node".into() } else { added.join(", ") });
     if !replaced.is_empty() {
         note.push_str(&format!("; replaced: {}", replaced.join(", ")));
     }
     if !no_contract.is_empty() {
         note.push_str(&format!(". Without a contract: {}", no_contract.join(", ")));
     }
-    Ok(Change { op: "node_add".into(), node: added.first().cloned().unwrap_or_default(), files: vec![file], note })
+    Ok(Change {
+        op: "node_add".into(),
+        node: added.first().cloned().unwrap_or_default(),
+        files: vec![file],
+        note,
+    })
 }
 
 /// `node_add` into a module written inside its parent's file: the code goes at the module's end,
 /// indented as its items, with the `use` lines the file does not have already.
-fn add_inline(project: &Project, db: &Db, file: &str, close: usize, indent: &str, code: &str) -> Result<Change> {
+fn add_inline(
+    project: &Project,
+    db: &Db,
+    file: &str,
+    close: usize,
+    indent: &str,
+    code: &str,
+) -> Result<Change> {
     let src = read(project, file)?;
     let mut lines = vec![];
     for l in code.lines() {
@@ -1205,7 +1478,8 @@ fn add_inline(project: &Project, db: &Db, file: &str, close: usize, indent: &str
     write_checked(project, file, &new, "the new code", at)?;
     let before: BTreeSet<&str> = db.nodes.iter().map(|n| n.id.as_str()).collect();
     let fresh = index::open_after(project, "written by nodewise")?;
-    let added: Vec<String> = fresh.nodes.iter().filter(|n| !before.contains(n.id.as_str())).map(|n| n.name.clone()).collect();
+    let added: Vec<String> =
+        fresh.nodes.iter().filter(|n| !before.contains(n.id.as_str())).map(|n| n.name.clone()).collect();
     Ok(Change {
         op: "node_add".into(),
         node: added.first().cloned().unwrap_or_default(),
@@ -1227,7 +1501,9 @@ fn inherent_impl_close(project: &Project, t: &Node) -> Result<(String, usize)> {
                 continue;
             }
             let Some(ty) = x.child_by_field_name("type") else { continue };
-            if nodewise_core::rustgen::head_args(&src[ty.byte_range()]).0.rsplit("::").next() == Some(t.name.as_str()) {
+            if nodewise_core::rustgen::head_args(&src[ty.byte_range()]).0.rsplit("::").next()
+                == Some(t.name.as_str())
+            {
                 last = x.child_by_field_name("body").map(|b| b.end_byte() - 1);
             }
         }
@@ -1280,7 +1556,10 @@ fn items_of(code: &str) -> Vec<Item> {
     for i in 0..root.named_child_count() {
         let x = root.named_child(i).unwrap();
         let kind = x.kind().to_string();
-        if matches!(kind.as_str(), "line_comment" | "block_comment" | "attribute_item" | "inner_attribute_item") {
+        if matches!(
+            kind.as_str(),
+            "line_comment" | "block_comment" | "attribute_item" | "inner_attribute_item"
+        ) {
             continue;
         }
         let mut members = vec![];
@@ -1291,7 +1570,11 @@ fn items_of(code: &str) -> Vec<Item> {
                 for j in 0..body.named_child_count() {
                     let m = body.named_child(j).unwrap();
                     if let Some(nm) = m.child_by_field_name("name") {
-                        members.push((format!("{}:{}", m.kind(), &code[nm.byte_range()]), with_head(code, m.start_byte()), m.end_byte()));
+                        members.push((
+                            format!("{}:{}", m.kind(), &code[nm.byte_range()]),
+                            with_head(code, m.start_byte()),
+                            m.end_byte(),
+                        ));
                     }
                 }
             }
@@ -1302,7 +1585,14 @@ fn items_of(code: &str) -> Vec<Item> {
         } else {
             x.child_by_field_name("name").map(|n| code[n.byte_range()].to_string()).unwrap_or_default()
         };
-        out.push(Item { kind, key, start: with_head(code, x.start_byte()), end: x.end_byte(), members, close });
+        out.push(Item {
+            kind,
+            key,
+            start: with_head(code, x.start_byte()),
+            end: x.end_byte(),
+            members,
+            close,
+        });
     }
     out
 }
@@ -1350,7 +1640,10 @@ fn replace_existing(project: &Project, _db: &Db, file: &str, code: &str) -> Resu
         }
         let Some(old) = old_items.iter().find(|o| o.kind == it.kind && o.key == it.key) else { continue };
         if it.kind != "impl_item" {
-            let text = keep_head(&keep_body(&code[it.start..it.end], &src[old.start..old.end]), &src[old.start..old.end]);
+            let text = keep_head(
+                &keep_body(&code[it.start..it.end], &src[old.start..old.end]),
+                &src[old.start..old.end],
+            );
             swaps.push((old.start, old.end, text));
             taken.push((it.start, it.end));
             names.push(it.key.clone());
@@ -1360,7 +1653,11 @@ fn replace_existing(project: &Project, _db: &Db, file: &str, code: &str) -> Resu
         let mut added = String::new();
         for (k, ms, me) in &it.members {
             match old.members.iter().find(|(ok, _, _)| ok == k) {
-                Some((_, os, oe)) => swaps.push((*os, *oe, keep_head(&keep_body(&code[*ms..*me], &src[*os..*oe]), &src[*os..*oe]))),
+                Some((_, os, oe)) => swaps.push((
+                    *os,
+                    *oe,
+                    keep_head(&keep_body(&code[*ms..*me], &src[*os..*oe]), &src[*os..*oe]),
+                )),
                 None => added.push_str(&format!("\n{}\n", &code[*ms..*me])),
             }
             names.push(format!("{ty}.{}", short(k)));
@@ -1419,7 +1716,12 @@ pub fn keep_head(new: &str, old: &str) -> String {
     if new.lines().find(|l| !l.trim().is_empty()).is_some_and(is_head) {
         return new.to_string();
     }
-    let head: Vec<&str> = old.lines().take_while(|l| is_head(l) || l.trim().is_empty()).filter(|l| !l.trim().is_empty()).map(str::trim_start).collect();
+    let head: Vec<&str> = old
+        .lines()
+        .take_while(|l| is_head(l) || l.trim().is_empty())
+        .filter(|l| !l.trim().is_empty())
+        .map(str::trim_start)
+        .collect();
     if head.is_empty() {
         return new.to_string();
     }
@@ -1432,7 +1734,8 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
     if db.resolve(node).is_err()
         && let Some((t, f)) = node.rsplit_once('.')
         && let Ok(tn) = db.resolve(t)
-        && tn.kind == Kind::Type && tn.members.iter().any(|(m, _)| m == f)
+        && tn.kind == Kind::Type
+        && tn.members.iter().any(|(m, _)| m == f)
     {
         return rename_field(project, db, tn, f, new_name);
     }
@@ -1465,15 +1768,12 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
     let family_owners: Vec<&str> = family.iter().filter_map(|f| f.owner.as_deref()).collect();
     let mut occ = vec![];
     for f in &family {
-        occ.extend(crate::index::symbol_occurrences(project, db, f).map_err(|e| {
+        occ.extend(crate::index::symbol_occurrences(project, f).map_err(|e| {
             anyhow::anyhow!("a rename follows rust-analyzer's references, and it could not give them: {e:#}. Nothing was changed")
         })?);
     }
     occ.sort();
     occ.dedup();
-    if let Some(line) = crate::index::unknown_line("rename") {
-        eprintln!("{line}");
-    }
     let mut by_file: std::collections::BTreeMap<String, Vec<(usize, usize)>> = Default::default();
     let mut in_code = 0;
     for (file, s, e) in occ {
@@ -1488,7 +1788,14 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
     let same_short: Vec<&Node> = db
         .nodes
         .iter()
-        .filter(|m| m.id != n.id && m.name.rsplit('.').next() == Some(old.as_str()) && matches!(m.kind, Kind::Function | Kind::Method | Kind::Constant | Kind::Component | Kind::Type))
+        .filter(|m| {
+            m.id != n.id
+                && m.name.rsplit('.').next() == Some(old.as_str())
+                && matches!(
+                    m.kind,
+                    Kind::Function | Kind::Method | Kind::Constant | Kind::Component | Kind::Type
+                )
+        })
         .collect();
     let mut in_contracts = 0;
     // Contracts kept beside the code: their blocks are changed there, by the same rule.
@@ -1520,7 +1827,9 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
                 let refers = if li == 0 {
                     family_ids.contains(c.id.as_str())
                 } else {
-                    let qualified_by = before.strip_suffix('.').map(|b| b.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""));
+                    let qualified_by = before
+                        .strip_suffix('.')
+                        .map(|b| b.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""));
                     match n.kind {
                         Kind::Method => match qualified_by {
                             // `Type.f`: this node when the type is its owner.
@@ -1535,7 +1844,8 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
                         _ => {
                             qualified_by.is_none()
                                 && (g.resolve_call(&old).is_some_and(|r| r.id == n.id)
-                                    || n.kind == Kind::Type && g.type_node(&old, Some(&c.krate)).is_some_and(|t| t.id == n.id))
+                                    || n.kind == Kind::Type
+                                        && g.type_node(&old, Some(&c.krate)).is_some_and(|t| t.id == n.id))
                         }
                     }
                 };
@@ -1543,7 +1853,10 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
                     if raw.is_some() {
                         kept_edits.entry(c.id.clone()).or_default().push((at + i, at + j));
                     } else {
-                        by_file.entry(c.file.clone()).or_default().push((block.span.start_byte + at + i, block.span.start_byte + at + j));
+                        by_file
+                            .entry(c.file.clone())
+                            .or_default()
+                            .push((block.span.start_byte + at + i, block.span.start_byte + at + j));
                     }
                     in_contracts += 1;
                 }
@@ -1595,7 +1908,10 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
     let mut note = format!("renamed {old} to {new_short}: {in_code} in code, {in_contracts} in contracts");
     if family.len() > 1 {
         let others: Vec<&str> = family.iter().filter(|f| f.id != n.id).map(|f| f.name.as_str()).collect();
-        note.push_str(&format!("; with its family (one name for a method and what it overrides or overrides it): {}", others.join(", ")));
+        note.push_str(&format!(
+            "; with its family (one name for a method and what it overrides or overrides it): {}",
+            others.join(", ")
+        ));
     }
     if !changed.is_empty() {
         let shown: Vec<&str> = changed.iter().take(5).map(String::as_str).collect();
@@ -1614,10 +1930,15 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
         for (i, l) in text.lines().enumerate() {
             let in_prose = md || l.trim_start().starts_with("//");
             let word = l.match_indices(old.as_str()).any(|(k, _)| {
-                !l[..k].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_') && !l[k + old.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+                !l[..k].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    && !l[k + old.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
             });
             if in_prose && word {
-                prose.push(format!("{}:{}", e.path().strip_prefix(&project.root).unwrap_or(e.path()).display(), i + 1));
+                prose.push(format!(
+                    "{}:{}",
+                    e.path().strip_prefix(&project.root).unwrap_or(e.path()).display(),
+                    i + 1
+                ));
             }
         }
     }
@@ -1625,7 +1946,10 @@ pub fn rename(project: &Project, db: &Db, node: &str, new_name: &str) -> Result<
     prose.extend(crate::query::word_in_docs(project, &old));
     if !prose.is_empty() {
         let more = if prose.len() > 6 { format!(" +{} more", prose.len() - 6) } else { String::new() };
-        note.push_str(&format!("\ncomments/docs still mention \"{old}\": {}{more}", prose.iter().take(6).cloned().collect::<Vec<_>>().join(", ")));
+        note.push_str(&format!(
+            "\ncomments/docs still mention \"{old}\": {}{more}",
+            prose.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+        ));
     } else {
         // Said outright, so nobody greps the docs again to be sure.
         note.push_str(&format!("\nno comment, doc, skill or other text file of the repository names \"{old}\" ({} files searched)", crate::query::text_files(project).len()));
@@ -1677,13 +2001,23 @@ fn variant_owner<'a>(db: &'a Db, word: &str) -> Option<&'a Node> {
         }
         o
     };
-    db.nodes.iter().find(|t| t.kind == Kind::Type && t.members.iter().any(|(m, _)| m.starts_with(char::is_uppercase) && snake(m) == word))
+    db.nodes.iter().find(|t| {
+        t.kind == Kind::Type
+            && t.members.iter().any(|(m, _)| m.starts_with(char::is_uppercase) && snake(m) == word)
+    })
 }
 
 /// Whether `word` at byte `at` of a contract line is a variant (`call(sqrt, number(4))` for
 /// `Expr::Call`) rather than the function of that name: in a `type` line; right of ` = ` when the
 /// function the line is about returns the variant's type; in its arguments when it takes that type.
-fn variant_here(db: &Db, g: &nodewise_core::rustgen::Gen, line: &str, at: usize, word: &str, type_line: bool) -> bool {
+fn variant_here(
+    db: &Db,
+    g: &nodewise_core::rustgen::Gen,
+    line: &str,
+    at: usize,
+    word: &str,
+    type_line: bool,
+) -> bool {
     let Some(owner) = variant_owner(db, word) else { return false };
     if type_line {
         return true;
@@ -1694,8 +2028,12 @@ fn variant_here(db: &Db, g: &nodewise_core::rustgen::Gen, line: &str, at: usize,
     let bare_at = line.len() - line.trim_start().trim_start_matches('/').trim_start().len();
     let rest = &line[bare_at..];
     let after_kw = rest.find(char::is_whitespace).map_or(rest.len(), |k| k);
-    let from = bare_at + after_kw + (line[bare_at + after_kw..].len() - line[bare_at + after_kw..].trim_start().len());
-    let head_end = line[from..].find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).map_or(line.len(), |k| from + k);
+    let from = bare_at
+        + after_kw
+        + (line[bare_at + after_kw..].len() - line[bare_at + after_kw..].trim_start().len());
+    let head_end = line[from..]
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .map_or(line.len(), |k| from + k);
     if at < head_end {
         return false;
     }
@@ -1721,7 +2059,9 @@ fn rename_field(project: &Project, db: &Db, t: &Node, old: &str, new_name: &str)
     let mut at = None;
     let mut stack = vec![tree.root_node()];
     while let Some(x) = stack.pop() {
-        if x.start_byte() >= t.span.start_byte && x.end_byte() <= t.span.end_byte && x.kind() == "field_declaration"
+        if x.start_byte() >= t.span.start_byte
+            && x.end_byte() <= t.span.end_byte
+            && x.kind() == "field_declaration"
             && let Some(nm) = x.child_by_field_name("name").filter(|nm| &src[nm.byte_range()] == old)
         {
             at = Some((nm.start_position().row + 1, nm.start_position().column));
@@ -1731,12 +2071,9 @@ fn rename_field(project: &Project, db: &Db, t: &Node, old: &str, new_name: &str)
         }
     }
     let Some((line, col)) = at else { bail!("{} has no named field `{old}` in its code", t.name) };
-    let occ = crate::index::symbol_occurrences_at(project, db, &t.file, line, col, &format!("{}.{old}", t.name)).map_err(|e| {
+    let occ = crate::index::symbol_occurrences_at(project, &t.file, line, col, &format!("{}.{old}", t.name)).map_err(|e| {
         anyhow::anyhow!("a rename follows rust-analyzer's references, and it could not give them: {e:#}. Nothing was changed")
     })?;
-    if let Some(line) = crate::index::unknown_line("rename") {
-        eprintln!("{line}");
-    }
     let mut by_file: std::collections::BTreeMap<String, Vec<(usize, usize)>> = Default::default();
     let mut in_code = 0;
     for (file, s, e) in occ {
@@ -1770,12 +2107,17 @@ fn rename_field(project: &Project, db: &Db, t: &Node, old: &str, new_name: &str)
                 let after = l[j..].trim_start();
                 let field_access = l[..i].ends_with('.');
                 let record_key = after.starts_with(':') && !after.starts_with("::");
-                let then = (before.ends_with(" then") || before.ends_with(" and")) && after.starts_with('=') && !after.starts_with("==");
+                let then = (before.ends_with(" then") || before.ends_with(" and"))
+                    && after.starts_with('=')
+                    && !after.starts_with("==");
                 if field_access || record_key || then {
                     if raw.is_some() {
                         kept_edits.entry(c.id.clone()).or_default().push((off + i, off + j));
                     } else {
-                        by_file.entry(c.file.clone()).or_default().push((block.span.start_byte + off + i, block.span.start_byte + off + j));
+                        by_file
+                            .entry(c.file.clone())
+                            .or_default()
+                            .push((block.span.start_byte + off + i, block.span.start_byte + off + j));
                     }
                     in_contracts += 1;
                 }
@@ -1812,7 +2154,11 @@ fn rename_field(project: &Project, db: &Db, t: &Node, old: &str, new_name: &str)
         op: "rename".into(),
         node: t.id.clone(),
         files: changed,
-        note: format!("renamed the field {}.{old} to {new_short}: {in_code} places in the code (rust-analyzer's references), {in_contracts} in contracts{}", t.name, strings_named(project, db, old)?),
+        note: format!(
+            "renamed the field {}.{old} to {new_short}: {in_code} places in the code (rust-analyzer's references), {in_contracts} in contracts{}",
+            t.name,
+            strings_named(project, db, old)?
+        ),
     })
 }
 
@@ -1827,7 +2173,11 @@ fn strings_named(project: &Project, db: &Db, old: &str) -> Result<String> {
             }
         }
     }
-    Ok(if at.is_empty() { String::new() } else { format!("\nstrings \"{old}\" left as they are (change them if they name it): {}", at.join(", ")) })
+    Ok(if at.is_empty() {
+        String::new()
+    } else {
+        format!("\nstrings \"{old}\" left as they are (change them if they name it): {}", at.join(", "))
+    })
 }
 
 /// The words (identifiers) of a line that are outside double quotes: (start, end) bytes.
@@ -1874,7 +2224,9 @@ pub struct Rewrite {
 /// the brief to write it again is returned. The same contract checks the new body.
 pub fn rewrite(project: &Project, db: &Db, node: &str, language: Option<&str>) -> Result<Rewrite> {
     let n = db.resolve(node)?;
-    let Some(c) = &n.contract else { bail!("{} has no contract: a rewrite is checked by its contract, so write one first", n.name) };
+    let Some(c) = &n.contract else {
+        bail!("{} has no contract: a rewrite is checked by its contract, so write one first", n.name)
+    };
     if !matches!(n.kind, Kind::Function | Kind::Method | Kind::Component) {
         bail!("only functions, methods and components are rewritten; {} is a {}", n.name, n.kind.as_str());
     }
@@ -1941,11 +2293,24 @@ pub fn signature_set(project: &Project, db: &Db, node: &str, sig: &str) -> Resul
         let src = read(project, &m.file)?;
         let head = crate::work::head_start(&src, m);
         Ok(match m.kind {
-            Kind::Function | Kind::Method | Kind::Component if m.body.end_byte > m.body.start_byte => (head, m.body.start_byte, format!("{sig} ")),
+            Kind::Function | Kind::Method | Kind::Component if m.body.end_byte > m.body.start_byte => {
+                (head, m.body.start_byte, format!("{sig} "))
+            }
             // A trait's required method: `fn f(&self) -> T;`.
-            Kind::Method if src[head..m.span.end_byte].trim_end().ends_with(';') => (head, head + src[head..m.span.end_byte].trim_end().len() - 1, sig.to_string()),
-            Kind::Constant => (head, head + src[head..m.span.end_byte].find('=').ok_or_else(|| anyhow::anyhow!("{} has no `=`", m.name))?, format!("{sig} ")),
-            Kind::Type => bail!("a type's signature is its whole item: `nodewise.node_add(<its module>, \"<the item>\")` replaces it (`{}`)", m.name),
+            Kind::Method if src[head..m.span.end_byte].trim_end().ends_with(';') => {
+                (head, head + src[head..m.span.end_byte].trim_end().len() - 1, sig.to_string())
+            }
+            Kind::Constant => (
+                head,
+                head + src[head..m.span.end_byte]
+                    .find('=')
+                    .ok_or_else(|| anyhow::anyhow!("{} has no `=`", m.name))?,
+                format!("{sig} "),
+            ),
+            Kind::Type => bail!(
+                "a type's signature is its whole item: `nodewise.node_add(<its module>, \"<the item>\")` replaces it (`{}`)",
+                m.name
+            ),
             _ => bail!("{} has no signature to change", m.name),
         })
     };
@@ -2022,8 +2387,15 @@ pub fn visibility_set(project: &Project, db: &Db, node: &str, vis: &str) -> Resu
     new.replace_range(head..head + old_len + skip, word);
     write_checked(project, &n.file, &new, "the visibility", head)?;
     let callers = callers_of(db, n);
-    let note = format!("visibility is now `{}`. Callers: {}. They are rechecked now", if word.is_empty() { "private" } else { word.trim() }, names(db, &callers));
-    Ok((Change { op: "visibility_set".into(), node: n.id.clone(), files: vec![n.file.clone()], note }, callers))
+    let note = format!(
+        "visibility is now `{}`. Callers: {}. They are rechecked now",
+        if word.is_empty() { "private" } else { word.trim() },
+        names(db, &callers)
+    );
+    Ok((
+        Change { op: "visibility_set".into(), node: n.id.clone(), files: vec![n.file.clone()], note },
+        callers,
+    ))
 }
 
 /// `nodewise.contract_trim`: drops from contracts the lines the code already says, so a contract holds
@@ -2072,7 +2444,12 @@ pub fn contract_trim(project: &Project, db: &Db, only: &[String]) -> Result<(Cha
         let start = line_start(&src, c.span.start_byte);
         if crate::store::sidecar(project) {
             let body = kept[1..].join("\n");
-            crate::store::put(project, n, (kept.len() > 1).then_some(body.as_str()), &indent_of(&src, n.span.start_byte))?;
+            crate::store::put(
+                project,
+                n,
+                (kept.len() > 1).then_some(body.as_str()),
+                &indent_of(&src, n.span.start_byte),
+            )?;
             after += if kept.len() > 1 { text.len() } else { 0 };
             touched.push(n.name.clone());
             continue;
@@ -2106,7 +2483,10 @@ pub fn contract_trim(project: &Project, db: &Db, only: &[String]) -> Result<(Cha
             op: "contract_trim".into(),
             node: String::new(),
             files,
-            note: format!("{} contracts trimmed, {before} characters of contract text became {after}", touched.len()),
+            note: format!(
+                "{} contracts trimmed, {before} characters of contract text became {after}",
+                touched.len()
+            ),
         },
         before,
         after,
@@ -2117,7 +2497,8 @@ fn as_doc(text: &str, indent: &str, mark: &str) -> String {
     text.trim()
         .lines()
         .map(|l| {
-            let l = l.trim_start().trim_start_matches(mark).trim_start_matches("///").trim_start_matches("//!");
+            let l =
+                l.trim_start().trim_start_matches(mark).trim_start_matches("///").trim_start_matches("//!");
             let l = l.strip_prefix(' ').unwrap_or(l).trim_end();
             if l.is_empty() { format!("{indent}{mark}\n") } else { format!("{indent}{mark} {l}\n") }
         })
@@ -2138,7 +2519,8 @@ pub fn doc_set(project: &Project, db: &Db, target: &str, text: &str) -> Result<C
     };
     if let Some(path) = module_file {
         let src = read(project, &path)?;
-        let old_end: usize = src.split_inclusive('\n').take_while(|l| l.trim_start().starts_with("//!")).map(str::len).sum();
+        let old_end: usize =
+            src.split_inclusive('\n').take_while(|l| l.trim_start().starts_with("//!")).map(str::len).sum();
         let mut new = as_doc(text, "", "//!");
         let rest = &src[old_end..];
         if !new.is_empty() && !rest.starts_with('\n') {
@@ -2146,7 +2528,12 @@ pub fn doc_set(project: &Project, db: &Db, target: &str, text: &str) -> Result<C
         }
         let new = format!("{new}{}", if new.is_empty() { rest.trim_start_matches('\n') } else { rest });
         write_checked(project, &path, &new, "the module doc", 0)?;
-        return Ok(Change { op: "doc_set".into(), node: String::new(), files: vec![path.clone()], note: format!("module doc of {target} set") });
+        return Ok(Change {
+            op: "doc_set".into(),
+            node: String::new(),
+            files: vec![path.clone()],
+            note: format!("module doc of {target} set"),
+        });
     }
     let n = db.resolve(target)?;
     let src = read(project, &n.file)?;
@@ -2159,7 +2546,12 @@ pub fn doc_set(project: &Project, db: &Db, target: &str, text: &str) -> Result<C
     let mut new = src.clone();
     new.replace_range(start..line_start(&src, head), &new_lead);
     write_checked(project, &n.file, &new, "the doc comment", start)?;
-    Ok(Change { op: "doc_set".into(), node: n.id.clone(), files: vec![n.file.clone()], note: format!("doc of {} set", n.name) })
+    Ok(Change {
+        op: "doc_set".into(),
+        node: n.id.clone(),
+        files: vec![n.file.clone()],
+        note: format!("doc of {} set", n.name),
+    })
 }
 
 /// The top-level `use` lines of a file: (start, end with its newline, text).
@@ -2183,7 +2575,12 @@ fn source_file(db: &Db, file: &str) -> Result<String> {
         .iter()
         .find(|f| f.path == file || f.path.ends_with(&format!("/{file}")))
         .map(|f| f.path.clone())
-        .ok_or_else(|| anyhow::anyhow!("no source file `{file}`; files: {}", db.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ")))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no source file `{file}`; files: {}",
+                db.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ")
+            )
+        })
 }
 
 /// `nodewise.use_add(module, use_line)`: after the module's last top-level `use` line (after its module
@@ -2199,10 +2596,20 @@ pub fn use_add(project: &Project, db: &Db, file: &str, line: &str) -> Result<Cha
         line.push(';');
     }
     let Some((new, at)) = insert_use(&src, &line) else {
-        return Ok(Change { op: "use_add".into(), node: String::new(), files: vec![], note: format!("`{line}` already in {}", module_name(project, &file)) });
+        return Ok(Change {
+            op: "use_add".into(),
+            node: String::new(),
+            files: vec![],
+            note: format!("`{line}` already in {}", module_name(project, &file)),
+        });
     };
     write_checked(project, &file, &new, "the use line", at)?;
-    Ok(Change { op: "use_add".into(), node: String::new(), files: vec![file.clone()], note: format!("`{line}` added to {}", module_name(project, &file)) })
+    Ok(Change {
+        op: "use_add".into(),
+        node: String::new(),
+        files: vec![file.clone()],
+        note: format!("`{line}` added to {}", module_name(project, &file)),
+    })
 }
 
 /// `src` with the `use` line put after its last top-level one (after the module doc when there is
@@ -2217,7 +2624,11 @@ pub(crate) fn insert_use(src: &str, line: &str) -> Option<(String, usize)> {
     // Re-exports (`pub use`) in a block of their own after the rest.
     let group = |t: &str| {
         let public = t.starts_with("pub");
-        let p = t.trim_start_matches("pub(crate) ").trim_start_matches("pub ").trim_start_matches("use ").trim_start_matches("::");
+        let p = t
+            .trim_start_matches("pub(crate) ")
+            .trim_start_matches("pub ")
+            .trim_start_matches("use ")
+            .trim_start_matches("::");
         let g = if ["std::", "core::", "alloc::"].iter().any(|g| p.starts_with(g)) {
             0
         } else if ["crate::", "super::", "self::"].iter().any(|g| p.starts_with(g)) {
@@ -2251,7 +2662,11 @@ pub(crate) fn insert_use(src: &str, line: &str) -> Option<(String, usize)> {
             for l in src.split_inclusive('\n') {
                 let t = l.trim();
                 let bare = t.trim_start_matches("pub(crate) ").trim_start_matches("pub ");
-                if t.starts_with("//!") || t.starts_with("#![") || t.is_empty() || (bare.starts_with("mod ") && bare.ends_with(';')) {
+                if t.starts_with("//!")
+                    || t.starts_with("#![")
+                    || t.is_empty()
+                    || (bare.starts_with("mod ") && bare.ends_with(';'))
+                {
                     at += l.len();
                 } else {
                     break;
@@ -2263,7 +2678,15 @@ pub(crate) fn insert_use(src: &str, line: &str) -> Option<(String, usize)> {
     let text = if uses.is_empty() { format!("{line}\n\n") } else { format!("{line}\n") };
     // Right after the module doc: a blank line between them.
     let last = src[..at].trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
-    let text = if uses.is_empty() && at > 0 && !src[..at].ends_with("\n\n") && (last.starts_with("//!") || last.starts_with("#![")) { format!("\n{text}") } else { text };
+    let text = if uses.is_empty()
+        && at > 0
+        && !src[..at].ends_with("\n\n")
+        && (last.starts_with("//!") || last.starts_with("#!["))
+    {
+        format!("\n{text}")
+    } else {
+        text
+    };
     let mut new = src.to_string();
     new.insert_str(at, &text);
     Some((new, at))
@@ -2278,32 +2701,70 @@ pub fn module_name(project: &Project, file: &str) -> String {
 pub fn use_remove(project: &Project, db: &Db, file: &str, what: &str) -> Result<Change> {
     let file = source_file(db, file)?;
     let src = read(project, &file)?;
-    let norm = |t: &str| t.split_whitespace().collect::<String>().trim_end_matches(';').trim_start_matches("pub").trim_start_matches("use").to_string();
+    let norm = |t: &str| {
+        t.split_whitespace()
+            .collect::<String>()
+            .trim_end_matches(';')
+            .trim_start_matches("pub")
+            .trim_start_matches("use")
+            .to_string()
+    };
     let want = norm(what.trim());
     let uses = use_lines(&src);
     let hits: Vec<&(usize, usize, String)> = uses.iter().filter(|(_, _, t)| norm(t) == want).collect();
     // One name out of a `use a::{b, c}` group: the line stays, without it.
     if hits.is_empty() {
-        let grouped: Vec<(usize, usize, String, String)> = uses.iter().filter_map(|(s, e, t)| use_without(t, what).map(|n| (*s, *e, t.clone(), n))).collect();
+        let grouped: Vec<(usize, usize, String, String)> = uses
+            .iter()
+            .filter_map(|(s, e, t)| use_without(t, what).map(|n| (*s, *e, t.clone(), n)))
+            .collect();
         if let [(s, e, t, n)] = grouped.as_slice() {
             let mut new = src.clone();
             new.replace_range(*s..*e, n);
             write_checked(project, &file, &new, "the use line", *s)?;
-            return Ok(Change { op: "use_remove".into(), node: String::new(), files: vec![file.clone()], note: format!("`{t}` is now `{n}` in {}", module_name(project, &file)) });
+            return Ok(Change {
+                op: "use_remove".into(),
+                node: String::new(),
+                files: vec![file.clone()],
+                note: format!("`{t}` is now `{n}` in {}", module_name(project, &file)),
+            });
         }
     }
-    let hits = if hits.is_empty() { uses.iter().filter(|(_, _, t)| norm(t).contains(&want)).collect() } else { hits };
+    let hits = if hits.is_empty() {
+        uses.iter().filter(|(_, _, t)| norm(t).contains(&want)).collect()
+    } else {
+        hits
+    };
     match hits.as_slice() {
         [(s, e, t)] => {
             let mut new = src.clone();
             // The last use line: the blank line that set the block apart goes with it.
-            let e = if uses.len() == 1 && src[*e..].starts_with('\n') && (*s == 0 || src[..*s].ends_with("\n\n")) { e + 1 } else { *e };
+            let e =
+                if uses.len() == 1 && src[*e..].starts_with('\n') && (*s == 0 || src[..*s].ends_with("\n\n"))
+                {
+                    e + 1
+                } else {
+                    *e
+                };
             new.replace_range(*s..e, "");
             write_checked(project, &file, &new, "the use line", *s)?;
-            Ok(Change { op: "use_remove".into(), node: String::new(), files: vec![file.clone()], note: format!("`{t}` removed from {}", module_name(project, &file)) })
+            Ok(Change {
+                op: "use_remove".into(),
+                node: String::new(),
+                files: vec![file.clone()],
+                note: format!("`{t}` removed from {}", module_name(project, &file)),
+            })
         }
-        [] => bail!("no `use` line of {} names `{what}`; its use lines: {}", module_name(project, &file), uses.iter().map(|u| u.2.as_str()).collect::<Vec<_>>().join(" | ")),
-        many => bail!("several `use` lines of {} name `{what}`: {}; give the whole line", module_name(project, &file), many.iter().map(|u| u.2.as_str()).collect::<Vec<_>>().join(" | ")),
+        [] => bail!(
+            "no `use` line of {} names `{what}`; its use lines: {}",
+            module_name(project, &file),
+            uses.iter().map(|u| u.2.as_str()).collect::<Vec<_>>().join(" | ")
+        ),
+        many => bail!(
+            "several `use` lines of {} name `{what}`: {}; give the whole line",
+            module_name(project, &file),
+            many.iter().map(|u| u.2.as_str()).collect::<Vec<_>>().join(" | ")
+        ),
     }
 }
 
@@ -2316,7 +2777,9 @@ mod tests {
     #[test]
     fn white_space_at_the_ends_of_the_search_text_counts() {
         let all = ReplaceOpts { all: true, ..Default::default() };
-        let put = |src: &str, old: &str, new: &str| apply_replace(src, 0, src.len(), old, new, &all, "f").map(|r| r.0);
+        let put = |src: &str, old: &str, new: &str| {
+            apply_replace(src, 0, src.len(), old, new, &all, "f").map(|r| r.0)
+        };
         assert_eq!(put("test_foo(1) + foo(2)", " foo(", " bar(").unwrap(), "test_foo(1) + bar(2)");
         assert!(put("test_foo(1)", " foo(", " bar(").is_err());
         assert_eq!(put("x.len() + 1;", " + 1", "").unwrap(), "x.len();");
@@ -2328,7 +2791,8 @@ mod tests {
     #[test]
     fn a_node_added_to_a_new_module_makes_it_and_a_failure_undoes_everything() {
         let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/node-add-module");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/node-add-module");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let ws = "[workspace]\nresolver = \"3\"\nmembers = []\n\n[workspace.package]\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n";
@@ -2362,9 +2826,19 @@ mod tests {
 
     #[test]
     fn body_replace_prints_nearest_lines_and_strips_line_prefixes() {
-        let src = "fn demo(x: i32) -> i32 {\n    let alpha = x + 1;\n    let beta = alpha * 2;\n    beta - 3\n}\n";
+        let src =
+            "fn demo(x: i32) -> i32 {\n    let alpha = x + 1;\n    let beta = alpha * 2;\n    beta - 3\n}\n";
         // Missing match prints nearest lines with 1-based line numbers.
-        let err = apply_replace(src, 0, src.len(), "let beta = alpha * 99;", "let beta = 0;", &ReplaceOpts::default(), "demo").unwrap_err();
+        let err = apply_replace(
+            src,
+            0,
+            src.len(),
+            "let beta = alpha * 99;",
+            "let beta = 0;",
+            &ReplaceOpts::default(),
+            "demo",
+        )
+        .unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("Nearest lines in demo"), "{msg}");
         assert!(msg.contains("3 |     let beta = alpha * 2;"), "{msg}");
@@ -2386,7 +2860,10 @@ mod tests {
     #[test]
     fn plain_script_normalizes_ops_and_inline_headers() {
         // Hyphenated op names normalize to underscores; inline text ops keep full tail.
-        let s = crate::js::plain_script("== use-add nodewise::edit use std::path::Path;\n== example_add f f(1) = 2\n").unwrap();
+        let s = crate::js::plain_script(
+            "== use-add nodewise::edit use std::path::Path;\n== example_add f f(1) = 2\n",
+        )
+        .unwrap();
         assert!(s.contains("nodewise.use_add(\"nodewise::edit\", \"use std::path::Path;\");"), "{s}");
         assert!(s.contains("nodewise.example_add(\"f\", \"f(1) = 2\");"), "{s}");
         // Unknown op suggests nearest valid ops.
@@ -2412,7 +2889,12 @@ pub fn use_without(line: &str, what: &str) -> Option<String> {
         return None;
     }
     let head = &line[..open];
-    let prefix = head.trim_start_matches("pub ").trim_start_matches("use ").trim().trim_end_matches("::").replace(' ', "");
+    let prefix = head
+        .trim_start_matches("pub ")
+        .trim_start_matches("use ")
+        .trim()
+        .trim_end_matches("::")
+        .replace(' ', "");
     let what = what.trim().trim_end_matches(';').trim_start_matches("use ").replace(' ', "");
     let (want_prefix, name) = match what.rsplit_once("::") {
         Some((p, n)) => (Some(p.to_string()), n.to_string()),
@@ -2422,7 +2904,8 @@ pub fn use_without(line: &str, what: &str) -> Option<String> {
         return None;
     }
     let items: Vec<&str> = inner.split(',').map(str::trim).filter(|i| !i.is_empty()).collect();
-    let kept: Vec<&str> = items.iter().copied().filter(|i| i.split_whitespace().next() != Some(name.as_str())).collect();
+    let kept: Vec<&str> =
+        items.iter().copied().filter(|i| i.split_whitespace().next() != Some(name.as_str())).collect();
     if kept.len() == items.len() || kept.is_empty() {
         return None;
     }
@@ -2440,7 +2923,8 @@ static DEFERRED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new
 /// At a script's end: a file a step left broken must parse again now, or the script fails (and is
 /// undone) with what the first such step would break.
 pub fn deferred_check(root: &std::path::Path) -> Result<()> {
-    let left: Vec<(String, String)> = std::mem::take(&mut *DEFERRED.lock().unwrap_or_else(|e| e.into_inner()));
+    let left: Vec<(String, String)> =
+        std::mem::take(&mut *DEFERRED.lock().unwrap_or_else(|e| e.into_inner()));
     for (file, msg) in left {
         let text = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
         let js = file.ends_with(".js") || file.ends_with(".mjs");
@@ -2504,12 +2988,17 @@ pub fn private_check(project: &Project, changes: &[Change]) -> Result<()> {
                 // A file's module is named within its crate (the root is "").
                 let parent = parts[1..i].join("::");
                 let name = &parts[i];
-                let Some(pf) = db.files.iter().find(|x| x.krate == parts[0] && x.module == parent) else { break };
+                let Some(pf) = db.files.iter().find(|x| x.krate == parts[0] && x.module == parent) else {
+                    break;
+                };
                 let Ok(ptext) = read(project, &pf.path) else { break };
                 let declared = ptext.lines().map(str::trim).find(|l| {
                     let l = l.trim_start_matches("pub(crate) ").trim_start_matches("pub(super) ");
                     let l = l.strip_prefix("pub ").unwrap_or(l);
-                    l.strip_prefix("mod ").is_some_and(|r| r.trim_start().starts_with(name.as_str()) && r.trim_start()[name.len()..].trim_start().starts_with([';', '{']))
+                    l.strip_prefix("mod ").is_some_and(|r| {
+                        r.trim_start().starts_with(name.as_str())
+                            && r.trim_start()[name.len()..].trim_start().starts_with([';', '{'])
+                    })
                 });
                 let Some(line) = declared else { break };
                 if !line.starts_with("pub mod ") && !line.starts_with("pub mod\t") {

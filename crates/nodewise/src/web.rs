@@ -16,8 +16,17 @@ pub struct NodewiseSource;
 
 /// The index as nodewise last stored it, and when.
 fn stored(p: &Project) -> Result<(Db, u64)> {
-    let (path, js) = if crate::ecma::is_js(p) { (p.state_dir().join("js-index.json"), true) } else { (crate::index::db_path(p), false) };
-    let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let (path, js) = if crate::ecma::is_js(p) {
+        (p.state_dir().join("js-index.json"), true)
+    } else {
+        (crate::index::db_path(p), false)
+    };
+    let when = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     if !path.is_file() {
         anyhow::bail!("nodewise has no index here yet: any nodewise command in the project makes one");
     }
@@ -44,7 +53,12 @@ fn pictures(p: &Project, db: &Db, n: &Node) -> Vec<String> {
     if n.kind == Kind::Component {
         let dir = crate::uicheck::picture_dir(&p.root.join(&p.rules.ui.pictures), n);
         if let Ok(rd) = std::fs::read_dir(&dir) {
-            let mut v: Vec<String> = rd.flatten().map(|e| e.path()).filter(|x| x.extension().is_some_and(|e| e == "png")).map(|x| rel(&p.root, &x)).collect();
+            let mut v: Vec<String> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|x| x.extension().is_some_and(|e| e == "png"))
+                .map(|x| rel(&p.root, &x))
+                .collect();
             v.sort();
             out = v;
         }
@@ -77,13 +91,22 @@ fn reach(root: &Path, db: &Db) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<
             }
         }
     }
-    let dead = db.nodes.iter().filter(|n| !live.contains(n.id.as_str()) && !matches!(n.kind, Kind::Test | Kind::Manifest | Kind::BuildScript)).map(|n| n.id.clone()).collect();
+    let dead = db
+        .nodes
+        .iter()
+        .filter(|n| {
+            !live.contains(n.id.as_str())
+                && !matches!(n.kind, Kind::Test | Kind::Manifest | Kind::BuildScript)
+        })
+        .map(|n| n.id.clone())
+        .collect();
     (roots, dead, unsure)
 }
 
 /// The files of the project nodewise does not keep as nodes (a short list).
 fn outside(p: &Project, db: &Db) -> (usize, Vec<String>) {
-    let kept: BTreeSet<&str> = db.files.iter().map(|f| f.path.as_str()).chain(db.nodes.iter().map(|n| n.file.as_str())).collect();
+    let kept: BTreeSet<&str> =
+        db.files.iter().map(|f| f.path.as_str()).chain(db.nodes.iter().map(|n| n.file.as_str())).collect();
     let mut out = vec![];
     let walker = walkdir::WalkDir::new(&p.root).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
@@ -111,7 +134,18 @@ impl nodewise_view::server::Source for NodewiseSource {
         let failing: BTreeMap<String, Vec<String>> = records
             .iter()
             .filter_map(|(id, r)| {
-                let bad: Vec<String> = r.results.iter().filter(|x| x.status != crate::check::Status::Passed).map(|x| format!("{}: {}", x.check, x.message.as_deref().unwrap_or("").lines().next().unwrap_or(""))).collect();
+                let bad: Vec<String> = r
+                    .results
+                    .iter()
+                    .filter(|x| x.status != crate::check::Status::Passed)
+                    .map(|x| {
+                        format!(
+                            "{}: {}",
+                            x.check,
+                            x.message.as_deref().unwrap_or("").lines().next().unwrap_or("")
+                        )
+                    })
+                    .collect();
                 (!bad.is_empty()).then(|| (id.clone(), bad))
             })
             .collect();
@@ -175,12 +209,16 @@ impl nodewise_view::server::Source for NodewiseSource {
         let n = db.node(id).ok_or_else(|| anyhow!("no node `{id}` in the stored index"))?;
         let mut v = crate::showing::node_view(&p, &db, n, true)?;
         let contract = n.contract.as_ref().map(|c| c.text.clone()).or_else(|| {
-            crate::store::sidecar(&p).then(|| crate::store::load(&p)).and_then(|s| serde_json::to_value(&s).ok()).and_then(|s| s["entries"][id]["text"].as_str().map(String::from))
+            crate::store::sidecar(&p)
+                .then(|| crate::store::load(&p))
+                .and_then(|s| serde_json::to_value(&s).ok())
+                .and_then(|s| s["entries"][id]["text"].as_str().map(String::from))
         });
         v["contract_text"] = json!(contract);
         v["pictures"] = json!(pictures(&p, &db, n));
         if db.js {
-            v["unknown_callers"] = json!(db.unknown_links.iter().filter(|l| l.to == id).map(|l| &l.from).collect::<Vec<_>>());
+            v["unknown_callers"] =
+                json!(db.unknown_links.iter().filter(|l| l.to == id).map(|l| &l.from).collect::<Vec<_>>());
         }
         Ok(v)
     }
@@ -194,7 +232,9 @@ impl nodewise_view::server::Source for NodewiseSource {
 /// `nodewise web`: serves until stopped.
 pub fn run(host: Option<&str>, port: u16, projects: Vec<PathBuf>) -> Result<()> {
     let host: std::net::IpAddr = match host {
-        Some(h) => h.parse().map_err(|_| anyhow!("`--host {h}`: give an IP address (127.0.0.1 is the default)"))?,
+        Some(h) => {
+            h.parse().map_err(|_| anyhow!("`--host {h}`: give an IP address (127.0.0.1 is the default)"))?
+        }
         None => std::net::Ipv4Addr::LOCALHOST.into(),
     };
     let spaces = nodewise_core::config::Web::machine().spaces;
@@ -202,7 +242,10 @@ pub fn run(host: Option<&str>, port: u16, projects: Vec<PathBuf>) -> Result<()> 
     nodewise_view::server::serve(opts, Box::new(NodewiseSource), |addr| {
         println!("nodewise web: http://{addr}/  (read only; Ctrl-C stops it)");
         if !addr.ip().is_loopback() {
-            println!("note: listening on {} — anyone who can reach this address can read the projects' code", addr.ip());
+            println!(
+                "note: listening on {} — anyone who can reach this address can read the projects' code",
+                addr.ip()
+            );
         }
     })
 }

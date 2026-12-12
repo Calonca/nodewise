@@ -12,13 +12,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use nodewise_view::record::{self as rec, CheckRun, FileChange, LinkRef, NodeChange, NodeRef, Placement, Record, Who};
+use nodewise_view::record::{
+    self as rec, CheckRun, FileChange, LinkRef, NodeChange, NodeRef, Placement, Record, Who,
+};
 
 use nodewise_core::config::Project;
 use nodewise_core::db::Db;
 
 /// The operations that only read: a script of these alone is no transaction.
-const READS: &[&str] = &["find", "node", "show", "callers", "callees", "shape", "nodes", "grep", "links", "check", "debug", "time", "isolate", "view"];
+const READS: &[&str] = &[
+    "find", "node", "show", "callers", "callees", "shape", "nodes", "grep", "links", "check", "debug",
+    "time", "isolate", "view",
+];
 
 /// Whether an operation only reads.
 pub fn is_read(op: &str) -> bool {
@@ -82,7 +87,11 @@ pub fn begin(project: &Project, src: &str, name: &str) {
     let pid = std::process::id();
     let script = GIVEN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_else(|| src.to_string());
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    let who = Who { session: env("NODEWISE_SESSION").or_else(|| env("CLAUDE_CODE_SESSION_ID")), agent: env("AI_AGENT"), name: env("NODEWISE_AGENT") };
+    let who = Who {
+        session: env("NODEWISE_SESSION").or_else(|| env("CLAUDE_CODE_SESSION_ID")),
+        agent: env("AI_AGENT"),
+        name: env("NODEWISE_AGENT"),
+    };
     let r = Record {
         version: rec::RECORD_VERSION,
         id: format!("{started}-{pid}"),
@@ -95,7 +104,16 @@ pub fn begin(project: &Project, src: &str, name: &str) {
         verdict: rec::Verdict { status: "running".into(), ..Default::default() },
         ..Default::default()
     };
-    *live() = Some(Live { op_parts: vec![], rec: r, root: project.root.clone(), before: None, attempted: None, written: None, cost: t.elapsed(), started: false });
+    *live() = Some(Live {
+        op_parts: vec![],
+        rec: r,
+        root: project.root.clone(),
+        before: None,
+        attempted: None,
+        written: None,
+        cost: t.elapsed(),
+        started: false,
+    });
     // Reads in other processes see a change running and write nothing beside it.
     let _ = std::fs::create_dir_all(project.state_dir());
     let _ = std::fs::write(crate::index::change_marker(project), pid.to_string());
@@ -129,9 +147,26 @@ pub fn before_op(cx: &crate::api::Ctx, name: &str) -> usize {
 }
 
 /// After an operation: its result, and the change line it made, if any.
-pub fn after_op(cx: &crate::api::Ctx, name: &str, args: &serde_json::Value, ms: u64, error: Option<String>, changes_before: usize) {
+pub fn after_op(
+    cx: &crate::api::Ctx,
+    name: &str,
+    args: &serde_json::Value,
+    ms: u64,
+    error: Option<String>,
+    changes_before: usize,
+) {
     let t = Instant::now();
-    let note = cx.changes.borrow().get(changes_before..).map(|cs| cs.iter().map(|c| format!("{}: {}", c.op.replace('_', " "), c.note)).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty());
+    let note = cx
+        .changes
+        .borrow()
+        .get(changes_before..)
+        .map(|cs| {
+            cs.iter()
+                .map(|c| format!("{}: {}", c.op.replace('_', " "), c.note))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .filter(|s| !s.is_empty());
     let mut g = live();
     if let Some(l) = g.as_mut() {
         // Where its time went, the rest as `other`.
@@ -142,7 +177,15 @@ pub fn after_op(cx: &crate::api::Ctx, name: &str, args: &serde_json::Value, ms: 
         if ms as f64 - counted >= 0.5 {
             parts.push(("other".into(), ((ms as f64 - counted) * 10.0).round() / 10.0));
         }
-        l.rec.ops.push(rec::Op { op: name.to_string(), args: args.clone(), ms, ok: error.is_none(), error, note, parts });
+        l.rec.ops.push(rec::Op {
+            op: name.to_string(),
+            args: args.clone(),
+            ms,
+            ok: error.is_none(),
+            error,
+            note,
+            parts,
+        });
         l.cost += t.elapsed();
     }
 }
@@ -169,7 +212,13 @@ pub fn committed(files: &BTreeMap<PathBuf, Option<Vec<u8>>>) {
     let t = Instant::now();
     let mut g = live();
     if let Some(l) = g.as_mut() {
-        l.written = Some(files.iter().filter(|(p, _)| !p.is_dir()).map(|(p, b)| (p.clone(), (b.clone(), std::fs::read(p).ok()))).collect());
+        l.written = Some(
+            files
+                .iter()
+                .filter(|(p, _)| !p.is_dir())
+                .map(|(p, b)| (p.clone(), (b.clone(), std::fs::read(p).ok())))
+                .collect(),
+        );
         l.cost += t.elapsed();
     }
 }
@@ -177,7 +226,9 @@ pub fn committed(files: &BTreeMap<PathBuf, Option<Vec<u8>>>) {
 /// The checks a verdict ran, as the record keeps them: those that passed as one line per node
 /// (`12 passed`), the others each with its message.
 pub fn check_runs(results: &[crate::check::CheckResult]) -> Vec<CheckRun> {
-    let status = |r: &crate::check::CheckResult| serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let status = |r: &crate::check::CheckResult| {
+        serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+    };
     let mut passed: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
     let mut out = vec![];
     for r in results {
@@ -186,10 +237,22 @@ pub fn check_runs(results: &[crate::check::CheckResult]) -> Vec<CheckRun> {
             e.0 += 1;
             e.1 += r.ms;
         } else {
-            out.push(CheckRun { node: r.node.clone(), check: r.check.clone(), status: status(r), ms: r.ms, message: r.message.clone() });
+            out.push(CheckRun {
+                node: r.node.clone(),
+                check: r.check.clone(),
+                status: status(r),
+                ms: r.ms,
+                message: r.message.clone(),
+            });
         }
     }
-    out.extend(passed.into_iter().map(|(node, (n, ms))| CheckRun { node: node.to_string(), check: format!("{n} passed"), status: "passed".into(), ms: (ms * 10.0).round() / 10.0, message: None }));
+    out.extend(passed.into_iter().map(|(node, (n, ms))| CheckRun {
+        node: node.to_string(),
+        check: format!("{n} passed"),
+        status: "passed".into(),
+        ms: (ms * 10.0).round() / 10.0,
+        message: None,
+    }));
     out
 }
 
@@ -227,7 +290,12 @@ pub fn say(mut v: rec::Verdict) {
 pub fn more_notes(notes: &[crate::notes::Note]) {
     let mut g = live();
     if let Some(l) = g.as_mut() {
-        l.rec.verdict.notes.extend(notes.iter().map(|n| rec::NoteRun { node: n.node.clone(), rule: n.rule.clone(), text: n.text.clone(), refuse: n.refuse }));
+        l.rec.verdict.notes.extend(notes.iter().map(|n| rec::NoteRun {
+            node: n.node.clone(),
+            rule: n.rule.clone(),
+            text: n.text.clone(),
+            refuse: n.refuse,
+        }));
     }
 }
 
@@ -235,7 +303,15 @@ pub fn more_notes(notes: &[crate::notes::Note]) {
 pub fn notes(notes: &[crate::notes::Note]) {
     let mut g = live();
     if let Some(l) = g.as_mut() {
-        l.rec.verdict.notes = notes.iter().map(|n| rec::NoteRun { node: n.node.clone(), rule: n.rule.clone(), text: n.text.clone(), refuse: n.refuse }).collect();
+        l.rec.verdict.notes = notes
+            .iter()
+            .map(|n| rec::NoteRun {
+                node: n.node.clone(),
+                rule: n.rule.clone(),
+                text: n.text.clone(),
+                refuse: n.refuse,
+            })
+            .collect();
     }
 }
 
@@ -245,7 +321,8 @@ pub fn finish(exit: i32, error: Option<&str>) {
     let Some(mut l) = live().take() else { return };
     // The change is over: reads may write again.
     if let Ok(p) = Project::find(Some(&l.root))
-        && std::fs::read_to_string(crate::index::change_marker(&p)).is_ok_and(|t| t.trim() == std::process::id().to_string())
+        && std::fs::read_to_string(crate::index::change_marker(&p))
+            .is_ok_and(|t| t.trim() == std::process::id().to_string())
     {
         let _ = std::fs::remove_file(crate::index::change_marker(&p));
     }
@@ -262,7 +339,14 @@ pub fn finish(exit: i32, error: Option<&str>) {
         l.rec.ended = Some(rec::now_ms());
         l.rec.verdict.exit = exit;
         let undone_on_error = l.attempted.is_some();
-        l.rec.verdict.status = if exit == 0 { "passed" } else if undone_on_error || l.rec.verdict.line.is_empty() && error.is_some() { "error" } else { "failed" }.into();
+        l.rec.verdict.status = if exit == 0 {
+            "passed"
+        } else if undone_on_error || l.rec.verdict.line.is_empty() && error.is_some() {
+            "error"
+        } else {
+            "failed"
+        }
+        .into();
         if let Some(e) = error {
             if l.rec.verdict.line.is_empty() {
                 l.rec.verdict.line = e.lines().next().unwrap_or("").to_string();
@@ -270,23 +354,28 @@ pub fn finish(exit: i32, error: Option<&str>) {
             l.rec.verdict.message.get_or_insert_with(|| e.to_string());
         }
         // The code: what the script wrote (kept), or what it had written before it was undone.
-        let files: Vec<(PathBuf, Option<Vec<u8>>, Option<Vec<u8>>)> = match l.attempted.take().or_else(|| l.written.take()) {
-            Some(m) => m.into_iter().map(|(p, (b, a))| (p, b, a)).collect(),
-            None => vec![],
-        };
+        let files: Vec<(PathBuf, Option<Vec<u8>>, Option<Vec<u8>>)> =
+            match l.attempted.take().or_else(|| l.written.take()) {
+                Some(m) => m.into_iter().map(|(p, (b, a))| (p, b, a)).collect(),
+                None => vec![],
+            };
         l.rec.files = file_changes(&l.root, &files);
         // The model: the index before the first change and now.
         if undone_on_error {
-            l.rec.model.note = Some("the script stopped on an error and nothing was written: the model did not change".into());
+            l.rec.model.note = Some(
+                "the script stopped on an error and nothing was written: the model did not change".into(),
+            );
         } else if let (Some(before), Some(p)) = (l.before.as_ref(), project.as_ref()) {
             match crate::index::open(p) {
                 Ok(db) => {
                     let (mut before, mut after) = (before.clone(), snap(&db));
-                    let source = exact_links(p, &db, &mut before, &mut after, &l.rec.id);
+                    let source = exact_links(p, &db, &mut before, &mut after);
                     l.rec.model = model_change(&before, &after, &db, &l.rec.ops);
                     l.rec.model.links = source;
                 }
-                Err(e) => l.rec.model.note = Some(format!("the index could not be read after the change: {e:#}")),
+                Err(e) => {
+                    l.rec.model.note = Some(format!("the index could not be read after the change: {e:#}"))
+                }
             }
         }
         // Its end and its time at the same moment: `seconds` is the wall time to here.
@@ -304,7 +393,11 @@ pub fn mark_undone(project: &Project) {
     let at = rec::now_ms();
     for p in rec::list(&project.root).iter().rev() {
         let Some(mut r) = rec::read(p) else { continue };
-        if r.undone.is_some() || r.verdict.status == "error" || r.verdict.status == "running" || r.files.is_empty() {
+        if r.undone.is_some()
+            || r.verdict.status == "error"
+            || r.verdict.status == "running"
+            || r.files.is_empty()
+        {
             continue;
         }
         r.undone = Some(at);
@@ -339,8 +432,16 @@ fn file_changes(root: &Path, files: &[(PathBuf, Option<Vec<u8>>, Option<Vec<u8>>
         let (bs, as_) = (b.unwrap_or_default(), a.unwrap_or_default());
         let big = bs.lines().count().max(as_.lines().count()) > rec::MAX_DIFF_LINES;
         let hunks = if big { vec![] } else { nodewise_view::diff::hunks(&bs, &as_, 3) };
-        let (added, removed) = if big { (as_.lines().count(), bs.lines().count()) } else { nodewise_view::diff::counts(&hunks) };
-        out.push(FileChange { path: rel.to_string_lossy().to_string(), status: status.into(), added, removed, hunks, dropped: big });
+        let (added, removed) =
+            if big { (as_.lines().count(), bs.lines().count()) } else { nodewise_view::diff::counts(&hunks) };
+        out.push(FileChange {
+            path: rel.to_string_lossy().to_string(),
+            status: status.into(),
+            added,
+            removed,
+            hunks,
+            dropped: big,
+        });
     }
     out
 }
@@ -352,7 +453,13 @@ fn snap(db: &Db) -> Snap {
         .iter()
         .map(|n| {
             let s = NodeSnap {
-                r: NodeRef { id: n.id.clone(), name: n.name.clone(), kind: n.kind.as_str().into(), module: module_of(n), file: n.file.clone() },
+                r: NodeRef {
+                    id: n.id.clone(),
+                    name: n.name.clone(),
+                    kind: n.kind.as_str().into(),
+                    module: module_of(n),
+                    file: n.file.clone(),
+                },
                 owner: if n.kind == nodewise_core::db::Kind::Method { n.owner.clone() } else { None },
                 fp: n.fingerprint.clone(),
                 shape: n.shape_fingerprint.clone(),
@@ -366,17 +473,35 @@ fn snap(db: &Db) -> Snap {
     // Links compared the same way before and after: from names (Rust; the language server's
     // links go stale with a change), exact (JavaScript).
     let src = if db.js || db.name_links.is_empty() { &db.links } else { &db.name_links };
-    let links = src.iter().filter(|l| l.from != l.to).map(|l| (l.from.clone(), l.to.clone(), link_kind(l))).collect();
-    let exact = db.links.iter().filter(|l| l.from != l.to).map(|l| (l.from.clone(), l.to.clone(), link_kind(l))).collect();
-    let stale = if db.js { BTreeSet::new() } else if db.scip_ran { db.scip_stale.clone() } else { db.files.iter().map(|f| f.path.clone()).collect() };
-    let placements = db.placements.iter().filter(|(_, v)| v.len() > 1).map(|(k, v)| (k.clone(), v.iter().map(|(f, s)| (f.clone(), s.start_line, s.end_line)).collect())).collect();
+    let links =
+        src.iter().filter(|l| l.from != l.to).map(|l| (l.from.clone(), l.to.clone(), link_kind(l))).collect();
+    let exact = db
+        .links
+        .iter()
+        .filter(|l| l.from != l.to)
+        .map(|l| (l.from.clone(), l.to.clone(), link_kind(l)))
+        .collect();
+    let stale = if db.js {
+        BTreeSet::new()
+    } else if db.scip_ran {
+        db.scip_stale.clone()
+    } else {
+        db.files.iter().map(|f| f.path.clone()).collect()
+    };
+    let placements = db
+        .placements
+        .iter()
+        .filter(|(_, v)| v.len() > 1)
+        .map(|(k, v)| (k.clone(), v.iter().map(|(f, s)| (f.clone(), s.start_line, s.end_line)).collect()))
+        .collect();
     Snap { nodes, links, exact, stale, placements }
 }
 
-/// The links a change's record compares: exact for the nodes it touched when the language server's
-/// answer covers them before and after (asked now, of the server already running, for the after
-/// side), else by name on both sides. Says which, and how old the server's answer is.
-fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap, id: &str) -> String {
+/// The links a change's record compares, all rust-analyzer's: before, the index's (a change starts from
+/// its links for the files as they were); after, the index's when they cover every file, else asked of
+/// it for the nodes the change touched. Says where they came from. When it does not answer, the record
+/// holds no link changes, and says why: never links by name.
+fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap) -> String {
     if db.js {
         return "exact".into();
     }
@@ -390,103 +515,52 @@ fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap, id: &s
     if touched.is_empty() {
         return "exact".into();
     }
-    // Before: exact when no file of a touched node, or of a node linked to one, had changed since
-    // the server's answer.
+    let none = |before: &mut Snap, after: &mut Snap, why: String| {
+        before.links.clear();
+        after.links.clear();
+        format!("none recorded: {why}")
+    };
+    // Before: rust-analyzer's answer covered the files of the touched nodes and of those linked to them.
     let file_of = |s: &Snap, id: &str| s.nodes.get(id).map(|n| n.r.file.clone());
     let near: BTreeSet<String> = touched
         .iter()
         .cloned()
-        .chain(before.exact.iter().filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).flat_map(|(f, t, _)| [f.clone(), t.clone()]))
+        .chain(
+            before
+                .exact
+                .iter()
+                .filter(|(f, t, _)| touched.contains(f) || touched.contains(t))
+                .flat_map(|(f, t, _)| [f.clone(), t.clone()]),
+        )
         .filter_map(|id| file_of(before, &id))
         .collect();
-    let before_ok = near.is_disjoint(&before.stale);
-    // After: the index's own links when the server's answer covers every file; else asked now.
-    let mut late = false;
-    let after_links: Option<BTreeSet<(String, String, String)>> = if after.stale.is_empty() {
-        Some(after.exact.clone())
-    } else if before_ok {
-        match crate::lsp::links_touching(p, db, &touched, std::time::Duration::from_millis(150)) {
-            crate::lsp::Asked::Links(set) => {
-                let mut all: BTreeSet<(String, String, String)> = after.exact.iter().filter(|(f, t, _)| !touched.contains(f) && !touched.contains(t)).cloned().collect();
-                all.extend(set.iter().map(|l| (l.from.clone(), l.to.clone(), link_kind(l))));
-                Some(all)
-            }
-            crate::lsp::Asked::Late => {
-                late = true;
-                None
-            }
-            crate::lsp::Asked::Not => None,
-        }
+    if !near.is_disjoint(&before.stale) {
+        return none(
+            before,
+            after,
+            "rust-analyzer's links did not cover the files near the change before it".into(),
+        );
+    }
+    let after_links: BTreeSet<(String, String, String)> = if after.stale.is_empty() {
+        after.exact.clone()
     } else {
-        None
-    };
-    // Not answered in time: the record keeps the links by name, and a process of its own fills in
-    // the exact ones when the server answers.
-    if late {
-        let near: Vec<&(String, String, String)> = before.exact.iter().filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).collect();
-        let pending = serde_json::json!({"touched": touched, "before": near});
-        if nodewise_core::background::off() {
-            return "by name: rust-analyzer did not answer within 150 ms, and nothing runs in the background (NODEWISE_NO_BACKGROUND)".into();
-        }
-        let path = rec::records_dir(&p.root).join(format!("{id}.links-pending.json"));
-        if std::fs::write(&path, pending.to_string()).is_ok()
-            && let Ok(me) = std::env::current_exe()
-        {
-            use std::os::unix::process::CommandExt;
-            let _ = std::process::Command::new(me)
-                .args(["--project", &p.root.to_string_lossy(), "record-links", id])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .process_group(0)
-                .spawn();
-        }
-        return "by name for now: rust-analyzer did not answer within 150 ms; the exact links follow in the background".into();
-    }
-    let age = crate::index::links_age(p).map(|s| format!("; rust-analyzer's last full answer is {s} old")).unwrap_or_default();
-    match after_links {
-        Some(a) if before_ok => {
-            before.links = before.exact.clone();
-            after.links = a;
-            "exact".into()
-        }
-        _ if !before_ok => format!("by name: files near the change had changed since rust-analyzer's answer before it{age}"),
-        _ => format!("by name: rust-analyzer was not ready to answer for the changed files when the change ended{age}"),
-    }
-}
-
-/// `nodewise record-links <id>` (run in the background by a change whose record could not wait for the
-/// server): asks it for the exact links of the nodes the change touched, and puts them into the
-/// record in place of the links by name.
-pub fn fill_links(p: &Project, id: &str) -> anyhow::Result<()> {
-    let dir = rec::records_dir(&p.root);
-    let pending_path = dir.join(format!("{id}.links-pending.json"));
-    let pending: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&pending_path)?)?;
-    let _ = std::fs::remove_file(&pending_path);
-    let touched: BTreeSet<String> = serde_json::from_value(pending["touched"].clone())?;
-    let lb: BTreeSet<(String, String, String)> = serde_json::from_value(pending["before"].clone())?;
-    let t0 = Instant::now();
-    let db = crate::index::open_read(p)?;
-    let asked = crate::lsp::links_touching(p, &db, &touched, Duration::from_secs(90));
-    let path = dir.join(format!("{id}.json"));
-    let Some(mut r) = rec::read(&path) else { return Ok(()) };
-    let set = match asked {
-        crate::lsp::Asked::Links(set) => set,
-        other => {
-            let why = if matches!(other, crate::lsp::Asked::Late) { "did not answer within 90 s" } else { "was not ready, or the change reaches too many names" };
-            r.model.links = format!("by name: rust-analyzer {why} (asked after the change)");
-            rec::write(&p.root, &r)?;
-            return Ok(());
+        match crate::lsp::links_touching(p, db, &touched) {
+            Ok(set) => {
+                let mut all: BTreeSet<(String, String, String)> = after
+                    .exact
+                    .iter()
+                    .filter(|(f, t, _)| !touched.contains(f) && !touched.contains(t))
+                    .cloned()
+                    .collect();
+                all.extend(set.iter().map(|l| (l.from.clone(), l.to.clone(), link_kind(l))));
+                all
+            }
+            Err(e) => return none(before, after, format!("{e:#}").lines().next().unwrap_or("").to_string()),
         }
     };
-    let la: BTreeSet<(String, String, String)> = set.iter().map(|l| (l.from.clone(), l.to.clone(), link_kind(l))).collect();
-    let lr = |(f, t, k): &(String, String, String)| LinkRef { from: f.clone(), to: t.clone(), kind: k.clone() };
-    r.model.links_added = la.difference(&lb).map(lr).collect();
-    r.model.links_removed = lb.difference(&la).map(lr).collect();
-    r.model.links_kept = la.intersection(&lb).map(lr).collect();
-    r.model.links = format!("exact (filled in {:.1} s after the change)", t0.elapsed().as_secs_f64());
-    rec::write(&p.root, &r)?;
-    Ok(())
+    before.links = before.exact.clone();
+    after.links = after_links;
+    "exact".into()
 }
 
 fn link_kind(l: &nodewise_core::db::Link) -> String {
@@ -513,7 +587,12 @@ fn model_change(b: &Snap, a: &Snap, db: &Db, ops: &[rec::Op]) -> rec::Model {
         .filter_map(|o| Some((o.args.get(0)?.as_str()?.to_string(), o.args.get(1)?.as_str()?.to_string())))
         .collect();
     let short = |s: &str| s.rsplit(['.', ':']).next().unwrap_or(s).to_string();
-    fn take<'a>(removed: &mut Vec<&'a NodeSnap>, added: &mut Vec<&'a NodeSnap>, pairs: &mut Vec<(&'a NodeSnap, &'a NodeSnap)>, same: &dyn Fn(&NodeSnap, &NodeSnap) -> bool) {
+    fn take<'a>(
+        removed: &mut Vec<&'a NodeSnap>,
+        added: &mut Vec<&'a NodeSnap>,
+        pairs: &mut Vec<(&'a NodeSnap, &'a NodeSnap)>,
+        same: &dyn Fn(&NodeSnap, &NodeSnap) -> bool,
+    ) {
         let mut i = 0;
         while i < removed.len() {
             if let Some(j) = added.iter().position(|a| a.r.kind == removed[i].r.kind && same(removed[i], a)) {
@@ -525,7 +604,12 @@ fn model_change(b: &Snap, a: &Snap, db: &Db, ops: &[rec::Op]) -> rec::Model {
     }
     // A rename the script asked for; then the same name in another module (moved); then the same
     // code under another name (renamed, perhaps moved too).
-    take(&mut removed, &mut added, &mut pairs, &|o, n| renames.iter().any(|(from, to)| (o.r.id.ends_with(from.as_str()) || short(from) == short(&o.r.name)) && short(to) == short(&n.r.name)));
+    take(&mut removed, &mut added, &mut pairs, &|o, n| {
+        renames.iter().any(|(from, to)| {
+            (o.r.id.ends_with(from.as_str()) || short(from) == short(&o.r.name))
+                && short(to) == short(&n.r.name)
+        })
+    });
     take(&mut removed, &mut added, &mut pairs, &|o, n| o.r.name == n.r.name && o.r.module != n.r.module);
     take(&mut removed, &mut added, &mut pairs, &|o, n| o.fp == n.fp && !o.fp.is_empty());
     let mut nodes: Vec<NodeChange> = vec![];
@@ -590,9 +674,16 @@ fn model_change(b: &Snap, a: &Snap, db: &Db, ops: &[rec::Op]) -> rec::Model {
     // The links that touch a touched node, before (old ids as they are now) and after.
     let touched: BTreeSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
     let map = |id: &String| renamed_to.get(id).cloned().unwrap_or_else(|| id.clone());
-    let lb: BTreeSet<(String, String, String)> = b.links.iter().map(|(f, t, k)| (map(f), map(t), k.clone())).filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).collect();
-    let la: BTreeSet<(String, String, String)> = a.links.iter().filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).cloned().collect();
-    let lr = |(f, t, k): &(String, String, String)| LinkRef { from: f.clone(), to: t.clone(), kind: k.clone() };
+    let lb: BTreeSet<(String, String, String)> = b
+        .links
+        .iter()
+        .map(|(f, t, k)| (map(f), map(t), k.clone()))
+        .filter(|(f, t, _)| touched.contains(f) || touched.contains(t))
+        .collect();
+    let la: BTreeSet<(String, String, String)> =
+        a.links.iter().filter(|(f, t, _)| touched.contains(f) || touched.contains(t)).cloned().collect();
+    let lr =
+        |(f, t, k): &(String, String, String)| LinkRef { from: f.clone(), to: t.clone(), kind: k.clone() };
     const CAP: usize = 200;
     let links_added: Vec<LinkRef> = la.difference(&lb).take(CAP).map(lr).collect();
     let links_removed: Vec<LinkRef> = lb.difference(&la).take(CAP).map(lr).collect();
@@ -600,8 +691,22 @@ fn model_change(b: &Snap, a: &Snap, db: &Db, ops: &[rec::Op]) -> rec::Model {
     // Who uses each touched node now, and what it uses (the best links the index has).
     let best: Vec<&nodewise_core::db::Link> = db.links.iter().filter(|l| l.from != l.to).collect();
     for c in nodes.iter_mut().filter(|c| c.change != "removed") {
-        c.used_by = best.iter().filter(|l| l.to == c.id).map(|l| l.from.clone()).collect::<BTreeSet<_>>().into_iter().take(30).collect();
-        c.uses = best.iter().filter(|l| l.from == c.id).map(|l| l.to.clone()).collect::<BTreeSet<_>>().into_iter().take(30).collect();
+        c.used_by = best
+            .iter()
+            .filter(|l| l.to == c.id)
+            .map(|l| l.from.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(30)
+            .collect();
+        c.uses = best
+            .iter()
+            .filter(|l| l.from == c.id)
+            .map(|l| l.to.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(30)
+            .collect();
     }
     // The neighbours, for the drawing: the other ends of those links, as they are now (or were).
     let mut ctx: BTreeSet<String> = BTreeSet::new();
@@ -619,10 +724,32 @@ fn model_change(b: &Snap, a: &Snap, db: &Db, ops: &[rec::Op]) -> rec::Model {
             }
         }
     }
-    let context: Vec<NodeRef> = ctx.iter().filter_map(|id| a.nodes.get(id).or_else(|| b.nodes.get(id)).map(|n| n.r.clone())).take(80).collect();
-    let placements: Vec<Placement> = touched.iter().filter_map(|id| a.placements.get(id).map(|f| Placement { id: id.clone(), files: f.iter().map(|s| s.0.clone()).collect(), spans: f.clone() })).collect();
+    let context: Vec<NodeRef> = ctx
+        .iter()
+        .filter_map(|id| a.nodes.get(id).or_else(|| b.nodes.get(id)).map(|n| n.r.clone()))
+        .take(80)
+        .collect();
+    let placements: Vec<Placement> = touched
+        .iter()
+        .filter_map(|id| {
+            a.placements.get(id).map(|f| Placement {
+                id: id.clone(),
+                files: f.iter().map(|s| s.0.clone()).collect(),
+                spans: f.clone(),
+            })
+        })
+        .collect();
     nodes.sort_by(|x, y| (order(&x.change), &x.module, &x.name).cmp(&(order(&y.change), &y.module, &y.name)));
-    rec::Model { nodes, links_added, links_removed, links_kept, context, placements, note: None, links: String::new() }
+    rec::Model {
+        nodes,
+        links_added,
+        links_removed,
+        links_kept,
+        context,
+        placements,
+        note: None,
+        links: String::new(),
+    }
 }
 
 fn order(change: &str) -> usize {

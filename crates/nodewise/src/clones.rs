@@ -6,10 +6,70 @@
 //! semicolons and trailing commas go. An arrow's expression body is the block that returns it.
 
 const KEYWORDS: &[&str] = &[
-    "this", "self", "Self", "true", "false", "null", "undefined", "return", "if", "else", "for", "while", "let", "const", "var", "mut", "fn", "function",
-    "new", "typeof", "in", "of", "match", "loop", "break", "continue", "as", "ref", "move", "async", "await", "yield", "impl", "pub", "where", "static",
-    "struct", "enum", "use", "crate", "super", "mod", "trait", "type", "dyn", "unsafe", "extern", "class", "extends", "export", "import", "default",
-    "try", "catch", "finally", "throw", "switch", "case", "delete", "instanceof", "void", "do", "get", "set",
+    "this",
+    "self",
+    "Self",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "return",
+    "if",
+    "else",
+    "for",
+    "while",
+    "let",
+    "const",
+    "var",
+    "mut",
+    "fn",
+    "function",
+    "new",
+    "typeof",
+    "in",
+    "of",
+    "match",
+    "loop",
+    "break",
+    "continue",
+    "as",
+    "ref",
+    "move",
+    "async",
+    "await",
+    "yield",
+    "impl",
+    "pub",
+    "where",
+    "static",
+    "struct",
+    "enum",
+    "use",
+    "crate",
+    "super",
+    "mod",
+    "trait",
+    "type",
+    "dyn",
+    "unsafe",
+    "extern",
+    "class",
+    "extends",
+    "export",
+    "import",
+    "default",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "switch",
+    "case",
+    "delete",
+    "instanceof",
+    "void",
+    "do",
+    "get",
+    "set",
 ];
 
 fn is_ident(t: &str) -> bool {
@@ -66,7 +126,8 @@ fn split<'a>(t: &'a [&'a str], js: bool) -> Option<(&'a [&'a str], Vec<&'a str>)
         break;
     }
     let head = *t.get(i)?;
-    let value = matches!(head, "let" | "var") || ((head == "const" || head == "static") && t.get(i + 1) != Some(&"fn"));
+    let value = matches!(head, "let" | "var")
+        || ((head == "const" || head == "static") && t.get(i + 1) != Some(&"fn"));
     if value {
         let eq = i + t[i..].iter().position(|x| *x == "=")?;
         let mut r = eq + 1;
@@ -86,7 +147,9 @@ fn split<'a>(t: &'a [&'a str], js: bool) -> Option<(&'a [&'a str], Vec<&'a str>)
                     (t.get(c + 1) == Some(&"=") && t.get(c + 2) == Some(&">")).then_some(())?;
                     (&t[r + 1..c], c + 3)
                 }
-                x if is_ident(x) && t.get(r + 1) == Some(&"=") && t.get(r + 2) == Some(&">") => (&t[r..r + 1], r + 3),
+                x if is_ident(x) && t.get(r + 1) == Some(&"=") && t.get(r + 2) == Some(&">") => {
+                    (&t[r..r + 1], r + 3)
+                }
                 _ => return None,
             }
         } else {
@@ -144,7 +207,11 @@ fn bound(t: &[&str], js: bool, out: &mut Vec<String>) {
         if !is_ident(x) || prev == "." || prev == ":" || prev == "&" || prev == "'" || (prev == "=" && js) {
             continue;
         }
-        let names = if js { matches!(next, "," | "=" | "}" | "]" | ")") } else { matches!(next, ":" | "," | ")" | "|" | "@") || (d > 0 && matches!(next, "}" | "]")) };
+        let names = if js {
+            matches!(next, "," | "=" | "}" | "]" | ")")
+        } else {
+            matches!(next, ":" | "," | ")" | "|" | "@") || (d > 0 && matches!(next, "}" | "]"))
+        };
         if names && !out.iter().any(|o| o == x) {
             out.push(x.to_string());
         }
@@ -216,7 +283,11 @@ pub fn unit_with(text: &str, js: bool, erase: bool) -> Option<Vec<String>> {
             } else if is_ident(body[k - 1]) && !locals.iter().any(|l| l == body[k - 1]) {
                 locals.push(body[k - 1].to_string());
             }
-        } else if !js && x == "|" && k > 0 && matches!(body[k - 1], "(" | "," | "=" | "move" | "{" | ";" | "return") {
+        } else if !js
+            && x == "|"
+            && k > 0
+            && matches!(body[k - 1], "(" | "," | "=" | "move" | "{" | ";" | "return")
+        {
             if let Some(c) = close_of(&body, k) {
                 bound(&body[k + 1..c], js, &mut locals);
             }
@@ -245,7 +316,10 @@ pub fn unit_with(text: &str, js: bool, erase: bool) -> Option<Vec<String>> {
             continue;
         }
         let key = next == ":" && matches!(prev, "{" | ",") && js;
-        if prev != "." && !key && let Some(p) = locals.iter().position(|l| l == x) {
+        if prev != "."
+            && !key
+            && let Some(p) = locals.iter().position(|l| l == x)
+        {
             out.push(format!("${p}"));
             continue;
         }

@@ -5,7 +5,6 @@
 //! the crate's history: how often a change touched the group). Modules that cannot go alone are
 //! listed with the cycles that keep them in, and the smallest move that breaks each.
 
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
@@ -33,12 +32,20 @@ fn top(krate: &str, module: &str) -> String {
 
 pub fn graph(project: &Project, db: &Db, krate: &str) -> Result<Graph> {
     let k = krate.replace('-', "_");
-    let files: Vec<&nodewise_core::db::FileInfo> = db.files.iter().filter(|f| f.krate == k && f.path.ends_with(".rs")).collect();
+    let files: Vec<&nodewise_core::db::FileInfo> =
+        db.files.iter().filter(|f| f.krate == k && f.path.ends_with(".rs")).collect();
     if files.is_empty() {
         let known: BTreeSet<&str> = db.files.iter().map(|f| f.krate.as_str()).collect();
         bail!("no crate `{krate}` (crates: {})", known.into_iter().collect::<Vec<_>>().join(", "));
     }
-    let mut g = Graph { krate: k.clone(), top_of: BTreeMap::new(), lines: BTreeMap::new(), files: BTreeMap::new(), uses: BTreeMap::new(), total: 0 };
+    let mut g = Graph {
+        krate: k.clone(),
+        top_of: BTreeMap::new(),
+        lines: BTreeMap::new(),
+        files: BTreeMap::new(),
+        uses: BTreeMap::new(),
+        total: 0,
+    };
     for f in &files {
         let t = top(&k, &f.module);
         let n = std::fs::read_to_string(project.root.join(&f.path)).map(|s| s.lines().count()).unwrap_or(0);
@@ -89,7 +96,12 @@ impl Graph {
 
     /// Links from the rest into the group (they cross the boundary).
     pub fn crossing(&self, g: &BTreeSet<String>) -> Vec<(String, String)> {
-        let mut v: Vec<(String, String)> = self.uses.iter().filter(|((a, b), _)| !g.contains(a) && g.contains(b)).flat_map(|(_, l)| l.iter().cloned()).collect();
+        let mut v: Vec<(String, String)> = self
+            .uses
+            .iter()
+            .filter(|((a, b), _)| !g.contains(a) && g.contains(b))
+            .flat_map(|(_, l)| l.iter().cloned())
+            .collect();
         v.sort();
         v.dedup();
         v
@@ -114,9 +126,29 @@ fn vis_of(n: &Node) -> String {
 
 /// How often a change touched each module: the share of the crate's last commits that wrote it.
 fn history(project: &Project, g: &Graph) -> (usize, Vec<BTreeSet<String>>) {
-    let file_top: BTreeMap<&str, &str> = g.files.iter().flat_map(|(t, fs)| fs.iter().map(move |f| (f.as_str(), t.as_str()))).collect();
-    let dirs: BTreeSet<String> = g.files.values().flatten().map(|f| if f.starts_with("src/") { "src".to_string() } else { f.split("/src/").next().unwrap_or("").to_string() }).collect();
-    let Ok(out) = std::process::Command::new("git").arg("-C").arg(&project.root).args(["log", "-n", "300", "--format=@", "--name-only", "--relative", "--"]).args(&dirs).output() else { return (0, vec![]) };
+    let file_top: BTreeMap<&str, &str> =
+        g.files.iter().flat_map(|(t, fs)| fs.iter().map(move |f| (f.as_str(), t.as_str()))).collect();
+    let dirs: BTreeSet<String> = g
+        .files
+        .values()
+        .flatten()
+        .map(|f| {
+            if f.starts_with("src/") {
+                "src".to_string()
+            } else {
+                f.split("/src/").next().unwrap_or("").to_string()
+            }
+        })
+        .collect();
+    let Ok(out) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&project.root)
+        .args(["log", "-n", "300", "--format=@", "--name-only", "--relative", "--"])
+        .args(&dirs)
+        .output()
+    else {
+        return (0, vec![]);
+    };
     let text = String::from_utf8_lossy(&out.stdout);
     let mut commits: Vec<BTreeSet<String>> = vec![];
     for line in text.lines() {
@@ -152,7 +184,13 @@ pub fn groups(project: &Project, g: &Graph) -> Vec<Group> {
     };
     // Each module with what it uses; the root file stays (it holds `main` or the crate's `mod`
     // lines), so one that reaches it cannot go. Then unions of those: two at a time, and all.
-    let single: BTreeSet<BTreeSet<String>> = g.lines.keys().filter(|m| !m.is_empty()).map(|m| g.closure(&BTreeSet::from([m.clone()]))).filter(|c| !c.contains("")).collect();
+    let single: BTreeSet<BTreeSet<String>> = g
+        .lines
+        .keys()
+        .filter(|m| !m.is_empty())
+        .map(|m| g.closure(&BTreeSet::from([m.clone()])))
+        .filter(|c| !c.contains(""))
+        .collect();
     let mut cands: BTreeSet<BTreeSet<String>> = single.clone();
     let v: Vec<&BTreeSet<String>> = single.iter().collect();
     for i in 0..v.len() {
@@ -185,19 +223,34 @@ fn cycles(g: &Graph, m: &str) -> Vec<String> {
         if u.is_empty() || !g.reaches(u, m) {
             if u.is_empty() {
                 let l = &g.uses[&(m.to_string(), String::new())];
-                out.push(format!("uses the crate's root ({} links, e.g. {} -> {}): move {} out of the root file", l.len(), l[0].0, l[0].1, plural(l.iter().map(|x| &x.1).collect::<BTreeSet<_>>().len(), "node")));
+                out.push(format!(
+                    "uses the crate's root ({} links, e.g. {} -> {}): move {} out of the root file",
+                    l.len(),
+                    l[0].0,
+                    l[0].1,
+                    plural(l.iter().map(|x| &x.1).collect::<BTreeSet<_>>().len(), "node")
+                ));
             }
             continue;
         }
         let there: BTreeSet<&String> = g.uses[&(m.to_string(), u.to_string())].iter().map(|x| &x.1).collect();
-        let back: BTreeSet<&String> = g.uses.get(&(u.to_string(), m.to_string())).map(|v| v.iter().map(|x| &x.0).collect()).unwrap_or_default();
+        let back: BTreeSet<&String> = g
+            .uses
+            .get(&(u.to_string(), m.to_string()))
+            .map(|v| v.iter().map(|x| &x.0).collect())
+            .unwrap_or_default();
         let e = &g.uses[&(m.to_string(), u.to_string())][0];
         let fix = if !back.is_empty() && back.len() < there.len() {
             format!("move {} of {u} that use {m} into {m} ({})", plural(back.len(), "node"), list(&back))
         } else {
             format!("move the {} of {u} it uses into {m} ({})", plural(there.len(), "node"), list(&there))
         };
-        out.push(format!("{m} uses {u} (e.g. {} -> {}) and {u} uses {m}{}: {fix}", e.0, e.1, if back.is_empty() { " through others" } else { "" }));
+        out.push(format!(
+            "{m} uses {u} (e.g. {} -> {}) and {u} uses {m}{}: {fix}",
+            e.0,
+            e.1,
+            if back.is_empty() { " through others" } else { "" }
+        ));
     }
     out
 }
@@ -218,7 +271,14 @@ fn list(v: &BTreeSet<&String>) -> String {
 pub fn plan(project: &Project, db: &Db, krate: &str) -> Result<String> {
     let g = graph(project, db, krate)?;
     let nodes = g.top_of.len();
-    let mut out = format!("crate `{}`: {} lines in {} files, {nodes} nodes, {} modules. A change to it rebuilds its checks of all {} lines.\n", g.krate, g.total, g.files.values().map(|v| v.len()).sum::<usize>(), g.lines.len(), g.total);
+    let mut out = format!(
+        "crate `{}`: {} lines in {} files, {nodes} nodes, {} modules. A change to it rebuilds its checks of all {} lines.\n",
+        g.krate,
+        g.total,
+        g.files.values().map(|v| v.len()).sum::<usize>(),
+        g.lines.len(),
+        g.total
+    );
     let gs = groups(project, &g);
     if gs.is_empty() {
         out.push_str("\nno group can be a crate of its own: each module, with what it uses, reaches the crate's root or holds most of the crate. Below, what keeps the largest modules in.\n");
@@ -227,7 +287,15 @@ pub fn plan(project: &Project, db: &Db, krate: &str) -> Result<String> {
     }
     for (i, grp) in gs.iter().enumerate() {
         let cross = g.crossing(&grp.modules);
-        let widen: Vec<String> = cross.iter().map(|(_, to)| to).collect::<BTreeSet<_>>().into_iter().filter_map(|id| db.node(id)).filter(|n| !is_pub(n)).map(|n| format!("{} ({})", n.id, vis_of(n))).collect();
+        let widen: Vec<String> = cross
+            .iter()
+            .map(|(_, to)| to)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|id| db.node(id))
+            .filter(|n| !is_pub(n))
+            .map(|n| format!("{} ({})", n.id, vis_of(n)))
+            .collect();
         out.push_str(&format!(
             "\n{}. {} ({} lines, {:.0}% of the crate; {:.0}% of its last changes touched it)\n",
             i + 1,
@@ -244,7 +312,12 @@ pub fn plan(project: &Project, db: &Db, krate: &str) -> Result<String> {
         if widen.is_empty() {
             out.push_str("   must become public: nothing\n");
         } else {
-            out.push_str(&format!("   must become public ({}): {}{}\n", widen.len(), widen.iter().take(8).cloned().collect::<Vec<_>>().join(", "), if widen.len() > 8 { ", ..." } else { "" }));
+            out.push_str(&format!(
+                "   must become public ({}): {}{}\n",
+                widen.len(),
+                widen.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
+                if widen.len() > 8 { ", ..." } else { "" }
+            ));
         }
         out.push_str(&format!(
             "   a typical change rebuilds {:.0} lines instead of {} ({:.0}% less); `== crate_split {} into <name> plan={}` makes it\n",
@@ -256,7 +329,8 @@ pub fn plan(project: &Project, db: &Db, krate: &str) -> Result<String> {
         ));
     }
     // The largest modules that cannot go alone, and why.
-    let mut big: Vec<(&String, &usize)> = g.lines.iter().filter(|(m, l)| !m.is_empty() && **l * 20 >= g.total).collect();
+    let mut big: Vec<(&String, &usize)> =
+        g.lines.iter().filter(|(m, l)| !m.is_empty() && **l * 20 >= g.total).collect();
     big.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
     let mut said = false;
     for (m, l) in big {
@@ -307,14 +381,23 @@ fn core_text(g: &Graph) -> String {
     let mut by: BTreeMap<String, Vec<&(String, String)>> = BTreeMap::new();
     for ((a, b), l) in &g.uses {
         if core.contains(a) && !core.contains(b) {
-            by.entry(format!("{a} -> {}", if b.is_empty() { "the crate's root" } else { b })).or_default().extend(l.iter());
+            by.entry(format!("{a} -> {}", if b.is_empty() { "the crate's root" } else { b }))
+                .or_default()
+                .extend(l.iter());
         }
     }
     let mut v: Vec<(String, Vec<&(String, String)>)> = by.into_iter().collect();
     v.sort_by(|a, b| a.1.len().cmp(&b.1.len()).then(a.0.cmp(&b.0)));
     for (m, l) in v {
         let to: BTreeSet<&String> = l.iter().map(|x| &x.1).collect();
-        out.push_str(&format!("  {m}: {} ({} -> {}{}); move {} into the core, or out of the core what uses it\n", plural(l.len(), "link"), l[0].0, l[0].1, if l.len() > 1 { ", ..." } else { "" }, list(&to)));
+        out.push_str(&format!(
+            "  {m}: {} ({} -> {}{}); move {} into the core, or out of the core what uses it\n",
+            plural(l.len(), "link"),
+            l[0].0,
+            l[0].1,
+            if l.len() > 1 { ", ..." } else { "" },
+            list(&to)
+        ));
     }
     out
 }
@@ -351,7 +434,9 @@ fn rewrite_paths(src: &str, from: &str, to: &str, mods: &BTreeSet<String>) -> St
     let mut i = 0;
     let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     while i < src.len() {
-        let at = src[i..].starts_with(from) && (i == 0 || !ident(b[i - 1])) && src[i + from.len()..].starts_with("::");
+        let at = src[i..].starts_with(from)
+            && (i == 0 || !ident(b[i - 1]))
+            && src[i + from.len()..].starts_with("::");
         if at {
             let rest = &src[i + from.len() + 2..];
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -423,14 +508,23 @@ fn mod_decl(root: &str, m: &str) -> Option<(usize, usize, String)> {
 /// `== crate_split <crate> into <new-crate> <modules...>` (or `plan=<n>`): the modules become a
 /// crate of their own that the crate depends on. Refused, naming the cycle, when the two would
 /// depend on each other. All in one change: `nodewise undo` takes it back.
-pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[String], plan_no: Option<usize>) -> Result<crate::edit::Change> {
+pub fn crate_split(
+    project: &Project,
+    db: &Db,
+    krate: &str,
+    new: &str,
+    what: &[String],
+    plan_no: Option<usize>,
+) -> Result<crate::edit::Change> {
     let g = graph(project, db, krate)?;
     let k = g.krate.clone();
     let lib = new.replace('-', "_");
     let group: BTreeSet<String> = match plan_no {
         Some(n) => {
             let gs = groups(project, &g);
-            let Some(grp) = gs.get(n.wrapping_sub(1)) else { bail!("the plan has {} groups (`nodewise crate split {krate} --plan`)", gs.len()) };
+            let Some(grp) = gs.get(n.wrapping_sub(1)) else {
+                bail!("the plan has {} groups (`nodewise crate split {krate} --plan`)", gs.len())
+            };
             grp.modules.clone()
         }
         None => {
@@ -439,9 +533,14 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
                 let m = w.strip_prefix(&format!("{k}::")).unwrap_or(w).to_string();
                 if !g.lines.contains_key(&m) || m.is_empty() {
                     if db.node(w).is_some() || db.resolve(w).is_ok() {
-                        bail!("`{w}` is a node: a split takes modules; `nodewise.node_move` it into a module of its own first, then name that module");
+                        bail!(
+                            "`{w}` is a node: a split takes modules; `nodewise.node_move` it into a module of its own first, then name that module"
+                        );
                     }
-                    bail!("no top-level module `{m}` in {k} (modules: {})", g.lines.keys().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", "));
+                    bail!(
+                        "no top-level module `{m}` in {k} (modules: {})",
+                        g.lines.keys().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ")
+                    );
                 }
                 s.insert(m);
             }
@@ -457,7 +556,8 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
     if !outside.is_empty() {
         let mut why = vec![];
         for m in outside.iter().take(4) {
-            let link = group.iter().find_map(|a| g.uses.get(&(a.clone(), (*m).clone())).map(|l| l[0].clone()));
+            let link =
+                group.iter().find_map(|a| g.uses.get(&(a.clone(), (*m).clone())).map(|l| l[0].clone()));
             let m_name = if m.is_empty() { "the crate's root".to_string() } else { (*m).clone() };
             match link {
                 Some((a, b)) => why.push(format!("{a} uses {b} ({m_name} stays in {k})")),
@@ -467,20 +567,34 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
         bail!(
             "refused: {k} and {new} would depend on each other: {}. Name {} too, or move what is used into the group first (`nodewise crate split {krate} --plan` shows the smallest moves)",
             why.join("; "),
-            outside.iter().map(|m| if m.is_empty() { "the root".to_string() } else { (*m).clone() }).collect::<Vec<_>>().join(", ")
+            outside
+                .iter()
+                .map(|m| if m.is_empty() { "the root".to_string() } else { (*m).clone() })
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     // Where things are.
     let any = g.files.values().flatten().next().cloned().unwrap_or_default();
     // A package at the project's root has its files in `src/`.
-    let crate_dir = std::path::PathBuf::from(if any.starts_with("src/") { "" } else { any.split("/src/").next().unwrap_or("") });
+    let crate_dir = std::path::PathBuf::from(if any.starts_with("src/") {
+        ""
+    } else {
+        any.split("/src/").next().unwrap_or("")
+    });
     let abs_crate = project.root.join(&crate_dir);
-    let new_dir_rel = crate_dir.parent().map(|p| p.join(new)).unwrap_or_else(|| std::path::PathBuf::from(new));
+    let new_dir_rel =
+        crate_dir.parent().map(|p| p.join(new)).unwrap_or_else(|| std::path::PathBuf::from(new));
     let abs_new = project.root.join(&new_dir_rel);
     if abs_new.exists() {
         bail!("{} exists already", new_dir_rel.display());
     }
-    let root_rel = g.files.get("").and_then(|v| v.iter().find(|f| f.ends_with("src/main.rs") || f.ends_with("src/lib.rs"))).cloned().ok_or_else(|| anyhow::anyhow!("no root file (src/main.rs or src/lib.rs) of {k}"))?;
+    let root_rel = g
+        .files
+        .get("")
+        .and_then(|v| v.iter().find(|f| f.ends_with("src/main.rs") || f.ends_with("src/lib.rs")))
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no root file (src/main.rs or src/lib.rs) of {k}"))?;
     let mut files: Vec<String> = vec![];
     let mut widened: Vec<String> = vec![];
     // What the rest uses of the group and is not public: widened where it is written.
@@ -489,9 +603,17 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
     let mut targets: BTreeSet<String> = cross.iter().map(|(_, to)| to.clone()).collect();
     // A type the signature of one of them names is needed across the boundary too.
     for _ in 0..3 {
-        let sigs: String = targets.iter().filter_map(|id| db.node(id)).map(|n| n.signature.clone()).collect::<Vec<_>>().join(" ");
+        let sigs: String = targets
+            .iter()
+            .filter_map(|id| db.node(id))
+            .map(|n| n.signature.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
         let words: BTreeSet<&str> = sigs.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
-        for n in db.nodes.iter().filter(|n| matches!(n.kind, nodewise_core::db::Kind::Type) && g.top_of.get(&n.id).is_some_and(|m| group.contains(m))) {
+        for n in db.nodes.iter().filter(|n| {
+            matches!(n.kind, nodewise_core::db::Kind::Type)
+                && g.top_of.get(&n.id).is_some_and(|m| group.contains(m))
+        }) {
             if words.contains(n.name.as_str()) {
                 targets.insert(n.id.clone());
             }
@@ -507,7 +629,14 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
         }
     }
     let moved: Vec<String> = group.iter().flat_map(|m| g.files.get(m).cloned().unwrap_or_default()).collect();
-    let rest_text: String = g.files.iter().filter(|(m, _)| !group.contains(*m)).flat_map(|(_, v)| v.iter()).filter_map(|f| std::fs::read_to_string(project.root.join(f)).ok()).collect::<Vec<_>>().join("\n");
+    let rest_text: String = g
+        .files
+        .iter()
+        .filter(|(m, _)| !group.contains(*m))
+        .flat_map(|(_, v)| v.iter())
+        .filter_map(|f| std::fs::read_to_string(project.root.join(f)).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
     // The files move, written from their new place.
     let mut moved_text = String::new();
     for f in &moved {
@@ -528,9 +657,18 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
         for l in lines.iter_mut() {
             let t = l.trim_start();
             if let Some(after) = t.strip_prefix("pub(crate) ") {
-                let name: String = after.trim_start_matches("mod ").chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                let field = after.contains(':') && !after.starts_with("fn ") && !after.starts_with("struct ") && !after.starts_with("enum ") && !after.starts_with("mod ");
-                let used = (field && rest_text.contains(&format!(".{name}"))) || (after.starts_with("mod ") && rest_text.contains(&format!("::{name}::")));
+                let name: String = after
+                    .trim_start_matches("mod ")
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let field = after.contains(':')
+                    && !after.starts_with("fn ")
+                    && !after.starts_with("struct ")
+                    && !after.starts_with("enum ")
+                    && !after.starts_with("mod ");
+                let used = (field && rest_text.contains(&format!(".{name}")))
+                    || (after.starts_with("mod ") && rest_text.contains(&format!("::{name}::")));
                 if used && !name.is_empty() {
                     *l = l.replacen("pub(crate) ", "pub ", 1);
                     widened.push(format!("{f}: `{name}` (pub(crate) -> pub)"));
@@ -541,7 +679,8 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
         if src.ends_with('\n') {
             src2.push('\n');
         }
-        let rel_in_src = f.strip_prefix("src/").or_else(|| f.split_once("/src/").map(|(_, r)| r)).unwrap_or(f);
+        let rel_in_src =
+            f.strip_prefix("src/").or_else(|| f.split_once("/src/").map(|(_, r)| r)).unwrap_or(f);
         let to_rel = new_dir_rel.join("src").join(rel_in_src);
         let old_abs_dir = project.root.join(f).parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let new_abs_dir = project.root.join(&to_rel).parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -563,7 +702,10 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
     // The root: each `mod m;` becomes a `use` of the new crate's module; the new crate's root has
     // the `mod` lines (public), with their doc lines.
     let mut root = std::fs::read_to_string(project.root.join(&root_rel))?;
-    let mut lib_rs = format!("//! Split from `{k}` by nodewise: {}.\n\n", group.iter().cloned().collect::<Vec<_>>().join(", "));
+    let mut lib_rs = format!(
+        "//! Split from `{k}` by nodewise: {}.\n\n",
+        group.iter().cloned().collect::<Vec<_>>().join(", ")
+    );
     for line in root.lines().filter(|l| l.trim_start().starts_with("#![")) {
         lib_rs.push_str(line);
         lib_rs.push('\n');
@@ -571,25 +713,40 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
     for m in &group {
         let Some((s, e, vis)) = mod_decl(&root, m) else { bail!("no `mod {m};` in {root_rel}") };
         let decl = root[s..e].to_string();
-        let docs: String = decl.lines().filter(|l| !l.trim_start().starts_with("pub mod ") && !l.trim_start().starts_with("mod ") && !l.trim_start().starts_with("pub(crate) mod ")).map(|l| format!("{}\n", l.trim_start())).collect();
+        let docs: String = decl
+            .lines()
+            .filter(|l| {
+                !l.trim_start().starts_with("pub mod ")
+                    && !l.trim_start().starts_with("mod ")
+                    && !l.trim_start().starts_with("pub(crate) mod ")
+            })
+            .map(|l| format!("{}\n", l.trim_start()))
+            .collect();
         lib_rs.push_str(&format!("{docs}pub mod {m};\n"));
         let keep_vis = if vis == "pub" { "pub " } else { "" };
         // Kept only where something still names it through the root: a bare `m::` there,
         // `super::m` below it, a grouped `crate::{...}`, or a public module of the crate.
         let without = format!("{}{}", &root[..s], &root[e..]);
-        let bare = without.match_indices(&format!("{m}::")).any(|(i, _)| !without[..i].ends_with("::") && !without[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_'));
+        let bare = without.match_indices(&format!("{m}::")).any(|(i, _)| {
+            !without[..i].ends_with("::")
+                && !without[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')
+        });
         let grouped = rest_text.match_indices("crate::{").any(|(i, _)| {
             let inner = &rest_text[i + 8..];
             let inner = &inner[..inner.find(';').unwrap_or(inner.len())];
             inner.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == m.as_str())
         });
         let needed = vis == "pub" || bare || grouped || rest_text.contains(&format!("super::{m}"));
-        root.replace_range(s..e, &if needed { format!("{keep_vis}use {lib}::{m};\n") } else { String::new() });
+        root.replace_range(
+            s..e,
+            &if needed { format!("{keep_vis}use {lib}::{m};\n") } else { String::new() },
+        );
     }
     crate::journal::write(abs_new.join("src/lib.rs"), &lib_rs)?;
     files.push(new_dir_rel.join("src/lib.rs").to_string_lossy().to_string());
     // Paths in the rest: `crate::m::...` names the new crate.
-    let rest_files: Vec<String> = g.files.iter().filter(|(m, _)| !group.contains(*m)).flat_map(|(_, v)| v.iter().cloned()).collect();
+    let rest_files: Vec<String> =
+        g.files.iter().filter(|(m, _)| !group.contains(*m)).flat_map(|(_, v)| v.iter().cloned()).collect();
     for f in &rest_files {
         let src = if *f == root_rel { root.clone() } else { std::fs::read_to_string(project.root.join(f))? };
         let new_src = rewrite_paths(&src, "crate", &lib, &group);
@@ -609,7 +766,11 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
             files.push(fi.path.clone());
             // Its manifest gets the dependency.
             let their_dir = std::path::PathBuf::from(fi.path.split("/src/").next().unwrap_or(""));
-            add_dep(&project.root.join(&their_dir).join("Cargo.toml"), new, &relative(&project.root.join(&their_dir), &abs_new))?;
+            add_dep(
+                &project.root.join(&their_dir).join("Cargo.toml"),
+                new,
+                &relative(&project.root.join(&their_dir), &abs_new),
+            )?;
         }
     }
     // Manifests: the new crate's (with the dependencies its code names), the crate's dependency on
@@ -619,7 +780,13 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
     let mut out = toml_edit::DocumentMut::new();
     let mut pkg = toml_edit::Table::new();
     pkg.insert("name", toml_edit::value(new));
-    pkg.insert("description", toml_edit::value(format!("Split from {k}: {}.", group.iter().cloned().collect::<Vec<_>>().join(", "))));
+    pkg.insert(
+        "description",
+        toml_edit::value(format!(
+            "Split from {k}: {}.",
+            group.iter().cloned().collect::<Vec<_>>().join(", ")
+        )),
+    );
     if let Some(p) = doc.get("package").and_then(|p| p.as_table()) {
         for (key, v) in p.iter() {
             if !matches!(key, "name" | "description" | "default-run" | "build" | "autobins") {
@@ -633,7 +800,14 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
         let mut nt = toml_edit::Table::new();
         for (key, v) in t.iter() {
             let ident = key.replace('-', "_");
-            let named = [format!("{ident}::"), format!("use {ident}"), format!("{ident}!"), format!("extern crate {ident}")].iter().any(|p| moved_text.contains(p.as_str()));
+            let named = [
+                format!("{ident}::"),
+                format!("use {ident}"),
+                format!("{ident}!"),
+                format!("extern crate {ident}"),
+            ]
+            .iter()
+            .any(|p| moved_text.contains(p.as_str()));
             if named {
                 nt.insert(key, v.clone());
             }
@@ -649,10 +823,14 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
     let ws = project.root.join("Cargo.toml");
     if let Ok(t) = std::fs::read_to_string(&ws)
         && let Ok(mut w) = t.parse::<toml_edit::DocumentMut>()
-        && let Some(members) = w.get_mut("workspace").and_then(|x| x.get_mut("members")).and_then(|m| m.as_array_mut())
+        && let Some(members) =
+            w.get_mut("workspace").and_then(|x| x.get_mut("members")).and_then(|m| m.as_array_mut())
     {
         let me = new_dir_rel.to_string_lossy().to_string();
-        let globbed = members.iter().filter_map(|v| v.as_str()).any(|m| m.ends_with("/*") && me.starts_with(m.trim_end_matches('*')));
+        let globbed = members
+            .iter()
+            .filter_map(|v| v.as_str())
+            .any(|m| m.ends_with("/*") && me.starts_with(m.trim_end_matches('*')));
         if !globbed && !members.iter().any(|v| v.as_str() == Some(me.as_str())) {
             members.push(me);
             crate::journal::write(&ws, w.to_string())?;
@@ -661,7 +839,9 @@ pub fn crate_split(project: &Project, db: &Db, krate: &str, new: &str, what: &[S
     }
     // Contracts kept beside the code follow their nodes' new ids.
     if crate::store::sidecar(project) {
-        for n in db.nodes.iter().filter(|n| n.krate == k && g.top_of.get(&n.id).is_some_and(|m| group.contains(m))) {
+        for n in
+            db.nodes.iter().filter(|n| n.krate == k && g.top_of.get(&n.id).is_some_and(|m| group.contains(m)))
+        {
             let new_id = format!("{lib}{}", &n.id[k.len()..]);
             crate::store::rekey(project, &n.id, &new_id)?;
         }
@@ -689,7 +869,9 @@ fn add_dep(manifest: &std::path::Path, name: &str, path: &str) -> Result<()> {
     if doc.get("dependencies").is_none() {
         doc.insert("dependencies", toml_edit::Item::Table(toml_edit::Table::new()));
     }
-    let deps = doc["dependencies"].as_table_mut().ok_or_else(|| anyhow::anyhow!("[dependencies] of {} is not a table", manifest.display()))?;
+    let deps = doc["dependencies"]
+        .as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("[dependencies] of {} is not a table", manifest.display()))?;
     if deps.contains_key(name) {
         return Ok(());
     }

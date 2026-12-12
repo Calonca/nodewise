@@ -29,7 +29,10 @@ pub fn evaluate(source: &str) -> Result<f64, Error> { todo!() }
     assert_eq!(out.error_variants().unwrap()[3].payload, vec![Type::Text]);
     assert_eq!(c.examples.len(), 3);
     assert_eq!(c.examples[0].to_string(), "evaluate(\"2 + 3 * 4\") = 14");
-    assert_eq!(c.examples[1].expected, Expr::Call { name: "error".into(), args: vec![Expr::Name { name: "division_by_zero".into() }] });
+    assert_eq!(
+        c.examples[1].expected,
+        Expr::Call { name: "error".into(), args: vec![Expr::Name { name: "division_by_zero".into() }] }
+    );
     assert_eq!(c.examples[2].cmp, Cmp::Approx);
     assert_eq!(c.gens[0].generator, Gen::Number { lo: -1000.0, hi: 1000.0 });
     assert_eq!(c.rules[0].to_string(), "evaluate(format_number(x)) ≈ x when abs(x) < 1000000000 and x is ok");
@@ -82,14 +85,20 @@ fn ui_contract() {
     assert_eq!(c.ui[9].stage, Some((400.0, 300.0)));
     assert_eq!(c.ui[9].to_string(), "at 400 x 300 shows text(\"History\")");
     assert_eq!(c.ui[0].to_string(), "shows button(\"7\"), button(\"+\"), text(\"History\")");
-    assert_eq!(c.ui[1].to_string(), "state new() |> edit(\"2+\") shows text(\"The expression is incomplete\")");
+    assert_eq!(
+        c.ui[1].to_string(),
+        "state new() |> edit(\"2+\") shows text(\"The expression is incomplete\")"
+    );
     assert_eq!(c.ui[2].to_string(), "state new() on click(button(\"7\")) then line = \"7\"");
     assert_eq!(c.ui[4].outcomes.len(), 2);
     assert_eq!(c.ui[5].events[0].value, Some(Expr::Text { value: "escape".into() }));
     // Several events, in order: with commas or with `on` again.
     assert_eq!(c.ui[6].events.len(), 2);
     assert_eq!(c.ui[6].outcomes.len(), 2);
-    assert_eq!(c.ui[6].to_string(), "on click(button(\"Calculator\")), click(item(\"Converter\")) shows text(\"km\") then mode = converter");
+    assert_eq!(
+        c.ui[6].to_string(),
+        "on click(button(\"Calculator\")), click(item(\"Converter\")) shows text(\"km\") then mode = converter"
+    );
     assert_eq!(c.ui[7].events.len(), 2);
     // A method of a state held in a field: `|> converter.edit("1")`.
     assert_eq!(c.ui[8].state.as_ref().unwrap().to_string(), "new() |> converter.edit(\"1\") |> toggle_menu");
@@ -140,10 +149,13 @@ fn prints_field_of_a_pipe_in_parentheses() {
 
 #[test]
 fn several_variables_on_one_gen_line() {
-    let c = parse_contract("contract f\n  gen x: number(-5..5), u: one_of(a, b)\n  rule f(x, u) = x\n").unwrap();
+    let c =
+        parse_contract("contract f\n  gen x: number(-5..5), u: one_of(a, b)\n  rule f(x, u) = x\n").unwrap();
     assert_eq!(c.gens.len(), 2);
     assert_eq!(c.gens[1].var, "u");
-    let c = parse_contract("contract f\n  gen a, b: number(0..9), u: one_of(x, y)\n  rule f(a, b) = f(b, a)\n").unwrap();
+    let c =
+        parse_contract("contract f\n  gen a, b: number(0..9), u: one_of(x, y)\n  rule f(a, b) = f(b, a)\n")
+            .unwrap();
     assert_eq!(c.gens.iter().map(|g| g.var.as_str()).collect::<Vec<_>>(), ["a", "b", "u"]);
 }
 

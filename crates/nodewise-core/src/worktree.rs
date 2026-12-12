@@ -28,7 +28,10 @@ pub fn start(project: &Project) -> Option<String> {
         .is_ok_and(|s| s.success());
     if !ok {
         let _ = std::fs::remove_dir_all(&tmp);
-        return Some(format!("nodewise: this worktree starts empty: {} could not be copied with reflink (copy on write), and a plain copy is not made", src.join(".nodewise").display()));
+        return Some(format!(
+            "nodewise: this worktree starts empty: {} could not be copied with reflink (copy on write), and a plain copy is not made",
+            src.join(".nodewise").display()
+        ));
     }
     // What belongs to the other worktree's processes, not to the state.
     for f in ["warm.json", "warm.log", "log.jsonl", "ra.pid", "ra.starting"] {
@@ -40,7 +43,11 @@ pub fn start(project: &Project) -> Option<String> {
         return None;
     }
     let (same, other) = same_times(&src, &project.root);
-    let _ = crate::log::record(project, "worktree-start", serde_json::json!({"from": src.display().to_string(), "ms": t0.elapsed().as_millis() as u64, "same_files": same, "other_files": other}));
+    let _ = crate::log::record(
+        project,
+        "worktree-start",
+        serde_json::json!({"from": src.display().to_string(), "ms": t0.elapsed().as_millis() as u64, "same_files": same, "other_files": other}),
+    );
     Some(format!(
         "nodewise: this worktree starts from {} (a reflink copy of its .nodewise/: index, check records, build folders; {same} files as there kept its file times, {other} differ) in {:.1} s",
         src.display(),
@@ -78,7 +85,15 @@ fn source(project: &Project) -> Option<PathBuf> {
     // under `.wt/`), then the main checkout, then the rest; never a folder that holds another
     // project at the same path (other packages: another app, at another commit).
     let rank = |i: usize, w: &Path, h: &str| {
-        if h == head { 0 } else if here.starts_with(canon(w)) { 1 } else if i == 0 { 2 } else { 3 }
+        if h == head {
+            0
+        } else if here.starts_with(canon(w)) {
+            1
+        } else if i == 0 {
+            2
+        } else {
+            3
+        }
     };
     let ours = packages(&project.root.to_string_lossy());
     let mut found: Vec<(usize, PathBuf)> = trees
@@ -100,7 +115,12 @@ fn same_times(src: &Path, dst: &Path) -> (usize, usize) {
     let (mut same, mut other) = (0, 0);
     let walker = walkdir::WalkDir::new(dst).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
-        !(e.file_type().is_dir() && (n == ".nodewise" || n == "target" || n == ".git" || n == "node_modules" || n.starts_with(".nodewise.start-")))
+        !(e.file_type().is_dir()
+            && (n == ".nodewise"
+                || n == "target"
+                || n == ".git"
+                || n == "node_modules"
+                || n.starts_with(".nodewise.start-")))
     });
     for e in walker.flatten().filter(|e| e.file_type().is_file()) {
         let Ok(rel) = e.path().strip_prefix(dst) else { continue };
@@ -130,7 +150,8 @@ fn same_times(src: &Path, dst: &Path) -> (usize, usize) {
 /// another project, whatever their path.
 pub fn packages(dir: &str) -> Vec<String> {
     let dir = Path::new(dir);
-    let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok());
+    let read =
+        |p: &Path| std::fs::read_to_string(p).ok().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok());
     let mut out: Vec<String> = vec![];
     let Some(root) = read(&dir.join("Cargo.toml")) else { return out };
     if let Some(n) = root.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
@@ -144,11 +165,15 @@ pub fn packages(dir: &str) -> Vec<String> {
         .unwrap_or_default();
     for m in members {
         let dirs: Vec<PathBuf> = match m.strip_suffix("/*") {
-            Some(parent) => std::fs::read_dir(dir.join(parent)).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
+            Some(parent) => std::fs::read_dir(dir.join(parent))
+                .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default(),
             None => vec![dir.join(&m)],
         };
         for d in dirs {
-            if let Some(n) = read(&d.join("Cargo.toml")).and_then(|t| t.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(str::to_string)) {
+            if let Some(n) = read(&d.join("Cargo.toml")).and_then(|t| {
+                t.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str()).map(str::to_string)
+            }) {
                 out.push(n);
             }
         }

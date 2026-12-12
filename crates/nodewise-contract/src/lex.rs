@@ -23,8 +23,8 @@ impl std::fmt::Display for Tok {
 }
 
 const PUNCT: &[&str] = &[
-    "|>", "..", "::", "!=", "<=", ">=", "~=", "≈", "(", ")", "[", "]", "{", "}", ",", ":", ".", "=", "<", ">", "+", "-",
-    "*", "/", "|", "\\",
+    "|>", "..", "::", "!=", "<=", ">=", "~=", "≈", "(", ")", "[", "]", "{", "}", ",", ":", ".", "=", "<",
+    ">", "+", "-", "*", "/", "|", "\\",
 ];
 
 pub fn lex(line: &str, at: usize) -> Result<Vec<Tok>, ParseError> {
@@ -90,7 +90,8 @@ pub fn lex(line: &str, at: usize) -> Result<Vec<Tok>, ParseError> {
                 }
             }
             let text: String = line[i..j].chars().filter(|c| *c != '_').collect();
-            let n = text.parse::<f64>().map_err(|_| ParseError::at(at, format!("`{text}` is not a number")))?;
+            let n =
+                text.parse::<f64>().map_err(|_| ParseError::at(at, format!("`{text}` is not a number")))?;
             out.push(Tok::Num(n));
             i = j;
             continue;

@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 
+use crate::edit::{Change, line_start, read, use_lines, with_head, write_checked};
 use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Kind, Node};
-use crate::edit::{Change, line_start, read, use_lines, with_head, write_checked};
 
 /// A struct field or an enum variant: its type and name.
 struct Member<'a> {
@@ -28,7 +28,8 @@ fn target<'a>(db: &'a Db, name: &str) -> Result<Target<'a>> {
     }
     if let Some((t, m)) = name.rsplit_once('.')
         && let Ok(tn) = db.resolve(t)
-        && tn.kind == Kind::Type && tn.members.iter().any(|(x, _)| x == m)
+        && tn.kind == Kind::Type
+        && tn.members.iter().any(|(x, _)| x == m)
     {
         return Ok(Target::Member(Member { ty: tn, name: m.to_string() }));
     }
@@ -68,7 +69,9 @@ pub(crate) fn member_range(src: &str, ty: &Node, name: &str) -> Option<(usize, u
     let tree = nodewise_core::rust::parse(src);
     let mut stack = vec![tree.root_node()];
     while let Some(x) = stack.pop() {
-        if x.start_byte() >= ty.span.start_byte && x.end_byte() <= ty.span.end_byte && matches!(x.kind(), "field_declaration" | "enum_variant")
+        if x.start_byte() >= ty.span.start_byte
+            && x.end_byte() <= ty.span.end_byte
+            && matches!(x.kind(), "field_declaration" | "enum_variant")
             && let Some(nm) = x.child_by_field_name("name").filter(|nm| &src[nm.byte_range()] == name)
         {
             let mut e = x.end_byte();
@@ -78,7 +81,11 @@ pub(crate) fn member_range(src: &str, ty: &Node, name: &str) -> Option<(usize, u
             let pos = nm.start_position();
             // With its doc and attributes when it starts its line; else just itself.
             let line = line_start(src, x.start_byte());
-            let start = if src[line..x.start_byte()].trim().is_empty() { with_head(src, x.start_byte()) } else { x.start_byte() };
+            let start = if src[line..x.start_byte()].trim().is_empty() {
+                with_head(src, x.start_byte())
+            } else {
+                x.start_byte()
+            };
             return Some((start, e, pos.row + 1, pos.column));
         }
         for i in 0..x.child_count() {
@@ -98,7 +105,10 @@ fn node_at<'a>(db: &'a Db, file: &str, at: usize) -> Option<&'a Node> {
 
 /// Words of `text` (names it mentions).
 fn words(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(String::from).collect()
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// `use` lines of `src` that name only things it no longer mentions, among `gone` (names the removed
@@ -108,17 +118,25 @@ fn drop_unused_uses(src: &str, gone: &BTreeSet<String>, exports: Option<&BTreeSe
     let mut out = src.to_string();
     for (s, e, text) in use_lines(src).into_iter().rev() {
         // What the rest of the file names, its comments left out (a doc example is no use).
-        let rest: String = format!("{}{}", &src[..s], &src[e..]).lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let rest: String = format!("{}{}", &src[..s], &src[e..])
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let visible = text.starts_with("pub");
-        let used = |name: &str| if visible { !exports.is_some_and(|x| x.contains(name)) } else { words(&rest).contains(name) };
+        let used = |name: &str| {
+            if visible { !exports.is_some_and(|x| x.contains(name)) } else { words(&rest).contains(name) }
+        };
         let body = text.trim_end_matches(';');
         let new_line = if let Some((head, group)) = body.split_once('{') {
-            let items: Vec<&str> = group.trim_end_matches('}').split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+            let items: Vec<&str> =
+                group.trim_end_matches('}').split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
             let keep: Vec<&str> = items
                 .iter()
                 .copied()
                 .filter(|it| {
-                    let local = it.rsplit(" as ").next().unwrap_or(it).rsplit("::").next().unwrap_or(it).trim();
+                    let local =
+                        it.rsplit(" as ").next().unwrap_or(it).rsplit("::").next().unwrap_or(it).trim();
                     local == "self" || local == "*" || !gone.contains(local) || used(local)
                 })
                 .collect();
@@ -157,12 +175,18 @@ fn dead_exports(project: &Project, db: &Db, nodes: &BTreeSet<String>) -> BTreeMa
         let mut unnamed = || {
             let krate = db.files.iter().find(|f| f.path == r.file).map_or("", |f| f.krate.as_str());
             db.files.iter().filter(|f| f.krate == krate).for_each(|f| {
-                texts.entry(f.path.as_str()).or_insert_with(|| words(&read(project, &f.path).unwrap_or_default()));
+                texts
+                    .entry(f.path.as_str())
+                    .or_insert_with(|| words(&read(project, &f.path).unwrap_or_default()));
             });
             // In its own file once: the `use` itself.
             let own = read(project, &r.file).unwrap_or_default();
-            let once = own.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == r.name).count() <= 1;
-            once && !db.files.iter().any(|f| f.krate == krate && f.path != r.file && texts[f.path.as_str()].contains(&r.name))
+            let once =
+                own.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| *w == r.name).count() <= 1;
+            once && !db
+                .files
+                .iter()
+                .any(|f| f.krate == krate && f.path != r.file && texts[f.path.as_str()].contains(&r.name))
         };
         if gone || (!r.public && unnamed()) {
             out.entry(r.file.clone()).or_default().insert(r.name.clone());
@@ -180,7 +204,8 @@ fn is_empty_module(src: &str) -> bool {
         let n = root.named_child(i).unwrap();
         let mut c = n.walk();
         let visible = n.named_children(&mut c).any(|ch| ch.kind() == "visibility_modifier");
-        matches!(n.kind(), "line_comment" | "block_comment" | "inner_attribute_item") || (n.kind() == "use_declaration" && !visible)
+        matches!(n.kind(), "line_comment" | "block_comment" | "inner_attribute_item")
+            || (n.kind() == "use_declaration" && !visible)
     })
 }
 
@@ -195,7 +220,13 @@ struct Plan {
 }
 
 fn plan(project: &Project, db: &Db, nodes: &BTreeSet<String>, members: &[Member]) -> Result<Plan> {
-    let mut p = Plan { cuts: Default::default(), gone_words: Default::default(), dead_exports: Default::default(), removed: vec![], pictures: vec![] };
+    let mut p = Plan {
+        cuts: Default::default(),
+        gone_words: Default::default(),
+        dead_exports: Default::default(),
+        removed: vec![],
+        pictures: vec![],
+    };
     let cut = |file: &str, s: usize, e: usize, src: &str, p: &mut Plan| {
         p.gone_words.entry(file.to_string()).or_default().extend(words(&src[s..e]));
         p.cuts.entry(file.to_string()).or_default().push((s, e));
@@ -208,7 +239,12 @@ fn plan(project: &Project, db: &Db, nodes: &BTreeSet<String>, members: &[Member]
         if n.kind == Kind::Type {
             // Its impls: in its module, or anywhere in its crate when no other type there has its
             // name (never those of a type of the same name in another module).
-            let unique = db.nodes.iter().filter(|m| m.kind == Kind::Type && m.name == n.name && m.krate == n.krate).count() == 1;
+            let unique = db
+                .nodes
+                .iter()
+                .filter(|m| m.kind == Kind::Type && m.name == n.name && m.krate == n.krate)
+                .count()
+                == 1;
             for f in db.files.iter().filter(|f| f.krate == n.krate && (unique || f.module == n.module)) {
                 let fsrc = read(project, &f.path)?;
                 for (s, e) in impls_of(&fsrc, &n.name) {
@@ -222,7 +258,9 @@ fn plan(project: &Project, db: &Db, nodes: &BTreeSet<String>, members: &[Member]
     }
     for m in members {
         let src = read(project, &m.ty.file)?;
-        let Some((s, e, _, _)) = member_range(&src, m.ty, &m.name) else { bail!("{} has no field or variant `{}` in its code", m.ty.name, m.name) };
+        let Some((s, e, _, _)) = member_range(&src, m.ty, &m.name) else {
+            bail!("{} has no field or variant `{}` in its code", m.ty.name, m.name)
+        };
         let ls = line_start(&src, s);
         let le = src[e..].find('\n').map_or(src.len(), |i| e + i + 1);
         if src[ls..s].trim().is_empty() && src[e..le].trim().is_empty() {
@@ -249,8 +287,10 @@ fn plan(project: &Project, db: &Db, nodes: &BTreeSet<String>, members: &[Member]
         p.removed.push(format!("{}.{}", m.ty.name, m.name));
     }
     // Every file of their crates: `use` lines that named them go (a file with no cut gets none).
-    let short: BTreeSet<String> = p.removed.iter().map(|n| n.rsplit('.').next().unwrap_or(n).to_string()).collect();
-    let krates: BTreeSet<&str> = nodes.iter().filter_map(|id| db.node(id)).map(|n| n.krate.as_str()).collect();
+    let short: BTreeSet<String> =
+        p.removed.iter().map(|n| n.rsplit('.').next().unwrap_or(n).to_string()).collect();
+    let krates: BTreeSet<&str> =
+        nodes.iter().filter_map(|id| db.node(id)).map(|n| n.krate.as_str()).collect();
     for f in db.files.iter().filter(|f| krates.contains(f.krate.as_str())) {
         p.gone_words.entry(f.path.clone()).or_default().extend(short.iter().cloned());
         p.cuts.entry(f.path.clone()).or_default();
@@ -286,33 +326,62 @@ fn apply(project: &Project, db: &Db, p: &Plan) -> Result<(Vec<String>, Vec<Strin
             if !gone_uses.is_empty() {
                 write_checked(project, file, &without, "the use lines", 0)?;
                 files.push(file.clone());
-                notes.push(format!("in {}: removed {}", crate::edit::module_name(project, file), gone_uses.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join(", ")));
+                notes.push(format!(
+                    "in {}: removed {}",
+                    crate::edit::module_name(project, file),
+                    gone_uses.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join(", ")
+                ));
             }
             continue;
         }
         for (s, e) in cuts.iter().rev() {
-                    new.replace_range(*s..*e, "");
-                    // The last item of a block: the blank line before it goes too.
-                    if new[..*s].ends_with("\n\n") && new[*s..].trim_start_matches([' ', '\t']).starts_with('}') {
-                        new.remove(*s - 1);
-                    }
-                }
+            new.replace_range(*s..*e, "");
+            // The last item of a block: the blank line before it goes too.
+            if new[..*s].ends_with("\n\n") && new[*s..].trim_start_matches([' ', '\t']).starts_with('}') {
+                new.remove(*s - 1);
+            }
+        }
         // An impl left with nothing in it goes.
         loop {
             let tree = nodewise_core::rust::parse(&new);
             let root = tree.root_node();
             let empty = (0..root.named_child_count()).map(|i| root.named_child(i).unwrap()).find(|x| {
-                x.kind() == "impl_item" && x.child_by_field_name("body").is_some_and(|b| b.named_child_count() == 0) && !src.contains(&new[x.byte_range()])
+                x.kind() == "impl_item"
+                    && x.child_by_field_name("body").is_some_and(|b| b.named_child_count() == 0)
+                    && !src.contains(&new[x.byte_range()])
+            });
+            let Some(x) = empty else { break };
+            let (s, e) = (with_head(&new, x.start_byte()), with_tail(&new, x.end_byte()));
+            new.replace_range(s..e, "");
+        }
+        // An inline module left with nothing in it (a `mod tests` whose last test went) goes, with its
+        // attributes: what stays in it are `use` lines and comments.
+        loop {
+            let tree = nodewise_core::rust::parse(&new);
+            let root = tree.root_node();
+            let empty = (0..root.named_child_count()).map(|i| root.named_child(i).unwrap()).find(|x| {
+                x.kind() == "mod_item"
+                    && x.child_by_field_name("body")
+                        .is_some_and(|b| is_empty_module(&new[b.start_byte() + 1..b.end_byte() - 1]))
+                    && !src.contains(&new[x.byte_range()])
             });
             let Some(x) = empty else { break };
             let (s, e) = (with_head(&new, x.start_byte()), with_tail(&new, x.end_byte()));
             new.replace_range(s..e, "");
         }
         let before = new.clone();
-        new = drop_unused_uses(&new, p.gone_words.get(file).unwrap_or(&BTreeSet::new()), p.dead_exports.get(file));
+        new = drop_unused_uses(
+            &new,
+            p.gone_words.get(file).unwrap_or(&BTreeSet::new()),
+            p.dead_exports.get(file),
+        );
         let gone_uses = removed_uses(&before, &new);
         if !gone_uses.is_empty() {
-            notes.push(format!("in {}: removed {}", crate::edit::module_name(project, file), gone_uses.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join(", ")));
+            notes.push(format!(
+                "in {}: removed {}",
+                crate::edit::module_name(project, file),
+                gone_uses.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join(", ")
+            ));
         }
         while new.ends_with("\n\n") {
             new.pop();
@@ -329,7 +398,10 @@ fn apply(project: &Project, db: &Db, p: &Plan) -> Result<(Vec<String>, Vec<Strin
                     let psrc = read(project, &pf)?;
                     let kept: String = psrc
                         .split_inclusive('\n')
-                        .filter(|l| l.trim().trim_start_matches("pub(crate) ").trim_start_matches("pub ") != format!("mod {name};"))
+                        .filter(|l| {
+                            l.trim().trim_start_matches("pub(crate) ").trim_start_matches("pub ")
+                                != format!("mod {name};")
+                        })
                         .collect();
                     write_checked(project, &pf, &kept, "the mod line", 0)?;
                     // Its crate's root left with nothing: the crate goes too.
@@ -356,7 +428,12 @@ fn apply(project: &Project, db: &Db, p: &Plan) -> Result<(Vec<String>, Vec<Strin
 
 /// A crate whose root holds nothing: its folder and its line in the workspace go, unless another
 /// crate depends on it.
-fn remove_crate_if_empty(project: &Project, krate: &str, root_src: &str, notes: &mut Vec<String>) -> Result<()> {
+fn remove_crate_if_empty(
+    project: &Project,
+    krate: &str,
+    root_src: &str,
+    notes: &mut Vec<String>,
+) -> Result<()> {
     let crates = crate::modules::crates(project);
     let Some((_, c)) = crates.iter().find(|(n, _)| n == krate) else { return Ok(()) };
     let users = crates.iter().any(|(n, other)| {
@@ -366,7 +443,9 @@ fn remove_crate_if_empty(project: &Project, krate: &str, root_src: &str, notes: 
                 .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
                 .is_some_and(|d| d.get("dependencies").and_then(|x| x.get(&c.package)).is_some())
     });
-    let has_mods = root_src.lines().any(|l| l.trim_start().trim_start_matches("pub(crate) ").trim_start_matches("pub ").starts_with("mod "));
+    let has_mods = root_src.lines().any(|l| {
+        l.trim_start().trim_start_matches("pub(crate) ").trim_start_matches("pub ").starts_with("mod ")
+    });
     if users || c.dir.is_empty() || has_mods {
         return Ok(());
     }
@@ -449,7 +528,8 @@ fn still_mentions(code: &str, short: &str, is_member: bool, is_method: bool) -> 
     let mut stack = vec![tree.root_node()];
     while let Some(x) = stack.pop() {
         match x.kind() {
-            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" | "char_literal" | "use_declaration" => {
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" | "char_literal"
+            | "use_declaration" => {
                 continue;
             }
             "identifier" | "field_identifier" | "type_identifier" if &code[x.byte_range()] == short => {
@@ -459,7 +539,8 @@ fn still_mentions(code: &str, short: &str, is_member: bool, is_method: bool) -> 
                 let p = x.parent();
                 let is_field = p.is_some_and(|p| {
                     (p.kind() == "field_expression" && p.child_by_field_name("field") == Some(x))
-                        || (matches!(p.kind(), "field_initializer" | "field_declaration") && p.child_by_field_name("name") == Some(x))
+                        || (matches!(p.kind(), "field_initializer" | "field_declaration")
+                            && p.child_by_field_name("name") == Some(x))
                 });
                 if !is_field {
                     return true;
@@ -478,7 +559,8 @@ fn still_mentions(code: &str, short: &str, is_member: bool, is_method: bool) -> 
 /// later steps (`body_replace`, other removals) ran, and cleans newly unused `use` lines in files
 /// edited after the removal.
 pub fn deferred_remove_check(project: &Project) -> Result<()> {
-    let pending: Vec<DeferredRemoval> = std::mem::take(&mut *DEFERRED_REMOVALS.lock().unwrap_or_else(|e| e.into_inner()));
+    let pending: Vec<DeferredRemoval> =
+        std::mem::take(&mut *DEFERRED_REMOVALS.lock().unwrap_or_else(|e| e.into_inner()));
     if pending.is_empty() {
         return Ok(());
     }
@@ -501,7 +583,8 @@ pub fn deferred_remove_check(project: &Project) -> Result<()> {
     if cleaned {
         db_end = crate::index::open_after(project, "written by nodewise")?;
     }
-    let current_hashes: BTreeMap<&str, &str> = db_end.files.iter().map(|f| (f.path.as_str(), f.hash.as_str())).collect();
+    let current_hashes: BTreeMap<&str, &str> =
+        db_end.files.iter().map(|f| (f.path.as_str(), f.hash.as_str())).collect();
     let mut file_cache: BTreeMap<String, String> = Default::default();
 
     for rem in pending {
@@ -519,14 +602,20 @@ pub fn deferred_remove_check(project: &Project) -> Result<()> {
                         let fsrc = file_cache
                             .entry(caller.file.clone())
                             .or_insert_with(|| read(project, &caller.file).unwrap_or_default());
-                        let body = fsrc.get(caller.span.start_byte..caller.span.end_byte.min(fsrc.len())).unwrap_or("");
+                        let body = fsrc
+                            .get(caller.span.start_byte..caller.span.end_byte.min(fsrc.len()))
+                            .unwrap_or("");
                         if still_mentions(body, &t.short, t.is_member, t.is_method) {
                             remaining.push((cid, cname, caller.file.clone(), caller.span.start_line));
                         }
                     }
                 } else if !cfile.is_empty() && current_hashes.contains_key(cfile.as_str()) {
                     // File-level (non-node) user: check if file still exists and still mentions it.
-                    let is_node_gone = cid.contains("::") || db_end.files.iter().all(|f| f.path != cid && crate::edit::module_name(project, &f.path) != cid);
+                    let is_node_gone = cid.contains("::")
+                        || db_end
+                            .files
+                            .iter()
+                            .all(|f| f.path != cid && crate::edit::module_name(project, &f.path) != cid);
                     if !is_node_gone {
                         if file_unchanged {
                             remaining.push((cid, cname, cfile, cline));
@@ -554,11 +643,17 @@ pub fn deferred_remove_check(project: &Project) -> Result<()> {
 
 /// JavaScript removals whose users a later step of the script may still change: (removed node,
 /// its short name, whether it is a method, the ids of its users). Judged at the script's end.
-static JS_DEFERRED: std::sync::Mutex<Vec<(String, String, bool, BTreeSet<String>)>> = std::sync::Mutex::new(Vec::new());
+static JS_DEFERRED: std::sync::Mutex<Vec<(String, String, bool, BTreeSet<String>)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Defers a JavaScript removal's "still used" judgment to the end of the script.
 pub fn defer_js(removed: &str, short: &str, is_method: bool, users: BTreeSet<String>) {
-    JS_DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).push((removed.to_string(), short.to_string(), is_method, users));
+    JS_DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).push((
+        removed.to_string(),
+        short.to_string(),
+        is_method,
+        users,
+    ));
 }
 
 /// The match arms `node_remove` took out with their variants in this run: (variant, the function
@@ -603,7 +698,10 @@ pub fn deferred_js_check(project: &Project) -> Result<()> {
         }
     }
     if !still.is_empty() {
-        bail!("{}. Change them in the same script, or pass {{ with_callers: true }}; the script was undone", still.join("; "));
+        bail!(
+            "{}. Change them in the same script, or pass {{ with_callers: true }}; the script was undone",
+            still.join("; ")
+        );
     }
     Ok(())
 }
@@ -616,7 +714,13 @@ pub fn node_remove(project: &Project, db: &Db, names: &[String], with_callers: b
 }
 
 /// `node_remove`, and with `with_used` also everything only the removed nodes used (`nodewise only`).
-pub fn node_remove_with(project: &Project, db: &Db, names: &[String], with_callers: bool, with_used: bool) -> Result<Change> {
+pub fn node_remove_with(
+    project: &Project,
+    db: &Db,
+    names: &[String],
+    with_callers: bool,
+    with_used: bool,
+) -> Result<Change> {
     // A variant's match arms go with it (`Command::Dups { .. } => { .. }`): they are its, not their
     // function's, so the function stays and the rest of the removal sees them gone.
     let family = crate::query::family_on_remove(db, names)?;
@@ -637,14 +741,21 @@ pub fn node_remove_with(project: &Project, db: &Db, names: &[String], with_calle
         }
     }
     let what = if arms == 1 { "1 match arm".to_string() } else { format!("{arms} match arms") };
-    ch.note.push_str(&format!("\n{what} removed with it: {} (a later step that edits one does nothing, and says so)", holders.join(", ")));
+    ch.note.push_str(&format!(
+        "\n{what} removed with it: {} (a later step that edits one does nothing, and says so)",
+        holders.join(", ")
+    ));
     Ok(ch)
 }
 
 /// Takes out every `match` arm whose pattern is one of the named enum variants alone
 /// (`Command::Dups { json } => ...`, `Self::Dups(..) => ...`; not `A | Dups`): returns how many, and
 /// the files changed.
-fn drop_variant_arms(project: &Project, db: &Db, names: &[String]) -> Result<(usize, Vec<String>, Vec<String>)> {
+fn drop_variant_arms(
+    project: &Project,
+    db: &Db,
+    names: &[String],
+) -> Result<(usize, Vec<String>, Vec<String>)> {
     let mut wanted: Vec<(String, String)> = vec![];
     for name in names {
         if let Ok(Target::Member(m)) = target(db, name) {
@@ -690,11 +801,19 @@ fn drop_variant_arms(project: &Project, db: &Db, names: &[String]) -> Result<(us
                     let holder = db
                         .nodes
                         .iter()
-                        .filter(|x| x.file == f.path && x.span.start_byte <= n.start_byte() && n.end_byte() <= x.span.end_byte)
+                        .filter(|x| {
+                            x.file == f.path
+                                && x.span.start_byte <= n.start_byte()
+                                && n.end_byte() <= x.span.end_byte
+                        })
                         .min_by_key(|x| x.span.end_byte - x.span.start_byte)
                         .map(|x| x.name.clone())
                         .unwrap_or_else(|| f.path.clone());
-                    ARMS_GONE.lock().unwrap_or_else(|e| e.into_inner()).push((variant, holder.clone(), src[n.byte_range()].to_string()));
+                    ARMS_GONE.lock().unwrap_or_else(|e| e.into_inner()).push((
+                        variant,
+                        holder.clone(),
+                        src[n.byte_range()].to_string(),
+                    ));
                     holders.push(holder);
                     // Whole lines: from the line's start to the end of the line the arm ends on.
                     let a = src[..n.start_byte()].rfind('\n').map_or(0, |i| i + 1);
@@ -730,7 +849,13 @@ fn drop_variant_arms(project: &Project, db: &Db, names: &[String]) -> Result<(us
 }
 
 /// `node_remove_with` once the removed variants' match arms are out.
-fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: bool, with_used: bool) -> Result<Change> {
+fn node_remove_core(
+    project: &Project,
+    db: &Db,
+    names: &[String],
+    with_callers: bool,
+    with_used: bool,
+) -> Result<Change> {
     let mut nodes: BTreeSet<String> = BTreeSet::new();
     let mut members = vec![];
     for name in names {
@@ -744,10 +869,21 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
     // A type's methods go with it.
     // Its own: in its module, or anywhere in its crate when no other type there has its name (an
     // impl can live in another module); never those of a type of the same name elsewhere.
-    let types: Vec<(String, String, String)> = nodes.iter().filter_map(|id| db.node(id)).filter(|n| n.kind == Kind::Type).map(|n| (n.name.clone(), n.krate.clone(), n.module.clone())).collect();
-    let unique = |t: &str, k: &str| db.nodes.iter().filter(|m| m.kind == Kind::Type && m.name == t && m.krate == k).count() == 1;
+    let types: Vec<(String, String, String)> = nodes
+        .iter()
+        .filter_map(|id| db.node(id))
+        .filter(|n| n.kind == Kind::Type)
+        .map(|n| (n.name.clone(), n.krate.clone(), n.module.clone()))
+        .collect();
+    let unique = |t: &str, k: &str| {
+        db.nodes.iter().filter(|m| m.kind == Kind::Type && m.name == t && m.krate == k).count() == 1
+    };
     for n in &db.nodes {
-        if n.kind == Kind::Method && types.iter().any(|(t, k, m)| n.owner.as_deref() == Some(t.as_str()) && &n.krate == k && (&n.module == m || unique(t, k))) {
+        if n.kind == Kind::Method
+            && types.iter().any(|(t, k, m)| {
+                n.owner.as_deref() == Some(t.as_str()) && &n.krate == k && (&n.module == m || unique(t, k))
+            })
+        {
             nodes.insert(n.id.clone());
         }
     }
@@ -755,17 +891,17 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
     let mut member_users: BTreeMap<String, BTreeSet<(String, String, String, usize)>> = BTreeMap::new();
     for m in &members {
         let src = read(project, &m.ty.file)?;
-        let Some((s, e, line, col)) = member_range(&src, m.ty, &m.name) else { bail!("{} has no field or variant `{}` in its code", m.ty.name, m.name) };
-        let occ = crate::index::symbol_occurrences_at(project, db, &m.ty.file, line, col, &format!("{}.{}", m.ty.name, m.name))
+        let Some((s, e, line, col)) = member_range(&src, m.ty, &m.name) else {
+            bail!("{} has no field or variant `{}` in its code", m.ty.name, m.name)
+        };
+        let occ = crate::index::symbol_occurrences_at(project, &m.ty.file, line, col, &format!("{}.{}", m.ty.name, m.name))
             .map_err(|e| anyhow::anyhow!("removing a field follows rust-analyzer's references, and it could not give them: {e:#}. Nothing was removed"))?;
         for (file, at, _) in occ {
             if file == m.ty.file && at >= s && at < e {
                 continue;
             }
             let user = node_at(db, &file, at);
-            if with_callers
-                && let Some(u) = user
-            {
+            if with_callers && let Some(u) = user {
                 nodes.insert(u.id.clone());
                 continue;
             }
@@ -782,65 +918,62 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
         }
     }
 
-    // Fast exact path: when only removing known targets (not expanding all transitive callers) and
-    // SCIP is stale, query exact rust-analyzer references ONLY for the targets (and for `with_used`,
-    // their callees) via the warm LSP daemon instead of running a 10+ s full-workspace SCIP build.
+    // Who uses what, from rust-analyzer only. While its links lag behind the files: asked of the
+    // resident one for the targets alone (and, with `with_used`, their callees), else its links
+    // brought up to date first. Without its answer the removal is refused.
     let mut lsp_callers: Option<std::collections::HashMap<String, BTreeSet<String>>> = None;
-    let db = if !nodes.is_empty() && (!db.scip_ran || !db.scip_stale.is_empty()) {
-        if !with_callers {
-            let initial: Vec<String> = nodes.iter().cloned().collect();
-            if let Ok(mut callers_map) = crate::lsp::exact_callers_for(project, db, &initial) {
-                let mut fast_ok = true;
-                if with_used {
-                    let roots = crate::query::roots(&project.root, db);
-                    let mut checked: BTreeSet<String> = initial.into_iter().collect();
-                    loop {
-                        let mut cands: Vec<String> = vec![];
-                        for id in &nodes {
-                            for l in db.links.iter().chain(&db.name_links).filter(|l| l.from == *id) {
-                                if !nodes.contains(&l.to) && !roots.contains(&l.to) && !checked.contains(&l.to) && !cands.contains(&l.to) {
-                                    cands.push(l.to.clone());
-                                }
-                            }
-                        }
-                        if cands.is_empty() {
-                            break;
-                        }
-                        match crate::lsp::exact_callers_for(project, db, &cands) {
-                            Ok(more) => {
-                                let mut grew = false;
-                                for c in cands {
-                                    checked.insert(c.clone());
-                                    if let Some(by) = more.get(&c) {
-                                        if !by.is_empty() && by.iter().all(|u| nodes.contains(u)) {
-                                            nodes.insert(c.clone());
-                                            grew = true;
-                                        }
-                                        callers_map.insert(c, by.clone());
-                                    }
-                                }
-                                if !grew {
-                                    break;
-                                }
-                            }
-                            Err(_) => {
-                                fast_ok = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if fast_ok {
-                    lsp_callers = Some(callers_map);
-                }
-            }
-        }
-        // No daemon: the index as it is; who uses each target comes from where its name is written
-        // (below), never from a language-server run inside the change.
-        db
+    let stale = !nodes.is_empty() && !db.js && (!db.scip_ran || !db.scip_stale.is_empty());
+    let fast = stale && !with_callers && crate::lsp::require(project).is_ok();
+    let current: Db;
+    let db = if stale && !fast {
+        let mut d = db.clone();
+        crate::index::exact(project, &mut d)?;
+        current = d;
+        &current
     } else {
         db
     };
+    if fast {
+        let initial: Vec<String> = nodes.iter().cloned().collect();
+        let mut callers_map = crate::lsp::exact_callers_for(project, db, &initial)?;
+        if with_used {
+            let roots = crate::query::roots(&project.root, db);
+            let mut checked: BTreeSet<String> = initial.into_iter().collect();
+            loop {
+                let mut cands: Vec<String> = vec![];
+                for id in &nodes {
+                    for l in db.links.iter().chain(&db.name_links).filter(|l| l.from == *id) {
+                        if !nodes.contains(&l.to)
+                            && !roots.contains(&l.to)
+                            && !checked.contains(&l.to)
+                            && !cands.contains(&l.to)
+                        {
+                            cands.push(l.to.clone());
+                        }
+                    }
+                }
+                if cands.is_empty() {
+                    break;
+                }
+                let more = crate::lsp::exact_callers_for(project, db, &cands)?;
+                let mut grew = false;
+                for c in cands {
+                    checked.insert(c.clone());
+                    if let Some(by) = more.get(&c) {
+                        if !by.is_empty() && by.iter().all(|u| nodes.contains(u)) {
+                            nodes.insert(c.clone());
+                            grew = true;
+                        }
+                        callers_map.insert(c, by.clone());
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+        }
+        lsp_callers = Some(callers_map);
+    }
 
     if with_callers {
         for id in nodes.clone() {
@@ -871,16 +1004,17 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
     }
     for id in &nodes {
         // An override whose base stays and has a body: its callers fall back to the base.
-        if db.node(id).and_then(|n| db.overridden(n)).is_some_and(|b| b.body.end_byte > b.body.start_byte && !nodes.contains(&b.id)) {
+        if db
+            .node(id)
+            .and_then(|n| db.overridden(n))
+            .is_some_and(|b| b.body.end_byte > b.body.start_byte && !nodes.contains(&b.id))
+        {
             continue;
         }
+        // Else the index's links: rust-analyzer's for every file (or the TypeScript server's).
         let callers_of: Vec<String> = match &lsp_callers {
             Some(map) => map.get(id).into_iter().flatten().cloned().collect(),
-            None => db
-                .node(id)
-                .and_then(|n| crate::index::users_of(project, db, n))
-                .map(|s| s.into_iter().collect())
-                .unwrap_or_else(|| db.callers(id).into_iter().map(|l| l.from.clone()).collect()),
+            None => db.callers(id).into_iter().map(|l| l.from.clone()).collect(),
         };
         let mut by: BTreeSet<(String, String, String, usize)> = BTreeSet::new();
         for from_id in callers_of {
@@ -905,9 +1039,6 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
                 users: by.into_iter().collect(),
             });
         }
-    }
-    if let Some(line) = crate::index::unknown_line("removal") {
-        eprintln!("{line}");
     }
     if !deferred_targets.is_empty() && !crate::journal::is_open() {
         let entries: Vec<(String, Vec<(String, String, String, usize)>)> =
@@ -953,11 +1084,8 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
                 file_hashes.insert(f.path.clone(), nodewise_core::db::hash_hex(&bytes));
             }
         }
-        let removed_shorts: BTreeSet<String> = p
-            .removed
-            .iter()
-            .map(|r| r.rsplit('.').next().unwrap_or(r).to_string())
-            .collect();
+        let removed_shorts: BTreeSet<String> =
+            p.removed.iter().map(|r| r.rsplit('.').next().unwrap_or(r).to_string()).collect();
         DEFERRED_REMOVALS.lock().unwrap_or_else(|e| e.into_inner()).push(DeferredRemoval {
             given_names: names.to_vec(),
             removed_shorts,
@@ -976,25 +1104,47 @@ fn node_remove_core(project: &Project, db: &Db, names: &[String], with_callers: 
     // Their names left in docs, the skill and other text files: a removal does not change prose.
     let mut left = vec![];
     for id in &p.removed {
-        let short = id.rsplit(['.', ':']).next().unwrap_or(id);
-        let at = crate::query::word_in_docs(project, short);
+        // A method, field or variant by its type (`Type.name`, `Type::name`): its name alone is often a
+        // plain word. Those of a type that goes too are found by the type's name.
+        let forms: Vec<String> = match id.rsplit_once('.') {
+            Some((ty, _)) if p.removed.contains(&ty.to_string()) => continue,
+            Some((ty, m)) => {
+                let ty = ty.rsplit("::").next().unwrap_or(ty);
+                vec![format!("{ty}.{m}"), format!("{ty}::{m}")]
+            }
+            None => vec![id.rsplit(':').next().unwrap_or(id).to_string()],
+        };
+        let mut at: Vec<String> = forms.iter().flat_map(|f| crate::query::word_in_docs(project, f)).collect();
+        at.sort();
+        at.dedup();
         if !at.is_empty() {
             let more = if at.len() > 8 { format!(" and {} more", at.len() - 8) } else { String::new() };
-            left.push(format!("\"{short}\": {}{more}", at.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+            left.push(format!(
+                "\"{}\": {}{more}",
+                forms[0],
+                at.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+            ));
         }
     }
     if !left.is_empty() {
-        note.push_str(&format!("\nstill named in docs or other text files (not changed): {}", left.join("; ")));
+        note.push_str(&format!(
+            "\nstill named in docs or other text files (not changed): {}",
+            left.join("; ")
+        ));
     } else if !p.removed.is_empty() {
         // Said outright, so nobody greps the docs again to be sure.
-        note.push_str(&format!("\nno doc, skill or other text file of the repository names them ({} files searched)", crate::query::text_files(project).len()));
+        note.push_str(&format!(
+            "\nno doc, skill or other text file of the repository names them ({} files searched)",
+            crate::query::text_files(project).len()
+        ));
     }
     if !markers.is_empty() {
-        let list: Vec<String> = markers
-            .iter()
-            .map(|(m, h, f, l, _)| format!("\"{m}\" at {f}:{l} ({h})"))
-            .collect();
-        note.push_str(&format!(". Markers shared only with removed nodes (check if dead): {}", list.join(", ")));
+        let list: Vec<String> =
+            markers.iter().map(|(m, h, f, l, _)| format!("\"{m}\" at {f}:{l} ({h})")).collect();
+        note.push_str(&format!(
+            ". Markers shared only with removed nodes (check if dead): {}",
+            list.join(", ")
+        ));
     }
     Ok(Change { op: "node_remove".into(), node: String::new(), files, note })
 }
@@ -1008,17 +1158,27 @@ pub(crate) fn free_idents(src: &str) -> BTreeSet<String> {
     let mut stack = vec![tree.root_node()];
     while let Some(x) = stack.pop() {
         match x.kind() {
-            "use_declaration" | "line_comment" | "block_comment" | "string_literal" | "raw_string_literal" | "char_literal" => {
+            "use_declaration" | "line_comment" | "block_comment" | "string_literal"
+            | "raw_string_literal" | "char_literal" => {
                 continue;
             }
             "identifier" | "type_identifier" => {
                 let p = x.parent();
                 let is_field = p.is_some_and(|p| {
                     (p.kind() == "field_expression" && p.child_by_field_name("field") == Some(x))
-                        || (matches!(p.kind(), "field_initializer" | "field_declaration") && p.child_by_field_name("name") == Some(x))
-                        || (p.kind() == "scoped_identifier" && p.child_by_field_name("name") == Some(x))
-                        || (matches!(p.kind(), "function_item" | "struct_item" | "enum_item" | "type_item" | "trait_item" | "const_item" | "static_item")
+                        || (matches!(p.kind(), "field_initializer" | "field_declaration")
                             && p.child_by_field_name("name") == Some(x))
+                        || (p.kind() == "scoped_identifier" && p.child_by_field_name("name") == Some(x))
+                        || (matches!(
+                            p.kind(),
+                            "function_item"
+                                | "struct_item"
+                                | "enum_item"
+                                | "type_item"
+                                | "trait_item"
+                                | "const_item"
+                                | "static_item"
+                        ) && p.child_by_field_name("name") == Some(x))
                 });
                 if !is_field {
                     out.insert(src[x.byte_range()].to_string());
@@ -1077,16 +1237,28 @@ fn follow_reexports(src: &str, names: &BTreeSet<String>, to: Option<&str>) -> St
     let mut out = src.to_string();
     for (s, e, text) in use_lines(src).into_iter().rev().filter(|u| u.2.starts_with("pub")) {
         let Some((head, body)) = text.trim_end_matches(';').split_once("use ") else { continue };
-        let last = |item: &str| item.rsplit(" as ").next().unwrap_or(item).rsplit("::").next().unwrap_or(item).trim().to_string();
+        let last = |item: &str| {
+            item.rsplit(" as ").next().unwrap_or(item).rsplit("::").next().unwrap_or(item).trim().to_string()
+        };
         let (path, items): (&str, Vec<&str>) = match body.split_once('{') {
-            Some((path, group)) if !group.contains('{') => (path, group.trim_end().trim_end_matches('}').split(',').map(str::trim).filter(|i| !i.is_empty()).collect()),
+            Some((path, group)) if !group.contains('{') => (
+                path,
+                group
+                    .trim_end()
+                    .trim_end_matches('}')
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|i| !i.is_empty())
+                    .collect(),
+            ),
             Some(_) => continue,
             None => {
                 let at = body.rfind("::").map_or(0, |i| i + 2);
                 (&body[..at], vec![&body[at..]])
             }
         };
-        let (moved, stay): (Vec<&str>, Vec<&str>) = items.iter().partition(|i| !i.contains("::") && names.contains(&last(i)));
+        let (moved, stay): (Vec<&str>, Vec<&str>) =
+            items.iter().partition(|i| !i.contains("::") && names.contains(&last(i)));
         if moved.is_empty() {
             continue;
         }
@@ -1112,7 +1284,15 @@ fn strip_self_uses(src: &str, target_rel: &str, moved_names: &BTreeSet<String>) 
         let mut changed = false;
         for name in moved_names {
             let exact = format!("crate::{target_rel}::{name}").replace("crate::::", "crate::");
-            let norm = |t: &str| t.split_whitespace().collect::<String>().trim_end_matches(';').trim_start_matches("pub(crate)").trim_start_matches("pub").trim_start_matches("use").to_string();
+            let norm = |t: &str| {
+                t.split_whitespace()
+                    .collect::<String>()
+                    .trim_end_matches(';')
+                    .trim_start_matches("pub(crate)")
+                    .trim_start_matches("pub")
+                    .trim_start_matches("use")
+                    .to_string()
+            };
             if norm(&cur) == exact {
                 cur.clear();
                 changed = true;
@@ -1155,12 +1335,22 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
         for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let n = db.resolve(part)?;
             if matches!(n.kind, Kind::Method) {
-                bail!("{} is a method: it moves with its type (`nodewise.node_move(\"{}\", \"{module}\")`)", n.name, n.owner.as_deref().unwrap_or("<type>"));
+                bail!(
+                    "{} is a method: it moves with its type (`nodewise.node_move(\"{}\", \"{module}\")`)",
+                    n.name,
+                    n.owner.as_deref().unwrap_or("<type>")
+                );
             }
             if parts[0] != n.krate {
-                bail!("{} is in the crate {}: a node moves within its crate (to `{}::...`)", n.name, n.krate, n.krate);
+                bail!(
+                    "{} is in the crate {}: a node moves within its crate (to `{}::...`)",
+                    n.name,
+                    n.krate,
+                    n.krate
+                );
             }
-            let from_module = if n.module.is_empty() { n.krate.clone() } else { format!("{}::{}", n.krate, n.module) };
+            let from_module =
+                if n.module.is_empty() { n.krate.clone() } else { format!("{}::{}", n.krate, n.module) };
             if from_module == target {
                 bail!("{} is in {target} already", n.name);
             }
@@ -1187,7 +1377,9 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
         moved_ids.insert(n.id.clone());
         moved_names.insert(n.name.clone());
         if n.kind == Kind::Type {
-            for m in db.nodes.iter().filter(|m| m.kind == Kind::Method && m.owner.as_deref() == Some(n.name.as_str()) && m.file == n.file) {
+            for m in db.nodes.iter().filter(|m| {
+                m.kind == Kind::Method && m.owner.as_deref() == Some(n.name.as_str()) && m.file == n.file
+            }) {
                 moved_ids.insert(m.id.clone());
             }
         }
@@ -1230,11 +1422,18 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
     let mut promote_siblings: Vec<(String, usize)> = vec![];
     for old_file in &old_files_set {
         let src = read(project, old_file)?;
-        let fm = db.files.iter().find(|f| f.path == *old_file).map(|f| {
-            if f.module.is_empty() { f.krate.clone() } else { format!("{}::{}", f.krate, f.module) }
-        }).unwrap_or_else(|| krate.clone());
+        let fm = db
+            .files
+            .iter()
+            .find(|f| f.path == *old_file)
+            .map(|f| if f.module.is_empty() { f.krate.clone() } else { format!("{}::{}", f.krate, f.module) })
+            .unwrap_or_else(|| krate.clone());
         let old_rel = fm.split_once("::").map_or("", |(_, m)| m);
-        for o in db.nodes.iter().filter(|o| o.file == *old_file && !moved_ids.contains(&o.id) && o.kind != Kind::Method) {
+        for o in db
+            .nodes
+            .iter()
+            .filter(|o| o.file == *old_file && !moved_ids.contains(&o.id) && o.kind != Kind::Method)
+        {
             if moved_free.contains(&o.name) {
                 let u = format!("use crate::{old_rel}::{};", o.name).replace("crate::::", "crate::");
                 push_use(u);
@@ -1245,9 +1444,26 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
             }
         }
         for (_, _, u) in use_lines(&src) {
-            let local = u.trim_end_matches(';').rsplit(" as ").next().unwrap_or(&u).rsplit("::").next().unwrap_or("").trim().to_string();
+            let local = u
+                .trim_end_matches(';')
+                .rsplit(" as ")
+                .next()
+                .unwrap_or(&u)
+                .rsplit("::")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let mentions_any = mentioned.contains(&local)
-                || (u.contains('{') && words(&u).iter().any(|w| mentioned.contains(w) && w != "crate" && w != "super" && w != "self" && w != "use" && w != "pub"));
+                || (u.contains('{')
+                    && words(&u).iter().any(|w| {
+                        mentioned.contains(w)
+                            && w != "crate"
+                            && w != "super"
+                            && w != "self"
+                            && w != "use"
+                            && w != "pub"
+                    }));
             if mentions_any {
                 push_use(u.trim().to_string());
             }
@@ -1273,7 +1489,9 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
 
     // Re-open db if siblings were promoted so spans stay exact before removal.
     let db_before_cut;
-    let db_cut = if old_files_set.is_empty() { db } else {
+    let db_cut = if old_files_set.is_empty() {
+        db
+    } else {
         db_before_cut = crate::index::open_after(project, "written by nodewise")?;
         &db_before_cut
     };
@@ -1283,12 +1501,19 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
     let db2 = crate::index::open_after(project, "written by nodewise")?;
     // Never carry a `use` of the module the code goes to, nor one whose names the target imports
     // already.
-    let target_text = crate::modules::file_of(project, target).ok().and_then(|f| std::fs::read_to_string(project.root.join(f)).ok()).unwrap_or_default();
+    let target_text = crate::modules::file_of(project, target)
+        .ok()
+        .and_then(|f| std::fs::read_to_string(project.root.join(f)).ok())
+        .unwrap_or_default();
     let target_rel = target.split_once("::").map_or("", |(_, m)| m);
-    let have: Vec<String> = use_lines(&target_text).into_iter().map(|(_, _, u)| u.trim().to_string()).collect();
-    let have_names: std::collections::BTreeSet<String> = have.iter().flat_map(|u| imported_names(u)).collect();
+    let have: Vec<String> =
+        use_lines(&target_text).into_iter().map(|(_, _, u)| u.trim().to_string()).collect();
+    let have_names: std::collections::BTreeSet<String> =
+        have.iter().flat_map(|u| imported_names(u)).collect();
     uses.retain(|u| {
-        let own = !target_rel.is_empty() && (u.contains(&format!("crate::{target_rel}::")) || u.contains(&format!("crate::{target_rel};")));
+        let own = !target_rel.is_empty()
+            && (u.contains(&format!("crate::{target_rel}::"))
+                || u.contains(&format!("crate::{target_rel};")));
         let names = imported_names(u);
         !own && !have.contains(u) && !(!names.is_empty() && names.iter().all(|n| have_names.contains(n)))
     });
@@ -1298,11 +1523,21 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
             && a < b
             && !u[a + 1..b].contains('{')
         {
-            let keep: Vec<&str> = u[a + 1..b].split(',').map(str::trim).filter(|i| !i.is_empty()).filter(|i| imported_names(&format!("use x::{i};")).iter().all(|n| !have_names.contains(n))).collect();
-            *u = if keep.len() == 1 { format!("{}{}{}", &u[..a], keep[0], &u[b + 1..]) } else { format!("{}{{{}}}{}", &u[..a], keep.join(", "), &u[b + 1..]) };
+            let keep: Vec<&str> = u[a + 1..b]
+                .split(',')
+                .map(str::trim)
+                .filter(|i| !i.is_empty())
+                .filter(|i| imported_names(&format!("use x::{i};")).iter().all(|n| !have_names.contains(n)))
+                .collect();
+            *u = if keep.len() == 1 {
+                format!("{}{}{}", &u[..a], keep[0], &u[b + 1..])
+            } else {
+                format!("{}{{{}}}{}", &u[..a], keep.join(", "), &u[b + 1..])
+            };
         }
     }
-    let code = if uses.is_empty() { combined_text } else { format!("{}\n\n{combined_text}", uses.join("\n")) };
+    let code =
+        if uses.is_empty() { combined_text } else { format!("{}\n\n{combined_text}", uses.join("\n")) };
     let mut ch = crate::edit::node_add(project, &db2, target, &code, &crate::edit::AddOptions::default())?;
     let target_file = crate::modules::file_of(project, target)?;
     let new_rel = target.split_once("::").map_or("", |(_, m)| m);
@@ -1316,13 +1551,22 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
         let fsrc = read(project, &f.path)?;
         let mut new = fsrc.clone();
         // (From the database as it was before the move.)
-        let follow: BTreeSet<String> = db.reexports.iter().filter(|r| r.file == f.path && !r.to.is_empty() && r.to.iter().all(|id| moved_ids.contains(id))).map(|r| r.name.clone()).collect();
+        let follow: BTreeSet<String> = db
+            .reexports
+            .iter()
+            .filter(|r| r.file == f.path && !r.to.is_empty() && r.to.iter().all(|id| moved_ids.contains(id)))
+            .map(|r| r.name.clone())
+            .collect();
         if !follow.is_empty() {
             new = follow_reexports(&new, &follow, (f.path != target_file).then_some(new_home.as_str()));
         }
-        if nodewise_core::rust::is_integration_test(&f.path, &f.module) && !target.starts_with(&format!("{krate}::tests::")) {
+        if nodewise_core::rust::is_integration_test(&f.path, &f.module)
+            && !target.starts_with(&format!("{krate}::tests::"))
+        {
             // A crate of its own: it names the code by the crate's name.
-            for (name, fm) in from_modules.iter().filter(|(_, fm)| !fm.starts_with(&format!("{krate}::tests::"))) {
+            for (name, fm) in
+                from_modules.iter().filter(|(_, fm)| !fm.starts_with(&format!("{krate}::tests::")))
+            {
                 let (old, home) = (format!("{fm}::{name}"), format!("{target}::{name}"));
                 for (s, e, ut) in use_lines(&new).into_iter().rev() {
                     if let Some(without) = crate::edit::use_without(&ut, &old) {
@@ -1357,7 +1601,9 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
                 for (s, e, ut) in u_lines.into_iter().rev() {
                     if let Some(without) = crate::edit::use_without(&ut, &old_crate_path) {
                         new.replace_range(s..e, &format!("{without}\n"));
-                        if let Some((with, _)) = crate::edit::insert_use(&new, &format!("use {new_crate_path};")) {
+                        if let Some((with, _)) =
+                            crate::edit::insert_use(&new, &format!("use {new_crate_path};"))
+                        {
                             new = with;
                         }
                     }
@@ -1366,7 +1612,8 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
                 // Short module-qualified calls like `query::context(...)` in `main.rs` or files with `use crate::query;`:
                 if !old_rel.is_empty() {
                     let old_short = format!("{old_last}::{name}");
-                    let new_short = if has_mod_new { format!("{new_last}::{name}") } else { new_crate_path.clone() };
+                    let new_short =
+                        if has_mod_new { format!("{new_last}::{name}") } else { new_crate_path.clone() };
                     new = replace_path_bounded(&new, &old_short, &new_short);
                 }
                 // Old module itself: only add `use crate::new::Name;` if remaining code truly uses
@@ -1430,10 +1677,17 @@ mod tests {
     #[test]
     fn a_re_export_stays_when_removed_code_only_named_it() {
         let gone: BTreeSet<String> = ["Thing", "Other", "Gone"].map(String::from).into();
-        let src = "pub use inner::{Other, Thing};\npub use inner::Thing as Other;\nuse inner::Gone;\n\nfn f() {}\n";
-        assert_eq!(drop_unused_uses(src, &gone, None), "pub use inner::{Other, Thing};\npub use inner::Thing as Other;\n\nfn f() {}\n");
+        let src =
+            "pub use inner::{Other, Thing};\npub use inner::Thing as Other;\nuse inner::Gone;\n\nfn f() {}\n";
+        assert_eq!(
+            drop_unused_uses(src, &gone, None),
+            "pub use inner::{Other, Thing};\npub use inner::Thing as Other;\n\nfn f() {}\n"
+        );
         let dead: BTreeSet<String> = ["Thing".to_string()].into();
-        assert_eq!(drop_unused_uses("pub use inner::{Other, Thing};\n", &gone, Some(&dead)), "pub use inner::Other;\n");
+        assert_eq!(
+            drop_unused_uses("pub use inner::{Other, Thing};\n", &gone, Some(&dead)),
+            "pub use inner::Other;\n"
+        );
     }
     use crate::edit::{AddOptions, node_add};
     use crate::index;
@@ -1441,7 +1695,8 @@ mod tests {
     #[test]
     fn a_node_in_use_is_kept_and_removing_the_last_takes_its_module_and_crate() {
         let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/node-remove");
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/node-remove");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let ws = "[workspace]\nresolver = \"3\"\nmembers = []\n\n[workspace.package]\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n";
@@ -1461,7 +1716,10 @@ mod tests {
         // A type goes with its impl and methods; the `use` only g needed goes with g.
         let db = index::open(&p).unwrap();
         node_remove(&p, &db, &["T".into(), "g".into()], true).unwrap();
-        assert!(!root.join("crates/b-c").exists(), "f called g, so with_callers took it: the module and crate were left empty");
+        assert!(
+            !root.join("crates/b-c").exists(),
+            "f called g, so with_callers took it: the module and crate were left empty"
+        );
         assert!(!read("Cargo.toml").contains("crates/b-c"));
 
         // A rollback brings back the folder and its files.
@@ -1478,6 +1736,35 @@ mod tests {
         let db = index::open(&p).unwrap();
         let ch = node_remove(&p, &db, &["T".into(), "g".into(), "f".into()], false).unwrap();
         assert!(ch.note.contains("the crate b-c"), "{}", ch.note);
+    }
+
+    /// Without rust-analyzer's answer a removal is refused and nothing is written: who uses the node is
+    /// never judged by name.
+    #[test]
+    fn without_rust_analyzer_a_removal_is_refused() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/remove-no-rust-analyzer");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/a\"]\n").unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        let lib = "pub fn f() -> u8 {\n    1\n}\n\npub fn g() -> u8 {\n    2\n}\n";
+        std::fs::write(root.join("crates/a/src/lib.rs"), lib).unwrap();
+        let p = Project::open(&root).unwrap();
+        let db = index::open(&p).unwrap();
+        // SAFETY: the tests that run rust-analyzer hold the same lock.
+        unsafe { std::env::set_var("NODEWISE_RUST_ANALYZER", root.join("no-rust-analyzer")) };
+        let res = node_remove(&p, &db, &["f".into()], false);
+        unsafe { std::env::remove_var("NODEWISE_RUST_ANALYZER") };
+        let err = res.expect_err("removed without rust-analyzer's answer");
+        assert!(format!("{err:#}").contains("rust-analyzer did not answer"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(root.join("crates/a/src/lib.rs")).unwrap(), lib);
     }
 
     #[test]
@@ -1499,7 +1786,8 @@ fn demo(s: &str, xs: Vec<i32>) {
     fn deferred_removal_judges_whole_script_and_reports_dead_markers() {
         let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_deferred();
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/deferred-remove");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/deferred-remove");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let ws = "[workspace]\nresolver = \"3\"\nmembers = []\n\n[workspace.package]\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n";
@@ -1544,7 +1832,14 @@ pub fn target() -> u8 {
 
         // 3. node_remove in a script WITHOUT fixing the caller fails at script end with exact command.
         let db = index::open(&p).unwrap();
-        node_add(&p, &db, "demo::m", "pub fn c2() -> u8 { helper() }\nfn helper() -> u8 { 1 }\n", &AddOptions::default()).unwrap();
+        node_add(
+            &p,
+            &db,
+            "demo::m",
+            "pub fn c2() -> u8 { helper() }\nfn helper() -> u8 { 1 }\n",
+            &AddOptions::default(),
+        )
+        .unwrap();
         crate::journal::begin();
         let db = index::open(&p).unwrap();
         node_remove_with(&p, &db, &["helper".into()], false, false).unwrap();
@@ -1554,6 +1849,54 @@ pub fn target() -> u8 {
         assert!(msg.contains("== node_remove helper demo::m::c2"), "{msg}");
         crate::journal::rollback();
         assert!(read("crates/demo/src/m.rs").contains("fn helper"));
+    }
+
+    /// A test module whose last test goes goes with it, with its `#[cfg(test)]` and the `use` lines
+    /// that were all it had left.
+    #[test]
+    fn a_test_module_left_empty_goes() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/remove-last-test");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/a\"]\n").unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        let lib = "pub fn f() -> u8 {\n    1\n}\n";
+        std::fs::write(root.join("crates/a/src/lib.rs"), format!("{lib}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn one() {{\n        assert_eq!(f(), 1);\n    }}\n}}\n")).unwrap();
+        let p = Project::open(&root).unwrap();
+        let db = index::open(&p).unwrap();
+        node_remove(&p, &db, &["a::tests::one".into()], false).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("crates/a/src/lib.rs")).unwrap(), lib);
+    }
+
+    /// The methods of a type removed with it are not searched for in the docs by their names alone,
+    /// which are often plain words (`full` is in the README).
+    #[test]
+    fn a_removed_types_methods_are_not_looked_for_as_words() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-fixtures/remove-method-words");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/a\"]\n").unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("crates/a/src/lib.rs"), "pub fn keep() {}\n\npub struct Sx;\n\nimpl Sx {\n    pub fn full(&self) -> u8 {\n        1\n    }\n}\n").unwrap();
+        let p = Project::open(&root).unwrap();
+        let db = index::open(&p).unwrap();
+        let ch = node_remove(&p, &db, &["Sx".into()], false).unwrap();
+        assert!(ch.note.contains("Sx.full"), "{}", ch.note);
+        assert!(!ch.note.contains("\"full\""), "{}", ch.note);
     }
 }
 

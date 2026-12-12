@@ -41,13 +41,19 @@ pub fn sources_hash(project: &Project, more: &[PathBuf], salt: &str) -> String {
     }) {
         let Ok(entry) = entry else { continue };
         if entry.file_type().is_file() {
-            files.insert(entry.path().to_path_buf(), blake3::hash(&std::fs::read(entry.path()).unwrap_or_default()));
+            files.insert(
+                entry.path().to_path_buf(),
+                blake3::hash(&std::fs::read(entry.path()).unwrap_or_default()),
+            );
         }
     }
     for m in more {
         for entry in walkdir::WalkDir::new(m).into_iter().flatten() {
             if entry.file_type().is_file() && !entry.path().components().any(|c| c.as_os_str() == "target") {
-                files.insert(entry.path().to_path_buf(), blake3::hash(&std::fs::read(entry.path()).unwrap_or_default()));
+                files.insert(
+                    entry.path().to_path_buf(),
+                    blake3::hash(&std::fs::read(entry.path()).unwrap_or_default()),
+                );
             }
         }
     }
@@ -73,7 +79,12 @@ fn skipped(rel: &Path) -> bool {
 }
 
 /// Makes (or refreshes) the copy `.nodewise/<name>/` with `edits` applied and `extra` files added.
-pub fn prepare(project: &Project, name: &str, edits: &[Edit], extra: &BTreeMap<String, String>) -> Result<Work> {
+pub fn prepare(
+    project: &Project,
+    name: &str,
+    edits: &[Edit],
+    extra: &BTreeMap<String, String>,
+) -> Result<Work> {
     let dir = project.state_dir().join(name);
     // The copy's own build folder, with the shared dependency units (`nodewise_core::builddir`); final
     // artifacts in this checkout's own folder.
@@ -149,7 +160,13 @@ pub fn prepare(project: &Project, name: &str, edits: &[Edit], extra: &BTreeMap<S
             }
         }
     }
-    Ok(Work { dir, target, env: project.build_env_for(name), queue: queue_of(project), hash: h.finalize().to_hex().to_string() })
+    Ok(Work {
+        dir,
+        target,
+        env: project.build_env_for(name),
+        queue: queue_of(project),
+        hash: h.finalize().to_hex().to_string(),
+    })
 }
 
 /// The relative paths of `include_str!` / `include_bytes!` in a source.
@@ -242,17 +259,31 @@ pub fn base_edits(project: &Project, db: &Db) -> Result<Vec<Edit>> {
     });
     // Types that cannot derive `Debug`: a field that is a trait object or a function, or that holds
     // such a type of the project (followed until nothing more is found).
-    let words = |t: &str| -> Vec<String> { t.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string).collect() };
-    let structs: Vec<&nodewise_core::db::Node> = db.nodes.iter().filter(|n| n.kind == Kind::Type && matches!(n.owner.as_deref(), Some("struct" | "enum"))).collect();
+    let words = |t: &str| -> Vec<String> {
+        t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let structs: Vec<&nodewise_core::db::Node> = db
+        .nodes
+        .iter()
+        .filter(|n| n.kind == Kind::Type && matches!(n.owner.as_deref(), Some("struct" | "enum")))
+        .collect();
     let mut unprintable: std::collections::BTreeSet<String> = structs
         .iter()
-        .filter(|n| n.members.iter().any(|(_, ty)| ty.contains("dyn ") || ty.contains("fn(") || ty.contains("impl ")))
+        .filter(|n| {
+            n.members.iter().any(|(_, ty)| ty.contains("dyn ") || ty.contains("fn(") || ty.contains("impl "))
+        })
         .map(|n| n.name.clone())
         .collect();
     loop {
         let more: Vec<String> = structs
             .iter()
-            .filter(|n| !unprintable.contains(&n.name) && n.members.iter().any(|(_, ty)| words(ty).iter().any(|w| unprintable.contains(w))))
+            .filter(|n| {
+                !unprintable.contains(&n.name)
+                    && n.members.iter().any(|(_, ty)| words(ty).iter().any(|w| unprintable.contains(w)))
+            })
             .map(|n| n.name.clone())
             .collect();
         if more.is_empty() {
@@ -272,7 +303,8 @@ pub fn base_edits(project: &Project, db: &Db) -> Result<Vec<Edit>> {
         // Items of a trait, and fields, keep their visibility.
         let head = head_start(src, n);
         let head_text = &src[head..n.span.end_byte.min(head + 40)];
-        if !head_text.starts_with("pub") && !head_text.starts_with("impl") && !head_text.starts_with("macro") {
+        if !head_text.starts_with("pub") && !head_text.starts_with("impl") && !head_text.starts_with("macro")
+        {
             // An item of a trait, or of a trait's impl (`type Error = ...;`), keeps the trait's.
             if !(in_trait(src, head) || in_trait_impl(src, head)) {
                 out.push(Edit { file: n.file.clone(), start: head, end: head, text: "pub(crate) ".into() });
@@ -285,10 +317,17 @@ pub fn base_edits(project: &Project, db: &Db) -> Result<Vec<Edit>> {
                 for line in src[at..n.span.end_byte].split_inclusive('\n') {
                     let t = line.trim_start();
                     let named = n.members.iter().any(|(m, _)| {
-                        t.strip_prefix(m.as_str()).is_some_and(|rest| rest.trim_start().starts_with(':') && !rest.trim_start().starts_with("::"))
+                        t.strip_prefix(m.as_str()).is_some_and(|rest| {
+                            rest.trim_start().starts_with(':') && !rest.trim_start().starts_with("::")
+                        })
                     });
                     if named && !t.starts_with("pub") {
-                        out.push(Edit { file: n.file.clone(), start: at + (line.len() - t.len()), end: at + (line.len() - t.len()), text: "pub(crate) ".into() });
+                        out.push(Edit {
+                            file: n.file.clone(),
+                            start: at + (line.len() - t.len()),
+                            end: at + (line.len() - t.len()),
+                            text: "pub(crate) ".into(),
+                        });
                     }
                     at += line.len();
                 }
@@ -300,7 +339,12 @@ pub fn base_edits(project: &Project, db: &Db) -> Result<Vec<Edit>> {
                 || crate_text[n.krate.as_str()].contains(&format!("Debug for {}", n.name));
             // A field that cannot be printed (a trait object, a function) keeps the type as it is.
             if !has && !unprintable.contains(&n.name) {
-                out.push(Edit { file: n.file.clone(), start: head, end: head, text: "#[derive(Debug)] ".into() });
+                out.push(Edit {
+                    file: n.file.clone(),
+                    start: head,
+                    end: head,
+                    text: "#[derive(Debug)] ".into(),
+                });
             }
         }
     }
@@ -343,13 +387,31 @@ pub fn files_under(project: &Project, dir: &str) -> Vec<String> {
     let keep = |f: &str| !project.is_excluded(Path::new(f));
     let pathspec = if dir.is_empty() { "." } else { dir };
     // (A project in a folder its enclosing repository ignores is none of git's.)
-    let ignored = Command::new("git").args(["check-ignore", "-q", "."]).current_dir(root).status().is_ok_and(|s| s.success());
-    let listed = Command::new("git").args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", pathspec]).current_dir(root).output();
+    let ignored = Command::new("git")
+        .args(["check-ignore", "-q", "."])
+        .current_dir(root)
+        .status()
+        .is_ok_and(|s| s.success());
+    let listed = Command::new("git")
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", pathspec])
+        .current_dir(root)
+        .output();
     let mut out: Vec<String> = match listed {
-        Ok(o) if o.status.success() && !ignored => String::from_utf8_lossy(&o.stdout).split('\0').filter(|f| !f.is_empty() && keep(f) && root.join(f).is_file()).map(str::to_string).collect(),
+        Ok(o) if o.status.success() && !ignored => String::from_utf8_lossy(&o.stdout)
+            .split('\0')
+            .filter(|f| !f.is_empty() && keep(f) && root.join(f).is_file())
+            .map(str::to_string)
+            .collect(),
         _ => walkdir::WalkDir::new(root.join(dir))
             .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !(e.file_type().is_dir() && matches!(e.file_name().to_str(), Some("target" | ".nodewise" | ".git" | "node_modules"))))
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || !(e.file_type().is_dir()
+                        && matches!(
+                            e.file_name().to_str(),
+                            Some("target" | ".nodewise" | ".git" | "node_modules")
+                        ))
+            })
             .flatten()
             .filter(|e| e.file_type().is_file())
             .map(|e| e.path().strip_prefix(root).unwrap_or(e.path()).to_string_lossy().to_string())
@@ -381,7 +443,12 @@ pub fn package_of(project: &Project, file: &str) -> Result<(String, String, bool
 
 /// A command run through the project's queue: small when `big` is false. Inside the queue it
 /// first prints `nodewise-start <ns>` on stderr, so the time spent waiting can be told from the work.
-pub fn queued(project_queue: &(Vec<String>, Vec<String>), big: bool, program: &str, args: &[&str]) -> Command {
+pub fn queued(
+    project_queue: &(Vec<String>, Vec<String>),
+    big: bool,
+    program: &str,
+    args: &[&str],
+) -> Command {
     let prefix = sized(if big { &project_queue.1 } else { &project_queue.0 }, WANT_MEM.with(|w| w.get()));
     let prefix = &prefix;
     // Around the command: its start and end, and the CPU time of all it ran (`times`), on stderr.
@@ -477,7 +544,12 @@ fn cap_of(prefix: &[String]) -> Option<u64> {
 
 /// Runs a queued command; returns its output, the milliseconds of the work itself (the queue's
 /// wait left out) and whether it ran big. A small run the queue stopped as too small runs again big.
-pub fn run_queued(project: &Project, what: &'static str, big: bool, make: impl Fn(bool) -> Command) -> Result<(std::process::Output, f64, bool)> {
+pub fn run_queued(
+    project: &Project,
+    what: &'static str,
+    big: bool,
+    make: impl Fn(bool) -> Command,
+) -> Result<(std::process::Output, f64, bool)> {
     // A background dependency build running: wait for it, not a second cold build.
     crate::warm::wait(project);
     let mut big = big;
@@ -497,8 +569,11 @@ pub fn run_queued(project: &Project, what: &'static str, big: bool, make: impl F
         let out = out.context("starting a build")?;
         let total = i0.elapsed().as_secs_f64() * 1000.0;
         // The queue may pass the command's stderr on through its stdout: the stamps from either.
-        let stderr = format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
-        let stamp = |key: &str| stderr.lines().find_map(|l| l.strip_prefix(key).and_then(|n| n.trim().parse::<u128>().ok()));
+        let stderr =
+            format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+        let stamp = |key: &str| {
+            stderr.lines().find_map(|l| l.strip_prefix(key).and_then(|n| n.trim().parse::<u128>().ok()))
+        };
         // Inside the queue: from the command's start to its end, the wait and the queue's own setup
         // and teardown left out.
         let wall = match (stamp("nodewise-start "), stamp("nodewise-end ")) {
@@ -507,14 +582,26 @@ pub fn run_queued(project: &Project, what: &'static str, big: bool, make: impl F
         };
         // The CPU time of the command and all it started: on a busy machine the wall clock also
         // counts the time spent waiting for a core; the CPU time does not.
-        let cpu = stderr.lines().skip_while(|l| *l != "nodewise-cpu").nth(2).and_then(times_secs).map(|s| s * 1000.0);
+        let cpu = stderr
+            .lines()
+            .skip_while(|l| *l != "nodewise-cpu")
+            .nth(2)
+            .and_then(times_secs)
+            .map(|s| s * 1000.0);
         let work = match cpu {
             Some(c) if c > 0.0 => wall.min(c),
             _ => wall,
         };
-        nodewise_core::log::record(project, "build-time", serde_json::json!({"wall_ms": wall as u64, "cpu_ms": cpu.map(|c| c as u64), "big": big}))?;
+        nodewise_core::log::record(
+            project,
+            "build-time",
+            serde_json::json!({"wall_ms": wall as u64, "cpu_ms": cpu.map(|c| c as u64), "big": big}),
+        )?;
         let _ = t0;
-        crate::timing::add("queue wait", std::time::Duration::from_secs_f64(((total - wall) / 1000.0).max(0.0)));
+        crate::timing::add(
+            "queue wait",
+            std::time::Duration::from_secs_f64(((total - wall) / 1000.0).max(0.0)),
+        );
         crate::timing::add(what, std::time::Duration::from_secs_f64(wall / 1000.0));
         let code = out.status.code().unwrap_or(-1);
         // Ended by the kernel at its memory cap: said, and run once more, larger.
@@ -522,13 +609,20 @@ pub fn run_queued(project: &Project, what: &'static str, big: bool, make: impl F
             let c = cap.unwrap_or(0);
             let next = (c * 2).div_ceil(256) * 256;
             eprintln!("nodewise: {what}: ended for memory at {c}M; again at {next}M");
-            nodewise_core::log::record(project, "queue-memory", serde_json::json!({"what": what, "cap_mib": c, "again_mib": next}))?;
+            nodewise_core::log::record(
+                project,
+                "queue-memory",
+                serde_json::json!({"what": what, "cap_mib": c, "again_mib": next}),
+            )?;
             more_mem = next;
             tries -= 1;
             continue;
         }
         if code == 137 && cap.is_some() {
-            anyhow::bail!("{what}: ended for memory at {}M, twice; no check ran (the machine's queue, not the code)", cap.unwrap_or(0));
+            anyhow::bail!(
+                "{what}: ended for memory at {}M, twice; no check ran (the machine's queue, not the code)",
+                cap.unwrap_or(0)
+            );
         }
         // Stopped by the queue as too small (out of memory, or its core use changed partway in a
         // cold build): again, big; cargo keeps what it built.
@@ -538,11 +632,16 @@ pub fn run_queued(project: &Project, what: &'static str, big: bool, make: impl F
             continue;
         }
         // Stopped by the machine's queue again: that is the queue's verdict, never a failed check.
-        let queued = !project.rules.queue.small.is_empty() || !project.rules.queue.big.is_empty() || std::env::var("NODEWISE_WRAP").is_ok_and(|w| !w.trim().is_empty());
+        let queued = !project.rules.queue.small.is_empty()
+            || !project.rules.queue.big.is_empty()
+            || std::env::var("NODEWISE_WRAP").is_ok_and(|w| !w.trim().is_empty());
         if !out.status.success() && queued && project.rules.queue.retry_big_on.contains(&code) {
-            let said: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("nodewise-")).collect();
+            let said: Vec<&str> =
+                stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("nodewise-")).collect();
             let said = said[said.len().saturating_sub(6)..].join("\n");
-            anyhow::bail!("the machine's queue stopped this build (exit {code}, {tries} tries); no check ran. The queue said:\n{said}");
+            anyhow::bail!(
+                "the machine's queue stopped this build (exit {code}, {tries} tries); no check ran. The queue said:\n{said}"
+            );
         }
         // The wrapper's own lines out of the build's output.
         fn strip(bytes: &[u8]) -> Vec<u8> {
@@ -575,7 +674,10 @@ fn warm_stamp(project: &Project, kind: &str) -> PathBuf {
     let mut h = blake3::Hasher::new();
     h.update(kind.as_bytes());
     // Without this worktree's own paths: a worktree started from another is as warm as it.
-        h.update(crate::work::rootless(project, &format!("{:?}{:?}", project.rules.build, project.build_env())).as_bytes());
+    h.update(
+        crate::work::rootless(project, &format!("{:?}{:?}", project.rules.build, project.build_env()))
+            .as_bytes(),
+    );
     h.update(&lock);
     project.target_dir().join("nodewise-warm").join(&h.finalize().to_hex()[..16])
 }
@@ -592,7 +694,10 @@ pub fn mark_warm(project: &Project, kind: &str) {
 /// A cargo command in the copy, with the shared target folder, through the project's queue.
 pub fn cargo(work: &Work, args: &[&str], big: bool) -> Command {
     let mut cmd = queued(&work.queue, big, "cargo", args);
-    cmd.current_dir(&work.dir).envs(work.env.iter().map(|(k, v)| (k, v))).env("CARGO_TARGET_DIR", &work.target).env("CARGO_TERM_COLOR", "never");
+    cmd.current_dir(&work.dir)
+        .envs(work.env.iter().map(|(k, v)| (k, v)))
+        .env("CARGO_TARGET_DIR", &work.target)
+        .env("CARGO_TERM_COLOR", "never");
     cmd
 }
 
@@ -616,14 +721,21 @@ pub fn missing_crates(text: &str) -> Vec<String> {
 /// Forgets every unit of these crates in a build's folder (their fingerprints), so cargo builds
 /// them again. Returns how many went.
 pub fn forget_units(work: &Work, crates: &[String]) -> usize {
-    let root = work.env.iter().find(|(k, _)| k == "CARGO_BUILD_BUILD_DIR").map(|(_, v)| PathBuf::from(v)).unwrap_or_else(|| work.target.clone());
+    let root = work
+        .env
+        .iter()
+        .find(|(k, _)| k == "CARGO_BUILD_BUILD_DIR")
+        .map(|(_, v)| PathBuf::from(v))
+        .unwrap_or_else(|| work.target.clone());
     let root = if root.is_absolute() { root } else { work.dir.join(root) };
     let mut gone = 0;
     for profile in std::fs::read_dir(&root).into_iter().flatten().flatten() {
         for e in std::fs::read_dir(profile.path().join(".fingerprint")).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Some((stem, _)) = name.rsplit_once('-') else { continue };
-            if crates.iter().any(|c| c == stem || c.replace('_', "-") == stem) && std::fs::remove_dir_all(e.path()).is_ok() {
+            if crates.iter().any(|c| c == stem || c.replace('_', "-") == stem)
+                && std::fs::remove_dir_all(e.path()).is_ok()
+            {
                 gone += 1;
             }
         }
@@ -647,7 +759,11 @@ pub fn deps_built(stdout: &str) -> usize {
         .lines()
         .filter(|l| l.starts_with('{'))
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|v| v["reason"] == "compiler-artifact" && v["fresh"] == false && !v["package_id"].as_str().unwrap_or("").starts_with("path+"))
+        .filter(|v| {
+            v["reason"] == "compiler-artifact"
+                && v["fresh"] == false
+                && !v["package_id"].as_str().unwrap_or("").starts_with("path+")
+        })
         .count()
 }
 
@@ -668,7 +784,8 @@ pub fn read_cargo_output(stdout: &str) -> (Vec<CompileError>, Vec<String>) {
             continue;
         }
         let m = &v["message"];
-        let span = m["spans"].as_array().and_then(|s| s.iter().find(|s| s["is_primary"] == true).or(s.first()));
+        let span =
+            m["spans"].as_array().and_then(|s| s.iter().find(|s| s["is_primary"] == true).or(s.first()));
         errors.push(CompileError {
             file: span.and_then(|s| s["file_name"].as_str()).unwrap_or("").to_string(),
             line: span.and_then(|s| s["line_start"].as_u64()).unwrap_or(0) as usize,

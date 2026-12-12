@@ -13,7 +13,9 @@ fn names(check: &str, r: &CheckResult) -> bool {
     if check == "slow" {
         return r.status == Status::Slow;
     }
-    r.check == check || r.check.starts_with(&format!("{check} ")) || (check == "layout" && r.message.as_deref().is_some_and(|m| m.contains("layout:")))
+    r.check == check
+        || r.check.starts_with(&format!("{check} "))
+        || (check == "layout" && r.message.as_deref().is_some_and(|m| m.contains("layout:")))
 }
 
 /// Applies the exceptions of the checked nodes to their results.
@@ -23,16 +25,24 @@ pub fn apply(db: &Db, nodes: &[String], results: &mut Vec<CheckResult>) {
         let Some(c) = n.contract.as_ref().and_then(|c| parse_contract(&c.text).ok()) else { continue };
         for e in &c.exceptions {
             let label = format!("exception {}", e.check);
-            let fp_ok = e.fingerprint.as_deref().is_some_and(|f| f.len() >= 4 && n.fingerprint.starts_with(f));
+            let fp_ok =
+                e.fingerprint.as_deref().is_some_and(|f| f.len() >= 4 && n.fingerprint.starts_with(f));
             let mut used = false;
-            for r in results.iter_mut().filter(|r| &r.node == id && r.status != Status::Passed && names(&e.check, r)) {
+            for r in results
+                .iter_mut()
+                .filter(|r| &r.node == id && r.status != Status::Passed && names(&e.check, r))
+            {
                 used = true;
                 if fp_ok {
-                    r.message = Some(format!("{} — excused: {}", r.message.clone().unwrap_or_default(), e.reason));
+                    r.message =
+                        Some(format!("{} — excused: {}", r.message.clone().unwrap_or_default(), e.reason));
                     r.status = Status::Passed;
                 } else {
                     let why = match &e.fingerprint {
-                        None => format!("its exception has no fingerprint: add `fingerprint {}` once you have checked it holds", &n.fingerprint[..8]),
+                        None => format!(
+                            "its exception has no fingerprint: add `fingerprint {}` once you have checked it holds",
+                            &n.fingerprint[..8]
+                        ),
                         Some(f) => format!(
                             "the node changed since its exception was written (fingerprint {f}, now {}): check it still holds, then update the fingerprint",
                             &n.fingerprint[..8]
@@ -42,14 +52,17 @@ pub fn apply(db: &Db, nodes: &[String], results: &mut Vec<CheckResult>) {
                 }
             }
             if !used {
-                let needed = e.needed.as_deref().map(|x| format!(" (it was needed while {x})")).unwrap_or_default();
+                let needed =
+                    e.needed.as_deref().map(|x| format!(" (it was needed while {x})")).unwrap_or_default();
                 results.push(CheckResult {
                     node: id.clone(),
                     check: label,
                     text: format!("exception {}: {}", e.check, e.reason),
                     status: Status::Failed,
                     ms: 0.0,
-                    message: Some(format!("no longer needed: nothing it excuses fails now{needed}; remove it")),
+                    message: Some(format!(
+                        "no longer needed: nothing it excuses fails now{needed}; remove it"
+                    )),
                 });
             }
         }

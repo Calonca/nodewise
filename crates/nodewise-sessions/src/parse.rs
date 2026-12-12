@@ -122,7 +122,13 @@ impl Transcript {
             let name = str_of(block, "name");
             let input = block.get("input").cloned().unwrap_or(Value::Null);
             let cwd = str_of(row, "cwd");
-            let call = ToolCall { id, summary: summarize(&name, &input), name: name.clone(), input: input.clone(), cwd };
+            let call = ToolCall {
+                id,
+                summary: summarize(&name, &input),
+                name: name.clone(),
+                input: input.clone(),
+                cwd,
+            };
             let work = work_of(&name, &input);
             self.events.push(Event::ToolUse { call, work });
         }

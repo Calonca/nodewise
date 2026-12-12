@@ -3,11 +3,10 @@
 //! run again (`.nodewise/tests.json`). Nothing is chosen on a guess: without rust-analyzer, every test of the
 //! crates the change reaches runs, and so does a test that uses something rust-analyzer cannot resolve.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::time::{Duration, Instant};
-
-use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Node};
@@ -82,11 +81,15 @@ impl Test {
 pub fn run(project: &Project, db: &Db, ask: Ask) -> (Vec<CheckResult>, Option<String>) {
     let rules = &project.rules.checks;
     // (Nor in nodewise's own runs in the background.)
-    if db.js || !(rules.unit_tests || rules.integration_tests) || std::env::var_os("NODEWISE_WARM_CHILD").is_some() {
+    if db.js
+        || !(rules.unit_tests || rules.integration_tests)
+        || std::env::var_os("NODEWISE_WARM_CHILD").is_some()
+    {
         return (vec![], None);
     }
     let file = project.state_dir().join("tests.json");
-    let mut rec: Records = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut rec: Records =
+        std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let packages = packages(project, db);
     let out = match ask {
         Ask::Broken(files) => {
@@ -100,9 +103,27 @@ pub fn run(project: &Project, db: &Db, ask: Ask) -> (Vec<CheckResult>, Option<St
                 _ => None,
             };
             let reached = reached(&packages, files.as_ref());
-            match crate::timing::part("test choice", || choose(project, db, ask, files.as_ref(), &packages, &reached, &rec)) {
+            match crate::timing::part("test choice", || {
+                choose(project, db, ask, files.as_ref(), &packages, &reached, &rec)
+            }) {
                 Ok(choice) => run_chosen(project, db, &packages, choice, &mut rec),
-                Err(why) => run_all(project, db, &packages, &reached, &why, &mut rec),
+                // No test is taken as passed or as not reached without rust-analyzer's answer: the
+                // tests fail to run, and the change's files stay owed to the next run.
+                Err(why) => {
+                    rec.owed.extend(files.into_iter().flatten());
+                    let failed = CheckResult {
+                        node: "tests".into(),
+                        check: "tests".into(),
+                        text: "the tests the change reaches".into(),
+                        status: Status::Failed,
+                        ms: 0.0,
+                        message: Some(why),
+                    };
+                    (
+                        vec![failed],
+                        Some("tests: none run, as rust-analyzer did not say which the change reaches".into()),
+                    )
+                }
             }
         }
     };
@@ -114,12 +135,22 @@ pub fn run(project: &Project, db: &Db, ask: Ask) -> (Vec<CheckResult>, Option<St
 fn reached(packages: &[Package], files: Option<&BTreeSet<String>>) -> BTreeSet<String> {
     let all = || packages.iter().map(|p| p.name.clone()).collect();
     let Some(files) = files else { return all() };
-    let Some(changed) = files.iter().map(|f| package_of(packages, f)).collect::<Option<Vec<&Package>>>() else { return all() };
-    packages.iter().filter(|p| closure(packages, p).iter().any(|c| changed.iter().any(|x| x.dir == c.dir))).map(|p| p.name.clone()).collect()
+    let Some(changed) = files.iter().map(|f| package_of(packages, f)).collect::<Option<Vec<&Package>>>()
+    else {
+        return all();
+    };
+    packages
+        .iter()
+        .filter(|p| closure(packages, p).iter().any(|c| changed.iter().any(|x| x.dir == c.dir)))
+        .map(|p| p.name.clone())
+        .collect()
 }
 
 fn package_of<'a>(packages: &'a [Package], file: &str) -> Option<&'a Package> {
-    packages.iter().filter(|p| p.dir.is_empty() || file.strip_prefix(&p.dir).is_some_and(|r| r.starts_with('/'))).max_by_key(|p| p.dir.len())
+    packages
+        .iter()
+        .filter(|p| p.dir.is_empty() || file.strip_prefix(&p.dir).is_some_and(|r| r.starts_with('/')))
+        .max_by_key(|p| p.dir.len())
 }
 
 /// A package and all the project's it uses.
@@ -139,20 +170,50 @@ fn closure<'a>(packages: &'a [Package], p: &'a Package) -> Vec<&'a Package> {
 fn packages(project: &Project, db: &Db) -> Vec<Package> {
     let mut out: Vec<Package> = vec![];
     for root in crate::index::scip_roots(project, db) {
-        let Ok(o) = std::process::Command::new("cargo").args(["metadata", "--no-deps", "--format-version", "1"]).current_dir(&root).output() else { continue };
+        let Ok(o) = std::process::Command::new("cargo")
+            .args(["metadata", "--no-deps", "--format-version", "1"])
+            .current_dir(&root)
+            .output()
+        else {
+            continue;
+        };
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else { continue };
         let roots = [project.root.clone(), std::fs::canonicalize(&project.root).unwrap_or_default()];
-        let dir_of = |p: &str| -> Option<String> { roots.iter().find_map(|r| Path::new(p).strip_prefix(r).ok()).map(|d| d.to_string_lossy().to_string()) };
+        let dir_of = |p: &str| -> Option<String> {
+            roots
+                .iter()
+                .find_map(|r| Path::new(p).strip_prefix(r).ok())
+                .map(|d| d.to_string_lossy().to_string())
+        };
         for p in v["packages"].as_array().into_iter().flatten() {
-            let (Some(name), Some(dir)) = (p["name"].as_str(), p["manifest_path"].as_str().and_then(|m| dir_of(m.strip_suffix("/Cargo.toml")?))) else { continue };
+            let (Some(name), Some(dir)) = (
+                p["name"].as_str(),
+                p["manifest_path"].as_str().and_then(|m| dir_of(m.strip_suffix("/Cargo.toml")?)),
+            ) else {
+                continue;
+            };
             if out.iter().any(|o| o.dir == dir) {
                 continue;
             }
-            let has = |kinds: &[&str]| p["targets"].as_array().into_iter().flatten().any(|t| t["test"].as_bool() != Some(false) && t["kind"].as_array().into_iter().flatten().any(|k| k.as_str().is_some_and(|k| kinds.contains(&k))));
+            let has = |kinds: &[&str]| {
+                p["targets"].as_array().into_iter().flatten().any(|t| {
+                    t["test"].as_bool() != Some(false)
+                        && t["kind"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|k| k.as_str().is_some_and(|k| kinds.contains(&k)))
+                })
+            };
             out.push(Package {
                 name: name.into(),
                 dir,
-                uses: p["dependencies"].as_array().into_iter().flatten().filter_map(|d| dir_of(d["path"].as_str()?)).collect(),
+                uses: p["dependencies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| dir_of(d["path"].as_str()?))
+                    .collect(),
                 lib: has(&["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"]),
                 bins: has(&["bin"]),
                 integration: has(&["test"]),
@@ -175,12 +236,21 @@ struct Choice {
     reached: BTreeSet<String>,
 }
 
-fn choose(project: &Project, db: &Db, ask: Ask, files: Option<&BTreeSet<String>>, packages: &[Package], reached: &BTreeSet<String>, rec: &Records) -> Result<Choice, String> {
+fn choose(
+    project: &Project,
+    db: &Db,
+    ask: Ask,
+    files: Option<&BTreeSet<String>>,
+    packages: &[Package],
+    reached: &BTreeSet<String>,
+    rec: &Records,
+) -> Result<Choice, String> {
     let rules = &project.rules.checks;
-    crate::lsp::wait(project, Duration::from_secs(15))?;
+    crate::lsp::require(project).map_err(|e| format!("{e:#}"))?;
     let env = env_key(project);
     let graph = Graph::now(project, db)?;
-    let found = crate::lsp::tests(project).map_err(|e| format!("rust-analyzer gave no answer: {e:#}"))?;
+    let found =
+        crate::lsp::tests(project).map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
     let mut by_file: HashMap<&str, Vec<&Node>> = HashMap::new();
     for n in &db.nodes {
         by_file.entry(n.file.as_str()).or_default().push(n);
@@ -188,28 +258,72 @@ fn choose(project: &Project, db: &Db, ask: Ask, files: Option<&BTreeSet<String>>
     let none = vec![];
     let mut tests: Vec<Test> = found
         .into_iter()
-        .map(|t| Test { at: unit_at(by_file.get(t.file.as_str()).unwrap_or(&none), &t.file, t.byte), found: t })
+        .map(|t| Test {
+            at: unit_at(by_file.get(t.file.as_str()).unwrap_or(&none), &t.file, t.byte),
+            found: t,
+        })
         .filter(|t| if t.integration() { rules.integration_tests } else { rules.unit_tests })
         .collect();
-    tests.sort_by(|a, b| (&a.found.package, &a.found.path, &a.found.target, &a.at).cmp(&(&b.found.package, &b.found.path, &b.found.target, &b.at)));
-    tests.dedup_by(|a, b| (&a.found.package, &a.found.path, &a.found.target, &a.at) == (&b.found.package, &b.found.path, &b.found.target, &b.at));
+    tests.sort_by(|a, b| {
+        (&a.found.package, &a.found.path, &a.found.target, &a.at).cmp(&(
+            &b.found.package,
+            &b.found.path,
+            &b.found.target,
+            &b.at,
+        ))
+    });
+    tests.dedup_by(|a, b| {
+        (&a.found.package, &a.found.path, &a.found.target, &a.at)
+            == (&b.found.package, &b.found.path, &b.found.target, &b.at)
+    });
     let keys = Keys::new(project, db, &graph, packages, &env);
     let changed = files.map(|files| changed(project, db, files, &rec.owed, packages));
-    let mut c = Choice { tests: vec![], keys: vec![], run: BTreeSet::new(), unchanged: 0, apart: 0, unknown: 0, reached: reached.clone() };
+    let mut c = Choice {
+        tests: vec![],
+        keys: vec![],
+        run: BTreeSet::new(),
+        unchanged: 0,
+        apart: 0,
+        unknown: 0,
+        reached: reached.clone(),
+    };
     for (i, t) in tests.iter().enumerate() {
         let seen = graph.from(&t.at);
         let package = packages.iter().find(|p| p.name == t.found.package);
         // Not all it reaches is known: a name rust-analyzer does not resolve, code a project's own
         // procedural macro writes, a program an integration test may start.
-        let unknown = package.is_none_or(|p| t.integration() && p.bins) || !graph.units.contains_key(&t.at) || seen.iter().any(|u| graph.units.get(*u).is_some_and(|x| x.unknown || package_of(packages, &x.file).is_some_and(|p| p.proc_macro)));
+        let unknown = package.is_none_or(|p| t.integration() && p.bins)
+            || !graph.units.contains_key(&t.at)
+            || seen.iter().any(|u| {
+                graph
+                    .units
+                    .get(*u)
+                    .is_some_and(|x| x.unknown || package_of(packages, &x.file).is_some_and(|p| p.proc_macro))
+            });
         // What it reaches not all known: all its package and those it uses may be.
         let mine: BTreeSet<&str> = if unknown {
-            let dirs: Vec<&str> = package.map(|p| closure(packages, p)).unwrap_or_default().iter().map(|p| p.dir.as_str()).collect();
-            graph.units.iter().filter(|(_, u)| package_of(packages, &u.file).is_some_and(|p| dirs.contains(&p.dir.as_str()))).map(|(id, _)| id.as_str()).collect()
+            let dirs: Vec<&str> = package
+                .map(|p| closure(packages, p))
+                .unwrap_or_default()
+                .iter()
+                .map(|p| p.dir.as_str())
+                .collect();
+            graph
+                .units
+                .iter()
+                .filter(|(_, u)| {
+                    package_of(packages, &u.file).is_some_and(|p| dirs.contains(&p.dir.as_str()))
+                })
+                .map(|(id, _)| id.as_str())
+                .collect()
         } else {
             BTreeSet::new()
         };
-        let key = if unknown && package.is_none() { String::new() } else { keys.of(t, package, if unknown { &mine } else { &seen }) };
+        let key = if unknown && package.is_none() {
+            String::new()
+        } else {
+            keys.of(t, package, if unknown { &mine } else { &seen })
+        };
         let last = rec.tests.get(&t.id());
         let same = !key.is_empty() && last.is_some_and(|l| l.key == key);
         c.keys.push(key);
@@ -244,7 +358,14 @@ enum Pick {
 
 /// Whether a test runs. `same`: what it reaches is as at its last run; `last`: whether that run passed;
 /// `reached`: the change reaches its package; `touched`: the change reaches the test.
-fn pick(ask: Ask, same: bool, last: Option<bool>, unknown: bool, reached: bool, touched: impl Fn() -> bool) -> Pick {
+fn pick(
+    ask: Ask,
+    same: bool,
+    last: Option<bool>,
+    unknown: bool,
+    reached: bool,
+    touched: impl Fn() -> bool,
+) -> Pick {
     match ask {
         Ask::Fresh => Pick::Run,
         _ if same && last == Some(true) => Pick::Unchanged,
@@ -257,7 +378,13 @@ fn pick(ask: Ask, same: bool, last: Option<bool>, unknown: bool, reached: bool, 
     }
 }
 
-fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: &mut Records) -> (Vec<CheckResult>, Option<String>) {
+fn run_chosen(
+    project: &Project,
+    db: &Db,
+    packages: &[Package],
+    c: Choice,
+    rec: &mut Records,
+) -> (Vec<CheckResult>, Option<String>) {
     let mut results = vec![];
     let (mut ran, mut ignored, mut absent) = (0, 0, 0);
     rec.owed.clear();
@@ -279,10 +406,18 @@ fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: 
         }
         // The others are named, not those to run: a test no one listed runs.
         let wanted: BTreeSet<&str> = run.iter().map(|&i| c.tests[i].found.path.as_str()).collect();
-        let skip: BTreeSet<&str> = mine.iter().map(|&i| c.tests[i].found.path.as_str()).filter(|n| !wanted.contains(n)).collect();
+        let skip: BTreeSet<&str> =
+            mine.iter().map(|&i| c.tests[i].found.path.as_str()).filter(|n| !wanted.contains(n)).collect();
         args.extend(["--".to_string(), "--exact".into()]);
         args.extend(skip.iter().flat_map(|n| ["--skip".to_string(), n.to_string()]));
-        let said = cargo_test(project, db, p, &args, &|name| mine.iter().map(|&i| &c.tests[i]).find(|t| t.found.path == name).map(|t| t.at.clone()), &mut results);
+        let said = cargo_test(
+            project,
+            db,
+            p,
+            &args,
+            &|name| mine.iter().map(|&i| &c.tests[i]).find(|t| t.found.path == name).map(|t| t.at.clone()),
+            &mut results,
+        );
         if said.keys().any(|n| !mine.iter().any(|&i| &c.tests[i].found.path == n)) {
             rec.unlisted.insert(p.name.clone());
         }
@@ -308,7 +443,11 @@ fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: 
         }
     }
     let mut why = vec![];
-    for (n, text) in [(c.unchanged, "unchanged since they passed"), (c.apart, "not reached by the change"), (ignored, "marked `#[ignore]`")] {
+    for (n, text) in [
+        (c.unchanged, "unchanged since they passed"),
+        (c.apart, "not reached by the change"),
+        (ignored, "marked `#[ignore]`"),
+    ] {
         if n > 0 {
             why.push(format!("{n} {text}"));
         }
@@ -324,42 +463,6 @@ fn run_chosen(project: &Project, db: &Db, packages: &[Package], c: Choice, rec: 
         line.push_str(&format!("; {absent} gave no result"));
     }
     (results, Some(line))
-}
-
-/// Every test of the packages reached: which of them the change reaches is not known.
-fn run_all(project: &Project, db: &Db, packages: &[Package], reached: &BTreeSet<String>, why: &str, rec: &mut Records) -> (Vec<CheckResult>, Option<String>) {
-    let mut results = vec![];
-    let mut ran = 0;
-    let mut all = true;
-    for p in packages.iter().filter(|p| reached.contains(&p.name)) {
-        let mut args = all_targets(project, p);
-        if args.is_empty() {
-            continue;
-        }
-        args.push("--".into());
-        let said = cargo_test(project, db, p, &args, &|_| None, &mut results);
-        all &= !said.is_empty() || results.iter().all(|r| r.status != Status::Failed);
-        for (name, passed) in said {
-            let id = format!("{} {name}", p.name);
-            match passed {
-                // What it reaches is not known: the next change says whether it runs again.
-                Some(true) => {
-                    rec.tests.remove(&id);
-                }
-                Some(false) => {
-                    rec.tests.insert(id, Last { key: String::new(), passed: false });
-                }
-                None => continue,
-            }
-            ran += 1;
-        }
-    }
-    if all {
-        rec.owed.clear();
-    }
-    let names: Vec<&str> = reached.iter().map(String::as_str).collect();
-    let of = if names.len() > 4 { format!("{} packages", names.len()) } else { names.join(", ") };
-    (results, Some(format!("tests: {ran} run, all those of {of}: the ones the change reaches could not be told apart ({why})")))
 }
 
 /// The targets of a package whose tests are on.
@@ -380,9 +483,17 @@ fn all_targets(project: &Project, p: &Package) -> Vec<String> {
 
 /// One `cargo test` of a package: whether each test passed, by its name (none: it is ignored). `at` is the
 /// node a test is in.
-fn cargo_test(project: &Project, db: &Db, p: &Package, targets: &[String], at: &dyn Fn(&str) -> Option<String>, out: &mut Vec<CheckResult>) -> BTreeMap<String, Option<bool>> {
+fn cargo_test(
+    project: &Project,
+    db: &Db,
+    p: &Package,
+    targets: &[String],
+    at: &dyn Fn(&str) -> Option<String>,
+    out: &mut Vec<CheckResult>,
+) -> BTreeMap<String, Option<bool>> {
     let mut said: BTreeMap<String, Option<bool>> = BTreeMap::new();
-    let mut args: Vec<String> = ["test", "--no-fail-fast", "--message-format=json", "-p", &p.name].map(String::from).into();
+    let mut args: Vec<String> =
+        ["test", "--no-fail-fast", "--message-format=json", "-p", &p.name].map(String::from).into();
     if let Some(prof) = &project.rules.build.profile {
         args.extend(["--profile".to_string(), prof.clone()]);
     }
@@ -415,7 +526,12 @@ fn cargo_test(project: &Project, db: &Db, p: &Package, targets: &[String], at: &
     let o = match run {
         Ok((o, _, _)) => o,
         Err(e) => {
-            out.push(result(&manifest, format!("the tests of {}", p.name), ms, Some(format!("they could not run: {e:#}"))));
+            out.push(result(
+                &manifest,
+                format!("the tests of {}", p.name),
+                ms,
+                Some(format!("they could not run: {e:#}")),
+            ));
             return said;
         }
     };
@@ -433,7 +549,14 @@ fn cargo_test(project: &Project, db: &Db, p: &Package, targets: &[String], at: &
         // What it printed: up to the next test's, or the list of those that failed.
         let printed = || {
             let head = format!("---- {name} stdout ----");
-            let printed: Vec<&str> = lines.iter().skip_while(|l| **l != head).skip(1).take_while(|l| !l.starts_with("---- ") && *l != "failures:").map(String::as_str).filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with")).collect();
+            let printed: Vec<&str> = lines
+                .iter()
+                .skip_while(|l| **l != head)
+                .skip(1)
+                .take_while(|l| !l.starts_with("---- ") && *l != "failures:")
+                .map(String::as_str)
+                .filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with"))
+                .collect();
             printed.join("\n")
         };
         out.push(result(&at(name).unwrap_or_default(), name.to_string(), 0.0, (!passed).then(printed)));
@@ -443,8 +566,14 @@ fn cargo_test(project: &Project, db: &Db, p: &Package, targets: &[String], at: &
         let why: Vec<&str> = errors.iter().map(|e| e.rendered.trim_end()).collect();
         let err = String::from_utf8_lossy(&o.stderr);
         let last: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-        let why = if why.is_empty() { last[last.len().saturating_sub(12)..].join("\n") } else { why.join("\n") };
-        out.push(result(&manifest, format!("the tests of {}", p.name), ms, Some(format!("they did not run:\n{why}"))));
+        let why =
+            if why.is_empty() { last[last.len().saturating_sub(12)..].join("\n") } else { why.join("\n") };
+        out.push(result(
+            &manifest,
+            format!("the tests of {}", p.name),
+            ms,
+            Some(format!("they did not run:\n{why}")),
+        ));
         // The program may have stopped before it ran them all.
         said.clear();
     }
@@ -480,14 +609,33 @@ struct Changed {
 }
 
 impl Changed {
-    fn reaches(&self, seen: &BTreeSet<&str>, graph: &Graph, packages: &[Package], own: Option<&Package>) -> bool {
+    fn reaches(
+        &self,
+        seen: &BTreeSet<&str>,
+        graph: &Graph,
+        packages: &[Package],
+        own: Option<&Package>,
+    ) -> bool {
         let touched = |p: Option<&Package>| p.is_none_or(|p| self.packages.contains(&p.dir));
-        self.all || seen.iter().any(|u| self.units.contains(*u)) || !self.packages.is_empty() && (touched(own) || seen.iter().filter_map(|u| graph.units.get(*u)).any(|u| touched(package_of(packages, &u.file))))
+        self.all
+            || seen.iter().any(|u| self.units.contains(*u))
+            || !self.packages.is_empty()
+                && (touched(own)
+                    || seen
+                        .iter()
+                        .filter_map(|u| graph.units.get(*u))
+                        .any(|u| touched(package_of(packages, &u.file))))
     }
 }
 
 /// What a change of `files` touched: where a file's text before it is known, what differs.
-fn changed(project: &Project, db: &Db, files: &BTreeSet<String>, owed: &BTreeSet<String>, packages: &[Package]) -> Changed {
+fn changed(
+    project: &Project,
+    db: &Db,
+    files: &BTreeSet<String>,
+    owed: &BTreeSet<String>,
+    packages: &[Package],
+) -> Changed {
     let before = crate::journal::originals();
     let mut out = Changed::default();
     for f in files {
@@ -501,7 +649,11 @@ fn changed(project: &Project, db: &Db, files: &BTreeSet<String>, owed: &BTreeSet
         };
         let nodes: Vec<&Node> = db.nodes.iter().filter(|n| &n.file == f).collect();
         let now = scan(&std::fs::read_to_string(project.root.join(f)).unwrap_or_default(), f, &nodes);
-        let old = if owed.contains(f) { None } else { before.get(&project.root.join(f)).and_then(|b| String::from_utf8(b.clone()?).ok()) };
+        let old = if owed.contains(f) {
+            None
+        } else {
+            before.get(&project.root.join(f)).and_then(|b| String::from_utf8(b.clone()?).ok())
+        };
         let old = old.map(|old| {
             let read = nodewise_core::rust::read_file(&old, f, &info.krate, &info.module, &project.rules);
             scan(&old, f, &read.nodes.iter().collect::<Vec<_>>())
@@ -515,11 +667,18 @@ fn changed(project: &Project, db: &Db, files: &BTreeSet<String>, owed: &BTreeSet
         out.units.extend(whole.then(|| loose_id(f)));
         // A module's `use` reaches those below it.
         if whole {
-            let below = |x: &&Node| x.krate == info.krate && (info.module.is_empty() || x.module.starts_with(&format!("{}::", info.module)));
+            let below = |x: &&Node| {
+                x.krate == info.krate
+                    && (info.module.is_empty() || x.module.starts_with(&format!("{}::", info.module)))
+            };
             out.units.extend(db.nodes.iter().filter(below).map(|n| n.id.clone()));
         }
         // An item gone, an `impl`, a `pub use`: what other names mean may have changed.
-        let wide = old.as_ref().is_none_or(|o| o.loose != now.loose || o.headers() != now.headers() || o.units.keys().any(|k| !now.units.contains_key(k)));
+        let wide = old.as_ref().is_none_or(|o| {
+            o.loose != now.loose
+                || o.headers() != now.headers()
+                || o.units.keys().any(|k| !now.units.contains_key(k))
+        });
         if wide && let Some(p) = package {
             out.packages.insert(p.dir.clone());
         }
@@ -545,7 +704,12 @@ impl<'a> Keys<'a> {
         let known: BTreeSet<&str> = db.files.iter().map(|f| f.path.as_str()).collect();
         let mut above: HashMap<&str, Vec<&str>> = HashMap::new();
         for f in &db.files {
-            let up = db.files.iter().filter(|o| o.krate == f.krate && (o.module.is_empty() || f.module == o.module || f.module.starts_with(&format!("{}::", o.module))));
+            let up = db.files.iter().filter(|o| {
+                o.krate == f.krate
+                    && (o.module.is_empty()
+                        || f.module == o.module
+                        || f.module.starts_with(&format!("{}::", o.module)))
+            });
             above.insert(&f.path, up.map(|o| o.path.as_str()).collect());
         }
         let around = db.files.iter().map(|f| (f.path.as_str(), graph.around(&f.path).0)).collect();
@@ -564,12 +728,17 @@ impl<'a> Keys<'a> {
         let mut whole = HashMap::new();
         for p in packages {
             let mut h = data(&project.root.join(&p.dir));
-            for f in db.files.iter().filter(|f| package_of(packages, &f.path).is_some_and(|x| x.dir == p.dir)) {
+            for f in db.files.iter().filter(|f| package_of(packages, &f.path).is_some_and(|x| x.dir == p.dir))
+            {
                 h.update(graph.around(&f.path).1.as_bytes());
             }
             whole.insert(p.dir.as_str(), h.finalize().to_hex().to_string());
         }
-        let outside = if packages.iter().any(|p| p.dir.is_empty()) { String::new() } else { data(&project.root).finalize().to_hex().to_string() };
+        let outside = if packages.iter().any(|p| p.dir.is_empty()) {
+            String::new()
+        } else {
+            data(&project.root).finalize().to_hex().to_string()
+        };
         Keys { graph, packages, env, above, around, whole, outside }
     }
 
@@ -599,7 +768,13 @@ impl<'a> Keys<'a> {
 /// The files under `dir` (from the project's root; empty: the root) that are no other package's
 /// (`packages`: their folders), as paths from the root, sorted; not those git ignores.
 fn data_files(project: &Project, dir: &str, packages: &[&str]) -> Vec<String> {
-    let theirs = |rel: &str| packages.iter().any(|p| p.len() > dir.len() && (dir.is_empty() || p.starts_with(&format!("{dir}/"))) && rel.starts_with(&format!("{p}/")));
+    let theirs = |rel: &str| {
+        packages.iter().any(|p| {
+            p.len() > dir.len()
+                && (dir.is_empty() || p.starts_with(&format!("{dir}/")))
+                && rel.starts_with(&format!("{p}/"))
+        })
+    };
     crate::work::files_under(project, dir).into_iter().filter(|f| !theirs(f)).collect()
 }
 
@@ -617,7 +792,14 @@ fn env_key(project: &Project) -> String {
     h.update(nodewise_core::builddir::compiler().as_bytes());
     h.update(serde_json::to_string(&project.rules.build).unwrap_or_default().as_bytes());
     h.update(serde_json::to_string(&project.rules.rust).unwrap_or_default().as_bytes());
-    for f in ["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".cargo/config.toml", ".cargo/config"] {
+    for f in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        ".cargo/config",
+    ] {
         h.update(content(&project.root.join(f)).as_bytes());
     }
     h.finalize().to_hex().to_string()
@@ -634,7 +816,17 @@ mod tests {
         for d in ["crates/a/src", "crates/a/tmp", "crates/a/data/out", "crates/b", "tmp"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&root).output().unwrap().status.success());
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
         git(&["init", "-q"]);
         let files = [
             (".gitignore", "tmp/\n"),
@@ -657,7 +849,16 @@ mod tests {
         }
         let p = Project::open(&root).unwrap();
         let packages = ["", "crates/a", "crates/b"];
-        assert_eq!(data_files(&p, "crates/a", &packages), ["crates/a/Cargo.toml", "crates/a/data/.gitignore", "crates/a/data/input.txt", "crates/a/fixture.json", "crates/a/src/lib.rs"]);
+        assert_eq!(
+            data_files(&p, "crates/a", &packages),
+            [
+                "crates/a/Cargo.toml",
+                "crates/a/data/.gitignore",
+                "crates/a/data/input.txt",
+                "crates/a/fixture.json",
+                "crates/a/src/lib.rs"
+            ]
+        );
         assert_eq!(data_files(&p, "", &packages), [".gitignore", "Cargo.toml", "notes.txt"]);
     }
 

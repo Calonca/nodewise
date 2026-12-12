@@ -12,11 +12,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use nodewise_contract::{BinOp, Cmp, Cond, Contract, Expr, Gen as G, Type, parse_contract, same_name};
 use serde::{Deserialize, Serialize};
 
+use crate::work::{self, Edit};
 use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Kind, Node};
 use nodewise_core::rustgen::{self, Gen, head_args, str_lit, strip_ref};
 use nodewise_core::value::{self, V, compare, literal, literal_with, parse_debug};
-use crate::work::{self, Edit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,7 +82,13 @@ pub struct Scope {
 }
 
 /// The retest scope: a body change checks that node; a contract change, its callers too.
-pub fn scope(db: &Db, records: &Records, asked: &[String], all: bool, reach: &dyn Fn(&str) -> String) -> Result<Scope> {
+pub fn scope(
+    db: &Db,
+    records: &Records,
+    asked: &[String],
+    all: bool,
+    reach: &dyn Fn(&str) -> String,
+) -> Result<Scope> {
     let mut why: BTreeMap<String, String> = BTreeMap::new();
     // A node with a contract of its own, or an override of a method that has one (it inherits it).
     let contracted = |n: &Node| {
@@ -116,7 +122,10 @@ pub fn scope(db: &Db, records: &Records, asked: &[String], all: bool, reach: &dy
         let c_fp = n.contract.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default();
         match records.get(&n.id) {
             None => {
-                why.insert(n.id.clone(), if asked.is_empty() { "never checked".into() } else { "asked".into() });
+                why.insert(
+                    n.id.clone(),
+                    if asked.is_empty() { "never checked".into() } else { "asked".into() },
+                );
                 contract_changed.push(n.id.clone());
             }
             Some(r) if r.contract != c_fp => {
@@ -145,7 +154,8 @@ pub fn scope(db: &Db, records: &Records, asked: &[String], all: bool, reach: &dy
         // Its overrides inherit the contract: they run again with it.
         if let Some(n) = db.node(&id) {
             for o in db.overrides_of(n) {
-                why.entry(o.id.clone()).or_insert_with(|| format!("overrides {short}, whose contract changed"));
+                why.entry(o.id.clone())
+                    .or_insert_with(|| format!("overrides {short}, whose contract changed"));
             }
         }
         for c in db.callers_transitive(&id) {
@@ -188,7 +198,10 @@ struct Planner<'g, 'a> {
 impl Planner<'_, '_> {
     fn has_node(&self, e: &Expr) -> bool {
         match e {
-            Expr::Name { name } => !self.g.vars.contains_key(name) && self.g.resolve_call(name).is_some_and(|n| n.kind == Kind::Constant),
+            Expr::Name { name } => {
+                !self.g.vars.contains_key(name)
+                    && self.g.resolve_call(name).is_some_and(|n| n.kind == Kind::Constant)
+            }
             Expr::Call { name, args } => {
                 if name == "error" && !args.is_empty() {
                     return args.iter().any(|a| self.has_node(a));
@@ -230,14 +243,20 @@ impl Planner<'_, '_> {
             Expr::Binary { op, left, right } => {
                 Plan::Bin(*op, Box::new(self.plan(left, want)?), Box::new(self.plan(right, want)?))
             }
-            Expr::Call { name, args } if (name == "abs" || name == "len") && args.len() == 1 && !self.g.named_here(name) => {
+            Expr::Call { name, args }
+                if (name == "abs" || name == "len") && args.len() == 1 && !self.g.named_here(name) =>
+            {
                 let p = Box::new(self.plan(&args[0], None)?);
                 if name == "abs" { Plan::Abs(p) } else { Plan::Len(p) }
             }
             e if !self.has_node(e) && !self.has_var(e) => {
                 Plan::Lit(literal(e).ok_or_else(|| anyhow!("`{e}` is not a value"))?)
             }
-            e @ (Expr::List { .. } | Expr::Tuple { .. } | Expr::Call { .. } | Expr::Record { .. }) if !self.has_node(e) => Plan::Val(e.clone()),
+            e @ (Expr::List { .. } | Expr::Tuple { .. } | Expr::Call { .. } | Expr::Record { .. })
+                if !self.has_node(e) =>
+            {
+                Plan::Val(e.clone())
+            }
             e => {
                 let (code, ty) = match self.g.expr(e, want) {
                     Ok(x) => x,
@@ -255,11 +274,17 @@ impl Planner<'_, '_> {
     /// A variant call whose payload holds only values and variables (`call(f, number(2))`).
     fn variant_value(&self, e: &Expr) -> bool {
         match e {
-            Expr::Name { .. } | Expr::Number { .. } | Expr::Text { .. } | Expr::Bool { .. } | Expr::None => true,
+            Expr::Name { .. } | Expr::Number { .. } | Expr::Text { .. } | Expr::Bool { .. } | Expr::None => {
+                true
+            }
             Expr::Neg { of } => self.variant_value(of),
             Expr::List { items } => items.iter().all(|i| self.variant_value(i)),
             Expr::Call { name, args } => {
-                self.g.db.nodes.iter().any(|n| n.kind == Kind::Type && n.members.iter().any(|(m, _)| same_name(m, name)))
+                self.g
+                    .db
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == Kind::Type && n.members.iter().any(|(m, _)| same_name(m, name)))
                     && args.iter().all(|a| self.variant_value(a))
             }
             _ => false,
@@ -280,7 +305,11 @@ impl Planner<'_, '_> {
     fn variant_named(&self, e: &Expr) -> bool {
         match e {
             Expr::Call { name, args } => {
-                self.g.db.nodes.iter().any(|n| n.kind == Kind::Type && n.members.iter().any(|(m, _)| same_name(m, name)))
+                self.g
+                    .db
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == Kind::Type && n.members.iter().any(|(m, _)| same_name(m, name)))
                     && args.iter().all(|a| !self.has_node(a) || self.variant_named(a))
             }
             Expr::Name { .. } => true,
@@ -290,7 +319,9 @@ impl Planner<'_, '_> {
 
     fn cond(&mut self, c: &Cond) -> Result<CondPlan> {
         Ok(match c {
-            Cond::Compare { left, cmp, right } => CondPlan::Compare(self.plan(left, None)?, *cmp, self.plan(right, None)?),
+            Cond::Compare { left, cmp, right } => {
+                CondPlan::Compare(self.plan(left, None)?, *cmp, self.plan(right, None)?)
+            }
             Cond::IsError { of, error } => CondPlan::IsError(self.plan(of, None)?, error.clone()),
             Cond::IsOk { of } => CondPlan::IsOk(self.plan(of, None)?),
         })
@@ -302,7 +333,9 @@ fn eval(p: &Plan, out: &[String], vars: &BTreeMap<String, V>) -> Result<V, Strin
     Ok(match p {
         Plan::Lit(v) => v.clone(),
         Plan::Var(n) => vars.get(n).cloned().ok_or_else(|| format!("no value for `{n}`"))?,
-        Plan::Val(e) => literal_with(e, &|n| vars.get(n).cloned()).ok_or_else(|| format!("`{e}` is not a value"))?,
+        Plan::Val(e) => {
+            literal_with(e, &|n| vars.get(n).cloned()).ok_or_else(|| format!("`{e}` is not a value"))?
+        }
         Plan::Rust(i) => {
             let s = out.get(*i).ok_or("the generated code printed nothing")?;
             if let Some(msg) = s.strip_prefix("\u{1}PANIC ") {
@@ -407,7 +440,8 @@ fn default_gen(t: &Type) -> Option<G> {
 fn sample(g: &G, rng: &mut Rng, i: usize, gener: &Gen) -> Result<(V, String, String)> {
     Ok(match g {
         G::Number { lo, hi } => {
-            let fixed: Vec<f64> = [0.0, 1.0, -1.0, 0.5, *lo, *hi].into_iter().filter(|x| x >= lo && x <= hi).collect();
+            let fixed: Vec<f64> =
+                [0.0, 1.0, -1.0, 0.5, *lo, *hi].into_iter().filter(|x| x >= lo && x <= hi).collect();
             let x = if i < fixed.len() {
                 fixed[i]
             } else {
@@ -437,7 +471,11 @@ fn sample(g: &G, rng: &mut Rng, i: usize, gener: &Gen) -> Result<(V, String, Str
             let (code, ty) = gener.expr(e, None)?;
             let v = literal(e).ok_or_else(|| anyhow!("one_of takes values, `{e}` is not one"))?;
             let ty = ty.unwrap_or("f64".into());
-            let ty = if strip_ref(&ty) == "str" { return Ok((v, format!("String::from({code})"), "String".into())) } else { ty };
+            let ty = if strip_ref(&ty) == "str" {
+                return Ok((v, format!("String::from({code})"), "String".into()));
+            } else {
+                ty
+            };
             (v, code, ty)
         }
         G::List { of, max } => {
@@ -515,7 +553,14 @@ fn show_code(code: &str, ty: Option<&str>, depth: usize) -> String {
     }
 }
 
-fn build_checks(project: &Project, db: &Db, n: &Node, c: &Contract, out: &mut Vec<Built>, done: &mut Vec<CheckResult>) {
+fn build_checks(
+    project: &Project,
+    db: &Db,
+    n: &Node,
+    c: &Contract,
+    out: &mut Vec<Built>,
+    done: &mut Vec<CheckResult>,
+) {
     let rules = &project.rules;
     for ex in &c.examples {
         let check = format!("example {}", ex.line);
@@ -527,7 +572,13 @@ fn build_checks(project: &Project, db: &Db, n: &Node, c: &Contract, out: &mut Ve
             let expected = p.expected(&ex.expected)?;
             let id = format!("{}|{check}", n.id);
             let code = format!("__nodewise_run({}, &|| vec![{}]);", str_lit(&id), leaves_code(&p.codes));
-            Ok(Built { node: n.id.clone(), check: check.clone(), text: text.clone(), code, body: Body::Example { call, cmp: ex.cmp, expected } })
+            Ok(Built {
+                node: n.id.clone(),
+                check: check.clone(),
+                text: text.clone(),
+                code,
+                body: Body::Example { call, cmp: ex.cmp, expected },
+            })
         })();
         match built {
             Ok(b) => out.push(b),
@@ -535,7 +586,8 @@ fn build_checks(project: &Project, db: &Db, n: &Node, c: &Contract, out: &mut Ve
         }
     }
     // A node with no body yet: its stand-in answers its examples only, so its rules wait.
-    let no_body = std::fs::read_to_string(project.root.join(&n.file)).is_ok_and(|src| crate::standin::has_no_body(&src, n));
+    let no_body = std::fs::read_to_string(project.root.join(&n.file))
+        .is_ok_and(|src| crate::standin::has_no_body(&src, n));
     if no_body {
         if !c.rules.is_empty() {
             done.push(CheckResult {
@@ -576,14 +628,21 @@ fn build_checks(project: &Project, db: &Db, n: &Node, c: &Contract, out: &mut Ve
                 let declared = c.gens.iter().find(|d| d.var == name).map(|d| d.generator.clone());
                 let from_type = c.ins.iter().find(|p| p.name == name).and_then(|p| default_gen(&p.ty));
                 let is_thing = g.resolve_call(&name).is_some()
-                    || db.nodes.iter().any(|t| t.kind == Kind::Type && t.members.iter().any(|(m, _)| same_name(m, &name)));
+                    || db
+                        .nodes
+                        .iter()
+                        .any(|t| t.kind == Kind::Type && t.members.iter().any(|(m, _)| same_name(m, &name)));
                 match declared.or(from_type) {
                     Some(gener) => gens.push((name, gener)),
-                    None if !is_thing && name.len() <= 2 => gens.push((name, G::Number { lo: -1000.0, hi: 1000.0 })),
+                    None if !is_thing && name.len() <= 2 => {
+                        gens.push((name, G::Number { lo: -1000.0, hi: 1000.0 }))
+                    }
                     None => {}
                 }
             }
-            let mut rng = Rng(project.rules.checks.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (ri as u64 + 1) ^ fp_seed(&n.id));
+            let mut rng = Rng(project.rules.checks.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (ri as u64 + 1)
+                ^ fp_seed(&n.id));
             for (name, gener) in &gens {
                 let (_, _, ty) = sample(gener, &mut Rng(3), 9, &g)?;
                 g.vars.insert(name.clone(), ty);
@@ -607,7 +666,10 @@ fn build_checks(project: &Project, db: &Db, n: &Node, c: &Contract, out: &mut Ve
                     vars.insert(name.clone(), v);
                     codes.push(code);
                 }
-                let refused = when.iter().filter(|w| !cond_needs_rust(w)).any(|w| eval_cond(w, &[], &vars) == Ok(false));
+                let refused = when
+                    .iter()
+                    .filter(|w| !cond_needs_rust(w))
+                    .any(|w| eval_cond(w, &[], &vars) == Ok(false));
                 if refused {
                     continue;
                 }
@@ -632,7 +694,13 @@ fn build_checks(project: &Project, db: &Db, n: &Node, c: &Contract, out: &mut Ve
                     str_lit(&id)
                 )
             };
-            Ok(Built { node: n.id.clone(), check: check.clone(), text: text.clone(), code, body: Body::Rule { left, cmp: r.cmp, right, when, cases } })
+            Ok(Built {
+                node: n.id.clone(),
+                check: check.clone(),
+                text: text.clone(),
+                code,
+                body: Body::Rule { left, cmp: r.cmp, right, when, cases },
+            })
         })();
         match built {
             Ok(b) => out.push(b),
@@ -645,7 +713,13 @@ fn build_checks(project: &Project, db: &Db, n: &Node, c: &Contract, out: &mut Ve
 /// `self` in them is a value of the implementer (`{}`: a type with no fields; one with fields cannot
 /// be made here and is said so). An override's checks carry its own id (a change to it runs them for
 /// it alone); a type that takes the default carries the base's id.
-fn inherited_checks(project: &Project, db: &Db, base: &Node, out: &mut Vec<Built>, done: &mut Vec<CheckResult>) {
+fn inherited_checks(
+    project: &Project,
+    db: &Db,
+    base: &Node,
+    out: &mut Vec<Built>,
+    done: &mut Vec<CheckResult>,
+) {
     let Some(cref) = &base.contract else { return };
     let short = base.name.rsplit('.').next().unwrap_or(&base.name).to_string();
     let Some(owner) = base.owner.clone() else { return };
@@ -656,7 +730,9 @@ fn inherited_checks(project: &Project, db: &Db, base: &Node, out: &mut Vec<Built
         kinds.insert(o.owner.clone().unwrap_or_default(), Some(*o));
     }
     if !db.js && base.body.end_byte > base.body.start_byte {
-        for x in db.nodes.iter().filter(|x| x.trait_impl.as_deref().map(crate::rust::base_type).as_deref() == Some(owner.as_str())) {
+        for x in db.nodes.iter().filter(|x| {
+            x.trait_impl.as_deref().map(crate::rust::base_type).as_deref() == Some(owner.as_str())
+        }) {
             if let Some(t) = &x.owner {
                 kinds.entry(t.clone()).or_insert(None);
             }
@@ -686,7 +762,8 @@ fn inherited_checks(project: &Project, db: &Db, base: &Node, out: &mut Vec<Built
                 while let Some(i) = rest.find("self") {
                     let before = rest[..i].chars().next_back();
                     let after = rest[i + 4..].chars().next();
-                    let word = !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    let word = !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                        && !after.is_some_and(|c| c.is_alphanumeric() || c == '_');
                     s.push_str(&rest[..i]);
                     s.push_str(if word { "{}" } else { "self" });
                     rest = &rest[i + 4..];
@@ -761,15 +838,20 @@ fn fits(t: &Type, rust: &str, db: &Db, wrappers: &[&str]) -> Result<(), String> 
     // std's Result aliases: `fmt::Result` is `Result<(), fmt::Error>`, `io::Result<T>` is
     // `Result<T, io::Error>`.
     let alias = match head_args(r) {
-        (h, a) if (h == "fmt::Result" || h == "std::fmt::Result") && a.is_empty() => Some("Result<(), fmt::Error>".to_string()),
-        (h, a) if (h == "io::Result" || h == "std::io::Result") && a.len() == 1 => Some(format!("Result<{}, io::Error>", a[0])),
+        (h, a) if (h == "fmt::Result" || h == "std::fmt::Result") && a.is_empty() => {
+            Some("Result<(), fmt::Error>".to_string())
+        }
+        (h, a) if (h == "io::Result" || h == "std::io::Result") && a.len() == 1 => {
+            Some(format!("Result<{}, io::Error>", a[0]))
+        }
         _ => None,
     };
     if let Some(a) = alias {
         return fits(t, &a, db, wrappers);
     }
     // A type alias of the project (`type Spanned = (Token, usize)`) is what it stands for.
-    if let Some(rhs) = db.nodes.iter().find(|n| n.kind == Kind::Type && n.name == head_args(r).0).and_then(alias_of)
+    if let Some(rhs) =
+        db.nodes.iter().find(|n| n.kind == Kind::Type && n.name == head_args(r).0).and_then(alias_of)
         && !matches!(t, Type::Named { name } if same_name(name, &head_args(r).0))
     {
         return fits(t, &rhs, db, wrappers);
@@ -812,7 +894,11 @@ fn fits(t: &Type, rust: &str, db: &Db, wrappers: &[&str]) -> Result<(), String> 
             let inner = if h == "Box" && !a.is_empty() { head_args(&a[0]).0 } else { h.clone() };
             // `fmt::Formatter` is the type `Formatter`.
             let inner = inner.rsplit("::").next().unwrap_or(&inner).to_string();
-            same_name(&inner, name) || db.nodes.iter().any(|n| n.kind == Kind::Type && n.name == inner && same_name(&n.name, name))
+            same_name(&inner, name)
+                || db
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == Kind::Type && n.name == inner && same_name(&n.name, name))
         }
         Type::Tuple { of } => match r.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
             Some(inner) => {
@@ -828,8 +914,11 @@ fn fits(t: &Type, rust: &str, db: &Db, wrappers: &[&str]) -> Result<(), String> 
             None => false,
         },
         Type::Record { fields } => {
-            let plain = rustgen::is_int(r) || rustgen::is_float(r) || matches!(r, "bool" | "str" | "String" | "char" | "()");
-            let seq = r.starts_with('(') || r.starts_with('[') || matches!(h.as_str(), "Vec" | "Option" | "Result");
+            let plain = rustgen::is_int(r)
+                || rustgen::is_float(r)
+                || matches!(r, "bool" | "str" | "String" | "char" | "()");
+            let seq =
+                r.starts_with('(') || r.starts_with('[') || matches!(h.as_str(), "Vec" | "Option" | "Result");
             match db.nodes.iter().find(|n| n.kind == Kind::Type && n.name == h) {
                 // A struct of the project: every field of the record is one of its fields.
                 Some(st) if alias_of(st).is_none() => {
@@ -848,8 +937,11 @@ fn fits(t: &Type, rust: &str, db: &Db, wrappers: &[&str]) -> Result<(), String> 
             }
         }
         Type::Enum { variants } => {
-            let plain = rustgen::is_int(r) || rustgen::is_float(r) || matches!(r, "bool" | "str" | "String" | "char" | "()");
-            let seq = r.starts_with('(') || r.starts_with('[') || matches!(h.as_str(), "Vec" | "Option" | "Result");
+            let plain = rustgen::is_int(r)
+                || rustgen::is_float(r)
+                || matches!(r, "bool" | "str" | "String" | "char" | "()");
+            let seq =
+                r.starts_with('(') || r.starts_with('[') || matches!(h.as_str(), "Vec" | "Option" | "Result");
             match db.nodes.iter().find(|n| n.kind == Kind::Type && n.name == h) {
                 Some(et) if alias_of(et).is_none() => {
                     for v in variants {
@@ -883,7 +975,9 @@ fn fits(t: &Type, rust: &str, db: &Db, wrappers: &[&str]) -> Result<(), String> 
             let oks: Vec<&Type> = of.iter().filter(|t| !matches!(t, Type::Error { .. })).collect();
             if !errs.is_empty() {
                 if h != "Result" || a.len() != 2 {
-                    return Err(format!("the contract says it can fail, the code returns `{rust}`, not a Result with two types"));
+                    return Err(format!(
+                        "the contract says it can fail, the code returns `{rust}`, not a Result with two types"
+                    ));
                 }
                 for e in errs {
                     fits(e, &a[1], db, wrappers)?;
@@ -916,7 +1010,11 @@ pub fn rust_type(t: &str) -> Type {
         ("Vec" | "VecDeque", [x]) => Type::List { of: Box::new(rust_type(x)) },
         ("Option", [x]) => Type::Option { of: Box::new(rust_type(x)) },
         ("Box", [x]) => rust_type(x),
-        _ if r.starts_with('[') => Type::List { of: Box::new(rust_type(r.trim_start_matches('[').split(';').next().unwrap_or("").trim_end_matches(']'))) },
+        _ if r.starts_with('[') => Type::List {
+            of: Box::new(rust_type(
+                r.trim_start_matches('[').split(';').next().unwrap_or("").trim_end_matches(']'),
+            )),
+        },
         _ if r.starts_with('(') && r.ends_with(')') && r.len() > 2 => {
             Type::Tuple { of: rustgen::split_top(&r[1..r.len() - 1]).iter().map(|x| rust_type(x)).collect() }
         }
@@ -932,7 +1030,11 @@ pub fn derive(c: &mut Contract, n: &Node) {
             .iter()
             .map(|p| nodewise_contract::Param {
                 name: p.name.clone(),
-                ty: if p.name == "self" { Type::Named { name: n.owner.clone().unwrap_or_default() } } else { rust_type(&p.ty) },
+                ty: if p.name == "self" {
+                    Type::Named { name: n.owner.clone().unwrap_or_default() }
+                } else {
+                    rust_type(&p.ty)
+                },
             })
             .collect();
     }
@@ -974,21 +1076,27 @@ fn shape_check(n: &Node, c: &Contract, db: &Db, wrappers: &[&str]) -> CheckResul
                     ));
                 } else {
                     for (ci, p) in c.ins.iter().zip(&params) {
-                        let rt = if p.name == "self" { n.owner.clone().unwrap_or_default() } else { p.ty.clone() };
+                        let rt =
+                            if p.name == "self" { n.owner.clone().unwrap_or_default() } else { p.ty.clone() };
                         if let Err(e) = fits(&ci.ty, &rt, db, wrappers) {
                             problems.push(format!("input `{}`: {e}", ci.name));
                         }
                     }
                 }
             }
-            let ret = n.returns.clone().map(|r| rustgen::replace_word(&r, "Self", n.owner.as_deref().unwrap_or("Self")));
+            let ret = n
+                .returns
+                .clone()
+                .map(|r| rustgen::replace_word(&r, "Self", n.owner.as_deref().unwrap_or("Self")));
             if n.kind != Kind::Component {
                 match (&c.out, ret.as_deref()) {
                     (None, None) => {}
                     (None, Some(r)) if r.trim() == "()" => {}
                     // No `out` line: the output is the code's.
                     (None, Some(_)) => {}
-                    (Some(t), None) if *t != Type::None => problems.push(format!("`out {t}`, the code returns nothing")),
+                    (Some(t), None) if *t != Type::None => {
+                        problems.push(format!("`out {t}`, the code returns nothing"))
+                    }
                     (Some(t), Some(r)) => {
                         if let Err(e) = fits(t, r, db, wrappers) {
                             problems.push(format!("output: {e}"));
@@ -1000,14 +1108,18 @@ fn shape_check(n: &Node, c: &Contract, db: &Db, wrappers: &[&str]) -> CheckResul
         }
         Kind::Type => {
             let alias = alias_of(n);
-            if let (Some(decl), Some(rhs)) = (c.types.iter().find(|d| same_name(&d.name, &n.name)), alias.as_deref()) {
+            if let (Some(decl), Some(rhs)) =
+                (c.types.iter().find(|d| same_name(&d.name, &n.name)), alias.as_deref())
+            {
                 if let Err(e) = fits(&decl.ty, rhs, db, wrappers) {
                     problems.push(format!("type {}: {e}", n.name));
                 }
             } else if let Some(decl) = c.types.iter().find(|d| same_name(&d.name, &n.name)) {
                 let have: Vec<&str> = n.members.iter().map(|m| m.0.as_str()).collect();
                 let declared: Vec<String> = match &decl.ty {
-                    Type::Enum { variants } | Type::Error { variants } => variants.iter().map(|v| v.name.clone()).collect(),
+                    Type::Enum { variants } | Type::Error { variants } => {
+                        variants.iter().map(|v| v.name.clone()).collect()
+                    }
                     Type::Record { fields } => fields.iter().map(|f| f.0.clone()).collect(),
                     _ => vec![],
                 };
@@ -1020,7 +1132,8 @@ fn shape_check(n: &Node, c: &Contract, db: &Db, wrappers: &[&str]) -> CheckResul
                 if public_members {
                     for h in &have {
                         if !declared.iter().any(|d| same_name(h, d)) {
-                            problems.push(format!("`{}` is in the code, not in the contract", value::snake(h)));
+                            problems
+                                .push(format!("`{}` is in the code, not in the contract", value::snake(h)));
                         }
                     }
                 }
@@ -1103,7 +1216,12 @@ pub fn run(project: &Project, db: &Db, nodes: &[String]) -> Result<Vec<CheckResu
 }
 
 /// `run`, with options; also returns the printed lines that start with `keep_lines_with`.
-pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) -> Result<(Vec<CheckResult>, Vec<String>)> {
+pub fn run_with(
+    project: &Project,
+    db: &Db,
+    nodes: &[String],
+    opts: &RunOpts,
+) -> Result<(Vec<CheckResult>, Vec<String>)> {
     let mut kept: Vec<String> = vec![];
     let mut results: Vec<CheckResult> = vec![];
     let mut built: Vec<Built> = vec![];
@@ -1112,10 +1230,17 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
     // the nodes asked for (`NODEWISE_NODES`): the file, and so the test program, stays the same whichever
     // nodes are checked, and a program built for these sources is kept and run again.
     let wanted: BTreeSet<String> = nodes.iter().cloned().collect();
-    let pkgs: BTreeSet<String> = nodes.iter().filter_map(|id| db.node(id)).filter_map(|n| work::package_of(project, &n.file).ok().map(|p| p.0)).collect();
+    let pkgs: BTreeSet<String> = nodes
+        .iter()
+        .filter_map(|id| db.node(id))
+        .filter_map(|n| work::package_of(project, &n.file).ok().map(|p| p.0))
+        .collect();
     let mut universe: Vec<String> = nodes.to_vec();
     for n in &db.nodes {
-        if n.contract.is_some() && !wanted.contains(&n.id) && work::package_of(project, &n.file).is_ok_and(|p| pkgs.contains(&p.0)) {
+        if n.contract.is_some()
+            && !wanted.contains(&n.id)
+            && work::package_of(project, &n.file).is_ok_and(|p| pkgs.contains(&p.0))
+        {
             universe.push(n.id.clone());
         }
     }
@@ -1145,7 +1270,11 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
         results.push(shape_check(n, &c, db, &wrappers));
         // A method others override or inherit: its contract runs for each of them too. A trait's
         // method runs only through its implementers (a trait has no value of its own).
-        let trait_method = !db.js && n.kind == Kind::Method && db.nodes.iter().any(|t| Some(&t.name) == n.owner.as_ref() && t.kind == Kind::Type && t.signature.contains("trait "));
+        let trait_method = !db.js
+            && n.kind == Kind::Method
+            && db.nodes.iter().any(|t| {
+                Some(&t.name) == n.owner.as_ref() && t.kind == Kind::Type && t.signature.contains("trait ")
+            });
         if n.kind == Kind::Method {
             inherited_checks(project, db, n, &mut built, &mut results);
         }
@@ -1171,27 +1300,51 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
     for id in &opts.standins {
         let n = db.node(id).ok_or_else(|| anyhow!("no node {id}"))?;
         if !edits.iter().any(|e| e.file == n.file && e.start == n.body.start_byte) {
-            edits.push(Edit { file: n.file.clone(), start: n.body.start_byte, end: n.body.end_byte, text: crate::standin::body(db, project, n) });
+            edits.push(Edit {
+                file: n.file.clone(),
+                start: n.body.start_byte,
+                end: n.body.end_byte,
+                text: crate::standin::body(db, project, n),
+            });
         }
     }
     edits.extend(opts.extra_edits.iter().cloned());
     for ((pkg, dir, lib, _krate), mut checks) in by_pkg {
         let root_file = format!("{dir}/src/{}", if lib { "lib.rs" } else { "main.rs" });
-        let root_len = std::fs::metadata(project.root.join(&root_file)).with_context(|| format!("reading {root_file}"))?.len() as usize;
+        let root_len = std::fs::metadata(project.root.join(&root_file))
+            .with_context(|| format!("reading {root_file}"))?
+            .len() as usize;
         let mut my_edits = edits.clone();
-        my_edits.push(Edit { file: root_file.clone(), start: root_len, end: root_len, text: "\n#[cfg(test)]\nmod __nodewise_checks;\n".into() });
+        my_edits.push(Edit {
+            file: root_file.clone(),
+            start: root_len,
+            end: root_len,
+            text: "\n#[cfg(test)]\nmod __nodewise_checks;\n".into(),
+        });
         let gen_file = format!("{dir}/src/__nodewise_checks.rs");
         for round in 0..5 {
             // The file, and which lines hold which check.
-            let mut text = String::from("// Generated by nodewise from the contracts. Not committed; rewritten on every `nodewise check`.\n#![allow(unused, clippy::all, non_snake_case, unused_parens)]\n");
+            let mut text = String::from(
+                "// Generated by nodewise from the contracts. Not committed; rewritten on every `nodewise check`.\n#![allow(unused, clippy::all, non_snake_case, unused_parens)]\n",
+            );
             for l in &project.rules.rust.test_prelude {
                 text.push_str(l);
                 text.push('\n');
             }
             text.push_str(RUNTIME);
             // The crate's traits in scope (as `_`), so a method of one is called as `x.m()`.
-            for t in db.nodes.iter().filter(|t| t.krate == _krate && t.kind == Kind::Type && t.signature.contains("trait ") && (t.public || t.module.is_empty()) && !nodewise_core::rust::is_integration_test(&t.file, &t.module)) {
-                let path = if t.module.is_empty() { format!("crate::{}", t.name) } else { format!("crate::{}::{}", t.module, t.name) };
+            for t in db.nodes.iter().filter(|t| {
+                t.krate == _krate
+                    && t.kind == Kind::Type
+                    && t.signature.contains("trait ")
+                    && (t.public || t.module.is_empty())
+                    && !nodewise_core::rust::is_integration_test(&t.file, &t.module)
+            }) {
+                let path = if t.module.is_empty() {
+                    format!("crate::{}", t.name)
+                } else {
+                    format!("crate::{}::{}", t.module, t.name)
+                };
                 text.push_str(&format!("#[allow(unused_imports)]\nuse {path} as _;\n"));
             }
             // One function per node; `run` calls those `NODEWISE_NODES` names (all when unset).
@@ -1234,7 +1387,11 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                 args.push("--lib");
             }
             // (`cargo test` with no target option builds what `--tests` does.)
-            let features = crate::modules::feature_args(project, &pkg, &[if lib { "--lib" } else { "--tests" }.to_string()]);
+            let features = crate::modules::feature_args(
+                project,
+                &pkg,
+                &[if lib { "--lib" } else { "--tests" }.to_string()],
+            );
             args.extend(features.iter().map(String::as_str));
             args.push("--no-run");
             let kind = format!("check-{pkg}");
@@ -1243,24 +1400,38 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
             let key = {
                 let mut h = blake3::Hasher::new();
                 h.update(w.hash.as_bytes());
-                h.update(crate::work::rootless(project, &format!("{args:?}{:?}{root_file}{}", w.env, nodewise_core::builddir::compiler())).as_bytes());
+                h.update(
+                    crate::work::rootless(
+                        project,
+                        &format!("{args:?}{:?}{root_file}{}", w.env, nodewise_core::builddir::compiler()),
+                    )
+                    .as_bytes(),
+                );
                 h.finalize().to_hex()[..32].to_string()
             };
             let cached = bin_cache(project).join(format!("{pkg}-{key}"));
             let (build_stdout, build_ms) = if cached.is_file() {
-                            crate::checking::kept_program(&format!("the test program of {pkg}"));
-                let _ = std::fs::File::options().append(true).open(&cached).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                crate::checking::kept_program(&format!("the test program of {pkg}"));
+                let _ = std::fs::File::options()
+                    .append(true)
+                    .open(&cached)
+                    .and_then(|f| f.set_modified(std::time::SystemTime::now()));
                 (String::new(), 0.0)
             } else {
                 crate::checking::built_program(&format!("the test program of {pkg}"));
-                let (mut out, mut ms, _) = work::run_queued(project, "build checks", !work::is_warm(project, &kind), |big| work::cargo(&w, &args, big))?;
+                let (mut out, mut ms, _) =
+                    work::run_queued(project, "build checks", !work::is_warm(project, &kind), |big| {
+                        work::cargo(&w, &args, big)
+                    })?;
                 // A unit that no longer fits those it was built with (units mixed between build
                 // folders, or some deleted): rustc says it cannot find the crate. Its units are built
                 // again, once.
                 if !out.status.success() {
                     let missing = work::missing_crates(&String::from_utf8_lossy(&out.stdout));
                     if !missing.is_empty() && work::forget_units(&w, &missing) > 0 {
-                        let (again, more, _) = work::run_queued(project, "build checks", true, |big| work::cargo(&w, &args, big))?;
+                        let (again, more, _) = work::run_queued(project, "build checks", true, |big| {
+                            work::cargo(&w, &args, big)
+                        })?;
                         out = again;
                         ms += more;
                     }
@@ -1270,7 +1441,11 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                     .lines()
                     .filter(|l| l.starts_with('{'))
                     .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                    .filter(|v| v["reason"] == "compiler-artifact" && v["profile"]["test"] == true && v["target"]["src_path"].as_str().is_some_and(|p| p.ends_with(&root_file)))
+                    .filter(|v| {
+                        v["reason"] == "compiler-artifact"
+                            && v["profile"]["test"] == true
+                            && v["target"]["src_path"].as_str().is_some_and(|p| p.ends_with(&root_file))
+                    })
                     .find_map(|v| v["executable"].as_str().map(std::path::PathBuf::from));
                 if let Some(exe) = exe.filter(|_| out.status.success()) {
                     std::fs::create_dir_all(bin_cache(project))?;
@@ -1283,8 +1458,10 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                     prune_bin_cache(project);
                 } else if work::read_cargo_output(&text).0.is_empty() {
                     let err = format!("{text}\n{}", String::from_utf8_lossy(&out.stderr));
-                    let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('{')).collect();
-                    let tail: Vec<&str> = lines.iter().rev().take(15).copied().collect::<Vec<_>>().into_iter().rev().collect();
+                    let lines: Vec<&str> =
+                        err.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('{')).collect();
+                    let tail: Vec<&str> =
+                        lines.iter().rev().take(15).copied().collect::<Vec<_>>().into_iter().rev().collect();
                     bail!("the checks did not build ({}):\n{}", out.status, tail.join("\n"));
                 }
                 (text, ms)
@@ -1294,14 +1471,27 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                 let mut cmd = std::process::Command::new(&cached);
                 cmd.args(["__nodewise_checks::run", "--exact", "--nocapture", "--test-threads=1"])
                     .current_dir(w.dir.join(&dir))
-                    .env("NODEWISE_NODES", checks.iter().filter(|c| wanted.contains(&c.node)).map(|c| c.node.as_str()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("\n"));
+                    .env(
+                        "NODEWISE_NODES",
+                        checks
+                            .iter()
+                            .filter(|c| wanted.contains(&c.node))
+                            .map(|c| c.node.as_str())
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
                 for (k, v) in &w.env {
                     cmd.env(k, v);
                     if k == "LIBRARY_PATH" {
                         cmd.env("LD_LIBRARY_PATH", v);
                     }
                 }
-                Some(crate::timing::part("checks", || cmd.output()).with_context(|| format!("running {}", cached.display()))?)
+                Some(
+                    crate::timing::part("checks", || cmd.output())
+                        .with_context(|| format!("running {}", cached.display()))?,
+                )
             } else {
                 None
             };
@@ -1314,9 +1504,11 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
             // others it uses may hold errors too: a build that keeps going tells them.
             let own = if dir.is_empty() { "src/".to_string() } else { format!("{dir}/") };
             if errors.iter().any(|e| !e.file.trim_start_matches("./").starts_with(&own)) {
-                let mut all: Vec<&str> = args.iter().copied().filter(|a| *a != "test" && *a != "--no-run").collect();
+                let mut all: Vec<&str> =
+                    args.iter().copied().filter(|a| *a != "test" && *a != "--no-run").collect();
                 all.splice(0..0, ["build", "--keep-going"]);
-                let (o, _, _) = work::run_queued(project, "build checks", false, |big| work::cargo(&w, &all, big))?;
+                let (o, _, _) =
+                    work::run_queued(project, "build checks", false, |big| work::cargo(&w, &all, big))?;
                 for e in work::read_cargo_output(&String::from_utf8_lossy(&o.stdout)).0 {
                     if !errors.iter().any(|x| x.rendered == e.rendered) {
                         errors.push(e);
@@ -1324,7 +1516,8 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                 }
             }
             if !errors.is_empty() {
-                let in_gen: Vec<&work::CompileError> = errors.iter().filter(|e| e.file.ends_with("__nodewise_checks.rs")).collect();
+                let in_gen: Vec<&work::CompileError> =
+                    errors.iter().filter(|e| e.file.ends_with("__nodewise_checks.rs")).collect();
                 if in_gen.len() < errors.len() {
                     // The project itself does not build (a caller that no longer fits a changed
                     // signature): a failed `build` check on each node holding an error, and the
@@ -1335,7 +1528,13 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                         let holder = db
                             .nodes
                             .iter()
-                            .filter(|n| (n.file == file || file.ends_with(&format!("/{}", n.file)) || n.file.ends_with(file)) && n.span.start_line <= e.line && e.line <= n.span.end_line)
+                            .filter(|n| {
+                                (n.file == file
+                                    || file.ends_with(&format!("/{}", n.file))
+                                    || n.file.ends_with(file))
+                                    && n.span.start_line <= e.line
+                                    && e.line <= n.span.end_line
+                            })
                             .min_by_key(|n| n.span.end_line - n.span.start_line);
                         let key = holder.map(|n| n.id.clone()).unwrap_or_else(|| checks[0].node.clone());
                         let full = e.rendered.trim_end().to_string();
@@ -1343,16 +1542,36 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                     }
                     for (id, errs) in &blamed {
                         // Said for another package that uses the same crate.
-                        if results.iter().any(|r| &r.node == id && r.check == "build" && r.message.as_deref().is_some_and(|m| errs.iter().all(|e| m.contains(e.as_str())))) {
+                        if results.iter().any(|r| {
+                            &r.node == id
+                                && r.check == "build"
+                                && r.message
+                                    .as_deref()
+                                    .is_some_and(|m| errs.iter().all(|e| m.contains(e.as_str())))
+                        }) {
                             continue;
                         }
-                        let mut r = broken(db.node(id).unwrap(), "build", "the node compiles", format!("it does not compile:\n{}", errs.join("\n")));
+                        let mut r = broken(
+                            db.node(id).unwrap(),
+                            "build",
+                            "the node compiles",
+                            format!("it does not compile:\n{}", errs.join("\n")),
+                        );
                         r.status = Status::Failed;
                         results.push(r);
                     }
-                    let names = blamed.keys().map(|i| db.node(i).map(|n| n.name.clone()).unwrap_or(i.clone())).collect::<Vec<_>>().join(", ");
+                    let names = blamed
+                        .keys()
+                        .map(|i| db.node(i).map(|n| n.name.clone()).unwrap_or(i.clone()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     for c in &checks {
-                        let mut r = broken(db.node(&c.node).unwrap(), &c.check, &c.text, format!("not run: {pkg} does not build ({names})"));
+                        let mut r = broken(
+                            db.node(&c.node).unwrap(),
+                            &c.check,
+                            &c.text,
+                            format!("not run: {pkg} does not build ({names})"),
+                        );
                         r.status = Status::Failed;
                         results.push(r);
                     }
@@ -1366,19 +1585,36 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                     {
                         let c = &checks[i];
                         let n = db.node(&c.node).unwrap();
-                        results.push(broken(n, &c.check, &c.text, format!("the generated Rust does not compile: {}", e.message)));
+                        results.push(broken(
+                            n,
+                            &c.check,
+                            &c.text,
+                            format!("the generated Rust does not compile: {}", e.message),
+                        ));
                     }
                 }
                 if drop.is_empty() {
-                    bail!("the generated checks do not compile:\n{}", in_gen.iter().map(|e| e.rendered.as_str()).collect::<Vec<_>>().join("\n"));
+                    bail!(
+                        "the generated checks do not compile:\n{}",
+                        in_gen.iter().map(|e| e.rendered.as_str()).collect::<Vec<_>>().join("\n")
+                    );
                 }
-                checks = checks.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, c)| c).collect();
+                checks = checks
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| !drop.contains(i))
+                    .map(|(_, c)| c)
+                    .collect();
                 if checks.is_empty() || round == 4 {
                     break;
                 }
                 continue;
             }
-            nodewise_core::log::record(project, "check-build", serde_json::json!({"package": pkg, "ms": build_ms, "checks": checks.len()}))?;
+            nodewise_core::log::record(
+                project,
+                "check-build",
+                serde_json::json!({"package": pkg, "ms": build_ms, "checks": checks.len()}),
+            )?;
             let mut got: BTreeMap<String, (f64, Vec<String>)> = BTreeMap::new();
             for l in &other {
                 if let Some(k) = &opts.keep_lines_with
@@ -1392,7 +1628,9 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                 if parts.next() != Some("NODEWISE") {
                     continue;
                 }
-                let (Some(id), Some(us), Some(json)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                let (Some(id), Some(us), Some(json)) = (parts.next(), parts.next(), parts.next()) else {
+                    continue;
+                };
                 let vals: Vec<String> = serde_json::from_str(json).unwrap_or_default();
                 // Where a check ended, among the kept lines: what came before it is its own.
                 if opts.keep_lines_with.is_some() {
@@ -1401,9 +1639,11 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
                 got.insert(id.to_string(), (us.parse::<f64>().unwrap_or(0.0) / 1000.0, vals));
             }
             if let Some(r) = ran.as_ref().filter(|r| got.is_empty() && !r.status.success()) {
-                let err = format!("{}\n{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+                let err =
+                    format!("{}\n{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
                 let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-                let tail: Vec<&str> = lines.iter().rev().take(15).copied().collect::<Vec<_>>().into_iter().rev().collect();
+                let tail: Vec<&str> =
+                    lines.iter().rev().take(15).copied().collect::<Vec<_>>().into_iter().rev().collect();
                 bail!("the checks did not run ({}):\n{}", r.status, tail.join("\n"));
             }
             let before = results.len();
@@ -1414,14 +1654,20 @@ pub fn run_with(project: &Project, db: &Db, nodes: &[String], opts: &RunOpts) ->
             let rebuild = build_ms;
             work::mark_warm(project, &kind);
             if let Some(first) = results.get(before).map(|r| r.node.clone()) {
-                results.push(rebuild_result(project, &first, &format!("rebuild {pkg}"), rebuild, work::deps_built(&stdout)));
+                results.push(rebuild_result(
+                    project,
+                    &first,
+                    &format!("rebuild {pkg}"),
+                    rebuild,
+                    work::deps_built(&stdout),
+                ));
             }
             break;
         }
     }
     // The other nodes of the packages were built along, not asked for; a compile error is kept
-        // wherever it is (a node no contract has), since it is why the checks did not run.
-        results.retain(|r| wanted.contains(&r.node) || r.check == "build");
+    // wherever it is (a node no contract has), since it is why the checks did not run.
+    results.retain(|r| wanted.contains(&r.node) || r.check == "build");
     Ok((results, kept))
 }
 
@@ -1435,7 +1681,9 @@ fn prune_bin_cache(project: &Project) {
     let Ok(rd) = std::fs::read_dir(bin_cache(project)) else { return };
     let mut all: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = rd
         .flatten()
-        .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path())))
+        .filter_map(|e| {
+            e.metadata().ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+        })
         .collect();
     let mut total: u64 = all.iter().map(|a| a.1).sum();
     all.sort();
@@ -1461,30 +1709,70 @@ pub fn rebuild_result(project: &Project, node: &str, check: &str, ms: f64, deps:
     let first = std::fs::read_to_string(&marker).map_or(true, |s| s != stamp);
     let _ = std::fs::create_dir_all(marker.parent().unwrap()).and_then(|_| std::fs::write(&marker, &stamp));
     let (status, message) = if deps > 0 {
-        (Status::Passed, format!("{:.1} s, a cold build: {deps} dependencies built into the shared target folder, once", ms / 1000.0))
+        (
+            Status::Passed,
+            format!(
+                "{:.1} s, a cold build: {deps} dependencies built into the shared target folder, once",
+                ms / 1000.0
+            ),
+        )
     } else if first {
-        (Status::Passed, format!("{:.1} s, the first build of this checkout's own crates, or the first since nodewise changed (the dependencies were shared)", ms / 1000.0))
+        (
+            Status::Passed,
+            format!(
+                "{:.1} s, the first build of this checkout's own crates, or the first since nodewise changed (the dependencies were shared)",
+                ms / 1000.0
+            ),
+        )
     } else if ms > limit {
         // One rebuild over the limit can be the machine (other builds on it): slow only when the
         // last one was over it too.
         let over = marker.with_extension("over");
         if over.exists() {
-            (Status::Slow, format!("{:.1} s, the limit is {:.1} s, and the rebuild before was over it too (the build itself; the queue's wait is left out)", ms / 1000.0, limit / 1000.0))
+            (
+                Status::Slow,
+                format!(
+                    "{:.1} s, the limit is {:.1} s, and the rebuild before was over it too (the build itself; the queue's wait is left out)",
+                    ms / 1000.0,
+                    limit / 1000.0
+                ),
+            )
         } else {
             let _ = std::fs::write(&over, format!("{ms}"));
-            (Status::Passed, format!("{:.1} s, over the limit of {:.1} s once (a busy machine?): slow if the next rebuild is over it too", ms / 1000.0, limit / 1000.0))
+            (
+                Status::Passed,
+                format!(
+                    "{:.1} s, over the limit of {:.1} s once (a busy machine?): slow if the next rebuild is over it too",
+                    ms / 1000.0,
+                    limit / 1000.0
+                ),
+            )
         }
     } else {
         let _ = std::fs::remove_file(marker.with_extension("over"));
         (Status::Passed, format!("{:.1} s", ms / 1000.0))
     };
-    CheckResult { node: node.to_string(), check: check.to_string(), text: "it rebuilds in time".into(), status, ms, message: Some(message) }
+    CheckResult {
+        node: node.to_string(),
+        check: check.to_string(),
+        text: "it rebuilds in time".into(),
+        status,
+        ms,
+        message: Some(message),
+    }
 }
 
 fn judge(project: &Project, db: &Db, c: &Built, got: &BTreeMap<String, (f64, Vec<String>)>) -> CheckResult {
     let id = format!("{}|{}", c.node, c.check);
     let limit = project.rules.limits.logic_test_ms as f64;
-    let mut r = CheckResult { node: c.node.clone(), check: c.check.clone(), text: c.text.clone(), status: Status::Passed, ms: 0.0, message: None };
+    let mut r = CheckResult {
+        node: c.node.clone(),
+        check: c.check.clone(),
+        text: c.text.clone(),
+        status: Status::Passed,
+        ms: 0.0,
+        message: None,
+    };
     let stopped = || Some("the run stopped before this check (a crash or an abort in the code)".to_string());
     match &c.body {
         Body::Example { call, cmp, expected } => {
@@ -1594,7 +1882,11 @@ fn judge(project: &Project, db: &Db, c: &Built, got: &BTreeMap<String, (f64, Vec
 /// the example language reads it that way, so the text can be copied into an example as it is.
 fn as_example(v: &str) -> String {
     let u = crate::adopt::unnamed_records(v);
-    if u != v && nodewise_contract::parse_contract(&format!("contract x\n  example x() = {u}\n")).is_ok() { u } else { v.to_string() }
+    if u != v && nodewise_contract::parse_contract(&format!("contract x\n  example x() = {u}\n")).is_ok() {
+        u
+    } else {
+        v.to_string()
+    }
 }
 
 /// A short report: one line per check that did not pass, and the counts.
@@ -1605,46 +1897,66 @@ pub fn report_text(results: &[CheckResult], verbose: bool) -> String {
         by_node.entry(&r.node).or_default().push(r);
     }
     // A message many checks share (the package does not build, the harness does not): once, first,
-        // with the nodes it stopped; the cause is not lost among its copies.
-        let has_build_err = results.iter().any(|r| r.status != Status::Passed && (r.check == "build" || r.check == "compile"));
-        let is_cascading_not_run = |r: &CheckResult| {
-            has_build_err && !verbose && r.status != Status::Passed && r.message.as_deref().is_some_and(|m| m.starts_with("cannot run: not run:") && m.contains("does not build"))
-        };
-        let cascading_count = results.iter().filter(|r| is_cascading_not_run(r)).count();
-        let mut seen: Vec<(&str, Vec<&str>, usize)> = vec![];
-        for r in results.iter().filter(|r| r.status != Status::Passed && !is_cascading_not_run(r)) {
-            let Some(m) = r.message.as_deref() else { continue };
-            let short = r.node.split("::").last().unwrap_or(&r.node);
-            match seen.iter_mut().find(|(x, _, _)| *x == m) {
-                Some((_, nodes, n)) => {
-                    *n += 1;
-                    if !nodes.contains(&short) {
-                        nodes.push(short);
-                    }
+    // with the nodes it stopped; the cause is not lost among its copies.
+    let has_build_err =
+        results.iter().any(|r| r.status != Status::Passed && (r.check == "build" || r.check == "compile"));
+    let is_cascading_not_run = |r: &CheckResult| {
+        has_build_err
+            && !verbose
+            && r.status != Status::Passed
+            && r.message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("cannot run: not run:") && m.contains("does not build"))
+    };
+    let cascading_count = results.iter().filter(|r| is_cascading_not_run(r)).count();
+    let mut seen: Vec<(&str, Vec<&str>, usize)> = vec![];
+    for r in results.iter().filter(|r| r.status != Status::Passed && !is_cascading_not_run(r)) {
+        let Some(m) = r.message.as_deref() else { continue };
+        let short = r.node.split("::").last().unwrap_or(&r.node);
+        match seen.iter_mut().find(|(x, _, _)| *x == m) {
+            Some((_, nodes, n)) => {
+                *n += 1;
+                if !nodes.contains(&short) {
+                    nodes.push(short);
                 }
-                None => seen.push((m, vec![short], 1)),
             }
+            None => seen.push((m, vec![short], 1)),
         }
-        let shared: Vec<&(&str, Vec<&str>, usize)> = seen.iter().filter(|(_, _, n)| *n >= 2 && !verbose).collect();
-        for (m, nodes, n) in &shared {
-            let names = if nodes.len() > 8 { format!("{} and {} more", nodes[..8].join(", "), nodes.len() - 8) } else { nodes.join(", ") };
-            let _ = writeln!(s, "FAIL {n} checks of {} nodes ({names}), all with:", nodes.len());
-            let _ = writeln!(s, "            {m}");
+    }
+    let shared: Vec<&(&str, Vec<&str>, usize)> =
+        seen.iter().filter(|(_, _, n)| *n >= 2 && !verbose).collect();
+    for (m, nodes, n) in &shared {
+        let names = if nodes.len() > 8 {
+            format!("{} and {} more", nodes[..8].join(", "), nodes.len() - 8)
+        } else {
+            nodes.join(", ")
+        };
+        let _ = writeln!(s, "FAIL {n} checks of {} nodes ({names}), all with:", nodes.len());
+        let _ = writeln!(s, "            {m}");
+    }
+    let is_shared = |r: &CheckResult| {
+        is_cascading_not_run(r)
+            || r.message.as_deref().is_some_and(|m| shared.iter().any(|(x, _, _)| *x == m))
+    };
+    for (node, rs) in &by_node {
+        let short = node.split("::").last().unwrap_or(node);
+        let bad: Vec<&&CheckResult> = rs.iter().filter(|r| r.status != Status::Passed).collect();
+        if bad.is_empty() && !verbose {
+            continue;
         }
-        let is_shared = |r: &CheckResult| is_cascading_not_run(r) || r.message.as_deref().is_some_and(|m| shared.iter().any(|(x, _, _)| *x == m));
-        for (node, rs) in &by_node {
-            let short = node.split("::").last().unwrap_or(node);
-            let bad: Vec<&&CheckResult> = rs.iter().filter(|r| r.status != Status::Passed).collect();
-            if bad.is_empty() && !verbose {
-                continue;
-            }
-            // Only the shared message: said above.
-            if !verbose && bad.iter().all(|r| is_shared(r)) {
-                continue;
-            }
-        let _ = writeln!(s, "{} {short}: {}/{} passed", if bad.is_empty() { "ok  " } else { "FAIL" }, rs.len() - bad.len(), rs.len());
+        // Only the shared message: said above.
+        if !verbose && bad.iter().all(|r| is_shared(r)) {
+            continue;
+        }
+        let _ = writeln!(
+            s,
+            "{} {short}: {}/{} passed",
+            if bad.is_empty() { "ok  " } else { "FAIL" },
+            rs.len() - bad.len(),
+            rs.len()
+        );
         for r in rs.iter().filter(|r| verbose || !is_shared(r)) {
-                    if r.status != Status::Passed || verbose {
+            if r.status != Status::Passed || verbose {
                 let st = match r.status {
                     Status::Passed => "passed",
                     Status::Failed => "failed",
@@ -1663,18 +1975,34 @@ pub fn report_text(results: &[CheckResult], verbose: bool) -> String {
         let _ = writeln!(s, "({cascading_count} checks not run because the package did not build)");
     }
     let count = |st: Status| results.iter().filter(|r| r.status == st).count();
-    let _ = writeln!(s, "{} checks: {} passed, {} failed, {} slow", results.len(), count(Status::Passed), count(Status::Failed), count(Status::Slow));
-        // The code does not compile: said last too, where a reader of the tail looks.
-        if let Some(e) = results.iter().filter(|r| r.status != Status::Passed).filter_map(|r| r.message.as_deref()).find_map(first_compile_error) {
-            let all: BTreeSet<&str> = results
-                .iter()
-                .filter_map(|r| r.message.as_deref())
-                .flat_map(|m| m.split("\nerror").skip(1))
-                .filter(|e| first_compile_error(&format!("error{e}")).is_some())
-                .collect();
-            let more = if all.len() > 1 { format!("and {} more, all", all.len() - 1) } else { "the whole error is".into() };
-            let _ = writeln!(s, "the code does not compile: {e} ({more} above)");
-        }
+    let _ = writeln!(
+        s,
+        "{} checks: {} passed, {} failed, {} slow",
+        results.len(),
+        count(Status::Passed),
+        count(Status::Failed),
+        count(Status::Slow)
+    );
+    // The code does not compile: said last too, where a reader of the tail looks.
+    if let Some(e) = results
+        .iter()
+        .filter(|r| r.status != Status::Passed)
+        .filter_map(|r| r.message.as_deref())
+        .find_map(first_compile_error)
+    {
+        let all: BTreeSet<&str> = results
+            .iter()
+            .filter_map(|r| r.message.as_deref())
+            .flat_map(|m| m.split("\nerror").skip(1))
+            .filter(|e| first_compile_error(&format!("error{e}")).is_some())
+            .collect();
+        let more = if all.len() > 1 {
+            format!("and {} more, all", all.len() - 1)
+        } else {
+            "the whole error is".into()
+        };
+        let _ = writeln!(s, "the code does not compile: {e} ({more} above)");
+    }
     s
 }
 
@@ -1687,7 +2015,13 @@ pub fn report_text(results: &[CheckResult], verbose: bool) -> String {
 /// failed verdict names, so a reader of its tail sees why the code does not build.
 pub fn first_compile_error(message: &str) -> Option<String> {
     let mut lines = message.lines();
-    let first = lines.by_ref().find(|l| l.starts_with("error[") || (l.starts_with("error: ") && !l.starts_with("error: could not compile")))?;
-    let at = lines.take(3).find_map(|l| l.trim_start().strip_prefix("--> ")).map(|a| format!(" at {}", a.trim())).unwrap_or_default();
+    let first = lines.by_ref().find(|l| {
+        l.starts_with("error[") || (l.starts_with("error: ") && !l.starts_with("error: could not compile"))
+    })?;
+    let at = lines
+        .take(3)
+        .find_map(|l| l.trim_start().strip_prefix("--> "))
+        .map(|a| format!(" at {}", a.trim()))
+        .unwrap_or_default();
     Some(format!("{}{at}", first.trim()))
 }

@@ -3,20 +3,55 @@
 //! tools. Each runs this program's command of the same name in the project and gives back what
 //! it printed.
 
-
 use std::io::{BufRead, Write};
 
 use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The tools: name, what it does, its argument (name, what it is), and the command it runs.
 const TOOLS: &[(&str, &str, &str, &str, &str)] = &[
-    ("nodewise_context", "What a change needs to read, in one call: compact by default (short named nodes whole, long/text-matched as signature + matching lines, plus docs). Use before reading files.", "terms", "node names or ids, and quoted texts the code holds, e.g. [\"ui_example\", \"Outcome::Then\"]", "context"),
-    ("nodewise_map", "The project at a glance: each module with its file and its nodes' names, the most called first.", "", "", "map"),
-    ("nodewise_find", "Find nodes, struct fields/variants, modules, code lines, and doc lines matching a name or text.", "query", "a name, text, or question", "find"),
-    ("nodewise_search", "Semantic search: find nodes by what they do (e.g. 'where is the build folder chosen').", "query", "natural-language description of what the node does", "search"),
-    ("nodewise_show", "Show a node, field/variant (Type.field), module, or doc file (signature, doc, callers, callees, code).", "node", "a node id/name, Type.field, module, or doc path", "show"),
-    ("nodewise_callers", "Who calls or uses a node or Type.field, with call-site lines.", "node", "a node id/name or Type.field", "callers"),
+    (
+        "nodewise_context",
+        "What a change needs to read, in one call: compact by default (short named nodes whole, long/text-matched as signature + matching lines, plus docs). Use before reading files.",
+        "terms",
+        "node names or ids, and quoted texts the code holds, e.g. [\"ui_example\", \"Outcome::Then\"]",
+        "context",
+    ),
+    (
+        "nodewise_map",
+        "The project at a glance: each module with its file and its nodes' names, the most called first.",
+        "",
+        "",
+        "map",
+    ),
+    (
+        "nodewise_find",
+        "Find nodes, struct fields/variants, modules, code lines, and doc lines matching a name or text.",
+        "query",
+        "a name, text, or question",
+        "find",
+    ),
+    (
+        "nodewise_search",
+        "Semantic search: find nodes by what they do (e.g. 'where is the build folder chosen').",
+        "query",
+        "natural-language description of what the node does",
+        "search",
+    ),
+    (
+        "nodewise_show",
+        "Show a node, field/variant (Type.field), module, or doc file (signature, doc, callers, callees, code).",
+        "node",
+        "a node id/name, Type.field, module, or doc path",
+        "show",
+    ),
+    (
+        "nodewise_callers",
+        "Who calls or uses a node or Type.field, with call-site lines.",
+        "node",
+        "a node id/name or Type.field",
+        "callers",
+    ),
 ];
 
 /// Serves the tools on stdin and stdout (a JSON-RPC message a line) until stdin closes.
@@ -41,7 +76,11 @@ pub fn serve() -> Result<()> {
             "tools/call" => call(&msg["params"]),
             "ping" => json!({}),
             _ => {
-                writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("no method {method}")}}))?;
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("no method {method}")}})
+                )?;
                 out.flush()?;
                 continue;
             }
@@ -92,6 +131,8 @@ fn call(params: &Value) -> Value {
             }
             json!({"content": [{"type": "text", "text": text}], "isError": !o.status.success()})
         }
-        Err(e) => json!({"content": [{"type": "text", "text": format!("nodewise could not run: {e}")}], "isError": true}),
+        Err(e) => {
+            json!({"content": [{"type": "text", "text": format!("nodewise could not run: {e}")}], "isError": true})
+        }
     }
 }

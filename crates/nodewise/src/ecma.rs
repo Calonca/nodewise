@@ -58,8 +58,16 @@ impl JsLayout {
     /// Where a new module's file goes: `<mod folder>/<path>.js`, or in the shared folder.
     pub fn new_file(&self, module: &str) -> Option<JsFile> {
         let (krate, rest) = module.split_once("::")?;
-        let dir = if self.shared_name().as_deref() == Some(krate) { self.shared.clone()? } else { self.mods.get(krate)?.clone() };
-        Some(JsFile { rel: format!("{dir}/{}.js", rest.replace("::", "/")), krate: krate.to_string(), module: rest.to_string() })
+        let dir = if self.shared_name().as_deref() == Some(krate) {
+            self.shared.clone()?
+        } else {
+            self.mods.get(krate)?.clone()
+        };
+        Some(JsFile {
+            rel: format!("{dir}/{}.js", rest.replace("::", "/")),
+            krate: krate.to_string(),
+            module: rest.to_string(),
+        })
     }
 
     /// Where the copy of the shared file `shared_rel` goes in mod `m`: beside the mod's other
@@ -85,7 +93,9 @@ fn js_files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     walkdir::WalkDir::new(dir)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !(e.file_type().is_dir() && skip_dir(&e.file_name().to_string_lossy())))
+        .filter_entry(|e| {
+            e.depth() == 0 || !(e.file_type().is_dir() && skip_dir(&e.file_name().to_string_lossy()))
+        })
         .flatten()
         .filter(|e| e.file_type().is_file() && is_code_file(e.path()))
         .map(|e| e.into_path())
@@ -106,11 +116,18 @@ fn module_path(inner: &str) -> String {
 /// with the same text).
 pub fn layout(project: &Project) -> JsLayout {
     let mut l = JsLayout::default();
-    let shared = project.rules.js.shared.clone().or_else(|| project.root.join("shared").is_dir().then(|| "shared".to_string()));
+    let shared = project
+        .rules
+        .js
+        .shared
+        .clone()
+        .or_else(|| project.root.join("shared").is_dir().then(|| "shared".to_string()));
     l.shared = shared.map(|s| s.trim_end_matches('/').to_string());
     let walker = walkdir::WalkDir::new(&project.root).sort_by_file_name().into_iter().filter_entry(|e| {
         let rel = e.path().strip_prefix(&project.root).unwrap_or(e.path());
-        e.depth() == 0 || !(e.file_type().is_dir() && (skip_dir(&e.file_name().to_string_lossy()) || project.is_excluded(rel)))
+        e.depth() == 0
+            || !(e.file_type().is_dir()
+                && (skip_dir(&e.file_name().to_string_lossy()) || project.is_excluded(rel)))
     });
     for e in walker.flatten() {
         if e.file_type().is_file()
@@ -158,7 +175,14 @@ pub fn whole_js_body(text: &str, n: &Node) -> Result<Option<String>> {
         return Ok(None);
     }
     let short = n.name.rsplit('.').next().unwrap_or(&n.name);
-    const FNS: [&str; 6] = ["function_declaration", "generator_function_declaration", "function_expression", "function", "arrow_function", "method_definition"];
+    const FNS: [&str; 6] = [
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "function",
+        "arrow_function",
+        "method_definition",
+    ];
     // As written; a method alone parses inside a class.
     for (pre, wrap) in [("", ""), ("class __Body {\n", "\n}")] {
         let code = format!("{pre}{t}{wrap}");
@@ -170,23 +194,38 @@ pub fn whole_js_body(text: &str, n: &Node) -> Result<Option<String>> {
         let mut stack = vec![root];
         while let Some(x) = stack.pop() {
             if FNS.contains(&x.kind()) {
-                let Some(b) = x.child_by_field_name("body").filter(|b| b.kind() == "statement_block") else { break };
+                let Some(b) = x.child_by_field_name("body").filter(|b| b.kind() == "statement_block") else {
+                    break;
+                };
                 // The function must be the whole text (its block ends it).
                 if b.end_byte() != pre.len() + t.len() {
                     return Ok(None);
                 }
                 let head = code[pre.len()..b.start_byte()].split_whitespace().collect::<Vec<_>>().join(" ");
                 let want = n.signature.split_whitespace().collect::<Vec<_>>().join(" ");
-                let named = head.contains(&format!("{short}(")) || head.contains(&format!("{short} (")) || head.contains(&format!("{short} ="));
+                let named = head.contains(&format!("{short}("))
+                    || head.contains(&format!("{short} ("))
+                    || head.contains(&format!("{short} ="));
                 if !named {
-                    bail!("this is a whole function `{head}`, not {}: `nodewise.body_set` takes its body (`{{ ... }}`)", n.name);
+                    bail!(
+                        "this is a whole function `{head}`, not {}: `nodewise.body_set` takes its body (`{{ ... }}`)",
+                        n.name
+                    );
                 }
                 // `export` and `export default` are the statement's, not the header's.
-                let bare = |s: &str| s.trim_end_matches('{').trim().trim_start_matches("export ").trim_start_matches("default ").trim().to_string();
+                let bare = |s: &str| {
+                    s.trim_end_matches('{')
+                        .trim()
+                        .trim_start_matches("export ")
+                        .trim_start_matches("default ")
+                        .trim()
+                        .to_string()
+                };
                 if bare(&head) != bare(&want) {
                     bail!(
                         "this is a whole function, and its header `{head}` is not {}'s `{want}`. `nodewise.body_set` takes the body (`{{ ... }}`); `nodewise.replace_in(\"{}\", <old header>, <new header>)` changes the header",
-                        n.name, n.name
+                        n.name,
+                        n.name
                     );
                 }
                 return Ok(Some(code[b.start_byte()..b.end_byte()].to_string()));
@@ -253,7 +292,8 @@ pub(crate) fn file_hash(s: &str) -> String {
 pub(crate) fn ask_points(srcs: &BTreeMap<String, String>) -> (Vec<(String, usize)>, Vec<(String, usize)>) {
     let mut decls = vec![];
     let mut methods: BTreeSet<String> = BTreeSet::new();
-    let trees: Vec<(&String, &String, tree_sitter::Tree)> = srcs.iter().filter_map(|(r, s)| Some((r, s, parse(s)?))).collect();
+    let trees: Vec<(&String, &String, tree_sitter::Tree)> =
+        srcs.iter().filter_map(|(r, s)| Some((r, s, parse(s)?))).collect();
     for (rel, src, t) in &trees {
         for it in items(t.root_node(), src) {
             if let Some(n) = it.name_node {
@@ -307,7 +347,9 @@ fn member_sites<'t>(root: Ts<'t>, src: &str) -> Vec<Ts<'t>> {
 fn called_at(root: Ts, b: usize) -> bool {
     let Some(x) = root.descendant_for_byte_range(b, b + 1) else { return false };
     match x.parent() {
-        Some(p) if p.kind() == "member_expression" && p.child_by_field_name("property") == Some(x) => is_callee(p),
+        Some(p) if p.kind() == "member_expression" && p.child_by_field_name("property") == Some(x) => {
+            is_callee(p)
+        }
         _ => is_callee(x),
     }
 }
@@ -377,7 +419,9 @@ fn params_of(fp: Option<Ts>, src: &str) -> Vec<Param> {
         .filter(|n| n.kind() != "comment")
         .map(|n| {
             let name = match n.kind() {
-                "assignment_pattern" => n.child_by_field_name("left").map(|l| text(l, src)).unwrap_or(text(n, src)),
+                "assignment_pattern" => {
+                    n.child_by_field_name("left").map(|l| text(l, src)).unwrap_or(text(n, src))
+                }
                 _ => text(n, src),
             };
             Param { name: name.to_string(), ty: String::new() }
@@ -436,7 +480,10 @@ fn items<'t>(root: Ts<'t>, src: &str) -> Vec<Item<'t>> {
         };
         let (from, doc) = doc_before(s, src);
         match decl.kind() {
-            "function_declaration" | "generator_function_declaration" | "function_expression" | "function" => {
+            "function_declaration"
+            | "generator_function_declaration"
+            | "function_expression"
+            | "function" => {
                 let Some(body) = decl.child_by_field_name("body") else { continue };
                 let name_node = decl.child_by_field_name("name");
                 let name = name_node.map(|n| text(n, src).to_string()).unwrap_or_else(|| "default".into());
@@ -463,7 +510,8 @@ fn items<'t>(root: Ts<'t>, src: &str) -> Vec<Item<'t>> {
                 let name_node = decl.child_by_field_name("name");
                 let cls = name_node.map(|n| text(n, src).to_string()).unwrap_or_else(|| "default".into());
                 let mut c2 = decl.walk();
-                let heritage: Vec<Ts> = decl.named_children(&mut c2).filter(|n| n.kind() == "class_heritage").collect();
+                let heritage: Vec<Ts> =
+                    decl.named_children(&mut c2).filter(|n| n.kind() == "class_heritage").collect();
                 let view = heritage.iter().any(|h| text(*h, src).contains("View"));
                 let mut scan = heritage.clone();
                 let mut members = vec![];
@@ -478,7 +526,11 @@ fn items<'t>(root: Ts<'t>, src: &str) -> Vec<Item<'t>> {
                             }
                         }
                         "method_definition" => {
-                            let (Some(mn), Some(mb)) = (m.child_by_field_name("name"), m.child_by_field_name("body")) else { continue };
+                            let (Some(mn), Some(mb)) =
+                                (m.child_by_field_name("name"), m.child_by_field_name("body"))
+                            else {
+                                continue;
+                            };
                             let (mfrom, mdoc) = doc_before(m, src);
                             methods.push(Item {
                                 name: format!("{cls}.{}", text(mn, src)),
@@ -521,13 +573,21 @@ fn items<'t>(root: Ts<'t>, src: &str) -> Vec<Item<'t>> {
             }
             "lexical_declaration" | "variable_declaration" => {
                 let mut c2 = decl.walk();
-                let decls: Vec<Ts> = decl.named_children(&mut c2).filter(|n| n.kind() == "variable_declarator").collect();
+                let decls: Vec<Ts> =
+                    decl.named_children(&mut c2).filter(|n| n.kind() == "variable_declarator").collect();
                 let single = decls.len() == 1;
                 for d in decls {
-                    let Some(nn) = d.child_by_field_name("name").filter(|n| n.kind() == "identifier") else { continue };
+                    let Some(nn) = d.child_by_field_name("name").filter(|n| n.kind() == "identifier") else {
+                        continue;
+                    };
                     let name = text(nn, src).to_string();
                     let value = d.child_by_field_name("value");
-                    let func = value.filter(|v| matches!(v.kind(), "arrow_function" | "function_expression" | "function" | "generator_function"));
+                    let func = value.filter(|v| {
+                        matches!(
+                            v.kind(),
+                            "arrow_function" | "function_expression" | "function" | "generator_function"
+                        )
+                    });
                     let body = func.and_then(|f| f.child_by_field_name("body")).or(value).unwrap_or(d);
                     let whole = if single { s } else { d };
                     let sig_end = match func {
@@ -538,7 +598,13 @@ fn items<'t>(root: Ts<'t>, src: &str) -> Vec<Item<'t>> {
                         }
                     };
                     let params = func
-                        .map(|f| params_of(f.child_by_field_name("parameters").or_else(|| f.child_by_field_name("parameter")), src))
+                        .map(|f| {
+                            params_of(
+                                f.child_by_field_name("parameters")
+                                    .or_else(|| f.child_by_field_name("parameter")),
+                                src,
+                            )
+                        })
                         .unwrap_or_default();
                     let public = exported || listed.contains(&name);
                     out.push(Item {
@@ -695,7 +761,12 @@ fn node_of(f: &JsFile, src: &str, it: &Item) -> Node {
         krate: f.krate.clone(),
         module: f.module.clone(),
         file: f.rel.clone(),
-        span: Span { start_line: it.from.1 + 1, end_line: it.whole.end_position().row + 1, start_byte: it.from.0, end_byte: it.whole.end_byte() },
+        span: Span {
+            start_line: it.from.1 + 1,
+            end_line: it.whole.end_position().row + 1,
+            start_byte: it.from.0,
+            end_byte: it.whole.end_byte(),
+        },
         body: Span {
             start_line: it.body.start_position().row + 1,
             end_line: it.body.end_position().row + 1,
@@ -709,7 +780,11 @@ fn node_of(f: &JsFile, src: &str, it: &Item) -> Node {
         returns: None,
         owner: it.owner.clone(),
         // A class: the class it extends (for a method, the trait slot stays empty).
-        trait_impl: if it.kind != Kind::Method && !it.name.contains('.') { extends_of(it.whole, src) } else { None },
+        trait_impl: if it.kind != Kind::Method && !it.name.contains('.') {
+            extends_of(it.whole, src)
+        } else {
+            None
+        },
         public: it.public,
         fingerprint: hash(&one_line(text(it.body, src))),
         contract: None,
@@ -771,7 +846,9 @@ fn bound_in(n: Ts, src: &str, out: &mut BTreeSet<String>) {
             "arrow_function" => x.child_by_field_name("parameter"),
             "catch_clause" => x.child_by_field_name("parameter"),
             "for_in_statement" => x.child_by_field_name("left"),
-            "function_declaration" | "generator_function_declaration" | "class_declaration" => x.child_by_field_name("name"),
+            "function_declaration" | "generator_function_declaration" | "class_declaration" => {
+                x.child_by_field_name("name")
+            }
             _ => None,
         };
         if let Some(p) = pattern {
@@ -783,11 +860,16 @@ fn bound_in(n: Ts, src: &str, out: &mut BTreeSet<String>) {
 }
 
 fn is_callee(x: Ts) -> bool {
-    x.parent().is_some_and(|p| (p.kind() == "call_expression" && p.child_by_field_name("function") == Some(x)) || p.kind() == "new_expression")
+    x.parent().is_some_and(|p| {
+        (p.kind() == "call_expression" && p.child_by_field_name("function") == Some(x))
+            || p.kind() == "new_expression"
+    })
 }
 
 fn in_spec(x: Ts) -> bool {
-    x.parent().is_some_and(|p| matches!(p.kind(), "import_specifier" | "export_specifier" | "namespace_import" | "import_clause"))
+    x.parent().is_some_and(|p| {
+        matches!(p.kind(), "import_specifier" | "export_specifier" | "namespace_import" | "import_clause")
+    })
 }
 
 /// What one file gives the others: its top-level names, its classes' methods, its default export.
@@ -817,7 +899,11 @@ fn links_of(
     let mut out = BTreeSet::new();
     let mut add = |to: &str, call: bool| {
         if to != from {
-            out.insert(Link { from: from.to_string(), to: to.to_string(), kind: if call { LinkKind::Calls } else { LinkKind::Uses } });
+            out.insert(Link {
+                from: from.to_string(),
+                to: to.to_string(),
+                kind: if call { LinkKind::Calls } else { LinkKind::Uses },
+            });
         }
     };
     for s in &it.scan {
@@ -835,7 +921,9 @@ fn links_of(
                     }
                 }
                 "member_expression" => {
-                    if let (Some(o), Some(p)) = (x.child_by_field_name("object"), x.child_by_field_name("property")) {
+                    if let (Some(o), Some(p)) =
+                        (x.child_by_field_name("object"), x.child_by_field_name("property"))
+                    {
                         let prop = text(p, src);
                         if o.kind() == "this"
                             && let Some(id) = methods.and_then(|m| m.get(prop))
@@ -860,7 +948,13 @@ fn links_of(
     out
 }
 
-fn import_targets(lay: &JsLayout, root: Ts, src: &str, rel: &str, files: &BTreeMap<String, FileNodes>) -> BTreeMap<String, Target> {
+fn import_targets(
+    lay: &JsLayout,
+    root: Ts,
+    src: &str,
+    rel: &str,
+    files: &BTreeMap<String, FileNodes>,
+) -> BTreeMap<String, Target> {
     let mut out = BTreeMap::new();
     for im in imports_of(root, src, lay, rel) {
         for (local, name) in &im.names {
@@ -868,7 +962,11 @@ fn import_targets(lay: &JsLayout, root: Ts, src: &str, rel: &str, files: &BTreeM
                 Some(f) if name == "*" => Target::Ns(f.clone()),
                 Some(f) => {
                     let fnodes = files.get(f);
-                    let id = if name == "default" { fnodes.and_then(|x| x.default.clone()) } else { fnodes.and_then(|x| x.top.get(name).cloned()) };
+                    let id = if name == "default" {
+                        fnodes.and_then(|x| x.default.clone())
+                    } else {
+                        fnodes.and_then(|x| x.top.get(name).cloned())
+                    };
                     match id {
                         Some(id) => Target::Node(id),
                         None => Target::Ext,
@@ -921,7 +1019,12 @@ pub fn build(project: &Project) -> Result<Db> {
             }
             db.nodes.push(n);
         }
-        db.files.push(FileInfo { path: p.f.rel.clone(), krate: p.f.krate.clone(), module: p.f.module.clone(), hash: hash(&p.src) });
+        db.files.push(FileInfo {
+            path: p.f.rel.clone(),
+            krate: p.f.krate.clone(),
+            module: p.f.module.clone(),
+            hash: hash(&p.src),
+        });
         files.insert(p.f.rel.clone(), fnodes);
     }
     // Copies: the same code in several files is one node, with its placements (its own file
@@ -1001,16 +1104,20 @@ pub fn build(project: &Project) -> Result<Db> {
         let imports = import_targets(&lay, root, &p.src, &p.f.rel, &files);
         for it in items(root, &p.src) {
             let from = format!("{}::{}::{}", p.f.krate, p.f.module, it.name);
-            let methods = it.owner.as_ref().filter(|_| it.kind == Kind::Method).and_then(|c| fnodes.methods.get(c));
+            let methods =
+                it.owner.as_ref().filter(|_| it.kind == Kind::Method).and_then(|c| fnodes.methods.get(c));
             links.extend(links_of(&it, &p.src, &from, &fnodes.top, &imports, &files, methods));
         }
     }
     // The TypeScript server's last answer (never waited for): exact links where it read the files
     // as they are now. A member call nothing resolved is an unknown link to every method of its name.
-    let now_hashes: BTreeMap<String, String> = db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+    let now_hashes: BTreeMap<String, String> =
+        db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
     let ans = crate::lsp::load(project, &crate::lsp::TYPESCRIPT);
     crate::lsp::refresh_later(project, &crate::lsp::TYPESCRIPT, ans.as_ref(), &now_hashes);
-    let fresh = |rel: &str| ans.as_ref().is_some_and(|a| a.hashes.get(rel).is_some() && a.hashes.get(rel) == now_hashes.get(rel));
+    let fresh = |rel: &str| {
+        ans.as_ref().is_some_and(|a| a.hashes.get(rel).is_some() && a.hashes.get(rel) == now_hashes.get(rel))
+    };
     let mut spans: BTreeMap<&str, Vec<(usize, usize, String, Option<usize>)>> = BTreeMap::new();
     let mut trees: BTreeMap<&str, &Parsed> = BTreeMap::new();
     let mut method_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1019,12 +1126,22 @@ pub fn build(project: &Project) -> Result<Db> {
         for it in items(p.tree.root_node(), &p.src) {
             let id = format!("{}::{}::{}", p.f.krate, p.f.module, it.name);
             if it.kind == Kind::Method {
-                method_ids.entry(it.name.rsplit('.').next().unwrap_or(&it.name).to_string()).or_default().push(id.clone());
+                method_ids
+                    .entry(it.name.rsplit('.').next().unwrap_or(&it.name).to_string())
+                    .or_default()
+                    .push(id.clone());
             }
-            spans.entry(p.f.rel.as_str()).or_default().push((it.whole.start_byte(), it.whole.end_byte(), id, it.name_node.map(|n| n.start_byte())));
+            spans.entry(p.f.rel.as_str()).or_default().push((
+                it.whole.start_byte(),
+                it.whole.end_byte(),
+                id,
+                it.name_node.map(|n| n.start_byte()),
+            ));
         }
     }
-    let enclosing = |rel: &str, b: usize| -> Option<String> { spans.get(rel)?.iter().filter(|s| s.0 <= b && b < s.1).min_by_key(|s| s.1 - s.0).map(|s| s.2.clone()) };
+    let enclosing = |rel: &str, b: usize| -> Option<String> {
+        spans.get(rel)?.iter().filter(|s| s.0 <= b && b < s.1).min_by_key(|s| s.1 - s.0).map(|s| s.2.clone())
+    };
     let mut covered: BTreeSet<(String, usize)> = BTreeSet::new();
     let (mut exact_n, mut stale_files) = (0usize, BTreeSet::new());
     // Uses the server resolved into a file that changed since it answered: (use file, byte) → the
@@ -1038,14 +1155,21 @@ pub fn build(project: &Project) -> Result<Db> {
                 }
                 continue;
             }
-            let Some(to) = spans.get(df.as_str()).and_then(|v| v.iter().find(|s| s.3 == Some(*dbyte))).map(|s| s.2.clone()) else { continue };
+            let Some(to) = spans
+                .get(df.as_str())
+                .and_then(|v| v.iter().find(|s| s.3 == Some(*dbyte)))
+                .map(|s| s.2.clone())
+            else {
+                continue;
+            };
             for (uf, ub) in uses {
                 if !fresh(uf) {
                     continue;
                 }
                 covered.insert((uf.clone(), *ub));
                 if let (Some(from), Some(p)) = (enclosing(uf, *ub), trees.get(uf.as_str())) {
-                    let kind = if called_at(p.tree.root_node(), *ub) { LinkKind::Calls } else { LinkKind::Uses };
+                    let kind =
+                        if called_at(p.tree.root_node(), *ub) { LinkKind::Calls } else { LinkKind::Uses };
                     if from != to && links.insert(Link { from, to: to.clone(), kind }) {
                         exact_n += 1;
                     }
@@ -1065,16 +1189,26 @@ pub fn build(project: &Project) -> Result<Db> {
             let Some(ids) = method_ids.get(name) else { continue };
             let b = prop.start_byte();
             let obj = prop.parent().and_then(|m| m.child_by_field_name("object"));
-            let ns = obj.is_some_and(|o| o.kind() == "identifier" && matches!(imports.get(text(o, &p.src)), Some(Target::Ns(_))));
+            let ns = obj.is_some_and(|o| {
+                o.kind() == "identifier" && matches!(imports.get(text(o, &p.src)), Some(Target::Ns(_)))
+            });
             let into = lost.get(&(rel.to_string(), b));
-            let resolved = fresh(rel) && into.is_none() && ans.as_ref().is_some_and(|a| a.resolved.contains(&(rel.to_string(), b)));
+            let resolved = fresh(rel)
+                && into.is_none()
+                && ans.as_ref().is_some_and(|a| a.resolved.contains(&(rel.to_string(), b)));
             if ns || resolved || covered.contains(&(rel.to_string(), b)) {
                 continue;
             }
             let Some(from) = enclosing(rel, b) else { continue };
             let kind = if called_at(p.tree.root_node(), b) { LinkKind::Calls } else { LinkKind::Uses };
             // Resolved into a file that changed since: that file's methods of the name, when it has one.
-            let in_file: Vec<&String> = into.map(|f| ids.iter().filter(|id| spans.get(f.as_str()).is_some_and(|v| v.iter().any(|s| &s.2 == *id))).collect()).unwrap_or_default();
+            let in_file: Vec<&String> = into
+                .map(|f| {
+                    ids.iter()
+                        .filter(|id| spans.get(f.as_str()).is_some_and(|v| v.iter().any(|s| &s.2 == *id)))
+                        .collect()
+                })
+                .unwrap_or_default();
             let targets: Vec<&String> = if in_file.is_empty() { ids.iter().collect() } else { in_file };
             for to in targets {
                 if *to != from {
@@ -1118,7 +1252,8 @@ pub fn build(project: &Project) -> Result<Db> {
         }
     }
     db.roots = db.roots.iter().map(|r| shared_id(&remap, r)).collect();
-    let exact_pairs: BTreeSet<(String, String)> = links.iter().map(|l| (shared_id(&remap, &l.from), shared_id(&remap, &l.to))).collect();
+    let exact_pairs: BTreeSet<(String, String)> =
+        links.iter().map(|l| (shared_id(&remap, &l.from), shared_id(&remap, &l.to))).collect();
     db.unknown_links = unknown
         .into_iter()
         .map(|mut l| {
@@ -1149,7 +1284,9 @@ pub fn build(project: &Project) -> Result<Db> {
 /// answer, the record of shared nodes, and nodewise itself.
 fn index_key(project: &Project, lay: &JsLayout) -> String {
     let stamp = |p: &std::path::Path| -> String {
-        std::fs::metadata(p).map(|m| format!("{}:{:?}", m.len(), m.modified().ok())).unwrap_or_else(|_| "-".into())
+        std::fs::metadata(p)
+            .map(|m| format!("{}:{:?}", m.len(), m.modified().ok()))
+            .unwrap_or_else(|_| "-".into())
     };
     let mut s = String::new();
     for f in &lay.files {
@@ -1180,8 +1317,14 @@ pub fn build_stored(project: &Project) -> Result<Db> {
         db.links_note = links_note_now(project, &db.links_note);
         // An answer older than the files: the server runs again (when it is not running already).
         if db.links_note.contains("changed since") || db.links_note.contains("not answered") {
-            let now: BTreeMap<String, String> = db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
-            crate::lsp::refresh_later(project, &crate::lsp::TYPESCRIPT, crate::lsp::load(project, &crate::lsp::TYPESCRIPT).as_ref(), &now);
+            let now: BTreeMap<String, String> =
+                db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+            crate::lsp::refresh_later(
+                project,
+                &crate::lsp::TYPESCRIPT,
+                crate::lsp::load(project, &crate::lsp::TYPESCRIPT).as_ref(),
+                &now,
+            );
         }
         return Ok(db);
     }
@@ -1204,7 +1347,13 @@ fn links_note_now(project: &Project, note: &str) -> String {
     let rest = &note[i + "its answer ".len()..];
     let Some(j) = rest.find(" old") else { return note.to_string() };
     let age = a.age();
-    let age = if age < 120 { format!("{age} s") } else if age < 7200 { format!("{} min", age / 60) } else { format!("{} h", age / 3600) };
+    let age = if age < 120 {
+        format!("{age} s")
+    } else if age < 7200 {
+        format!("{} min", age / 60)
+    } else {
+        format!("{} h", age / 3600)
+    };
     format!("{}its answer {age}{}", &note[..i], &rest[j..])
 }
 
@@ -1262,7 +1411,10 @@ pub struct SharedRec {
 }
 
 pub fn load_record(project: &Project) -> SharedRecord {
-    std::fs::read_to_string(project.state_dir().join("shared.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(project.state_dir().join("shared.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 fn save_record(project: &Project, old: &SharedRecord, new: &SharedRecord) {
@@ -1293,7 +1445,9 @@ fn tokens<'a>(code: &'a str, name: &str) -> Vec<&'a str> {
             out.push(&code[s..i]);
         } else if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 {
             let s = i;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$' || b[i] >= 0x80) {
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$' || b[i] >= 0x80)
+            {
                 i += 1;
             }
             if &code[s..i] != name {
@@ -1365,11 +1519,18 @@ fn placed_in(rel: &str, src: &str, tree: &tree_sitter::Tree) -> Vec<Placed> {
         .filter(|it| it.owner.is_none() || it.owner.as_deref() == Some("class"))
         .map(|it| {
             let decl = if it.whole.kind() == "export_statement" {
-                it.whole.child_by_field_name("declaration").or_else(|| it.whole.child_by_field_name("value")).unwrap_or(it.whole)
+                it.whole
+                    .child_by_field_name("declaration")
+                    .or_else(|| it.whole.child_by_field_name("value"))
+                    .unwrap_or(it.whole)
             } else {
                 it.whole
             };
-            let doc = if it.from.0 < it.whole.start_byte() { (it.from.0, it.whole.start_byte()) } else { (it.whole.start_byte(), it.whole.start_byte()) };
+            let doc = if it.from.0 < it.whole.start_byte() {
+                (it.from.0, it.whole.start_byte())
+            } else {
+                (it.whole.start_byte(), it.whole.start_byte())
+            };
             let code_text = src[decl.start_byte()..decl.end_byte()].to_string();
             Placed {
                 name: it.name.clone(),
@@ -1390,7 +1551,8 @@ fn placed_in(rel: &str, src: &str, tree: &tree_sitter::Tree) -> Vec<Placed> {
 fn placed_all(project: &Project, lay: &JsLayout) -> Vec<Placed> {
     // Each file parsed once per content in a process: a change reads the copies before and after,
     // and only the files it wrote differ.
-    static SEEN: std::sync::Mutex<BTreeMap<String, (String, Vec<Placed>)>> = std::sync::Mutex::new(BTreeMap::new());
+    static SEEN: std::sync::Mutex<BTreeMap<String, (String, Vec<Placed>)>> =
+        std::sync::Mutex::new(BTreeMap::new());
     let mut out = vec![];
     for f in &lay.files {
         let Ok(src) = std::fs::read_to_string(project.root.join(&f.rel)) else { continue };
@@ -1420,24 +1582,41 @@ fn shared_groups(project: &Project, lay: &JsLayout, placed: &[Placed]) -> Vec<(S
     let old = load_record(project);
     let mut rec = old.clone();
     let kind = |p: &Placed| format!("{:?}", p.kind);
-    let order = |g: &mut Vec<usize>| g.sort_by_key(|&i| (!lay.is_shared(&placed[i].file), placed[i].file.clone()));
+    let order =
+        |g: &mut Vec<usize>| g.sort_by_key(|&i| (!lay.is_shared(&placed[i].file), placed[i].file.clone()));
     let mut out: Vec<(String, Vec<usize>)> = vec![];
     let mut taken: BTreeSet<usize> = BTreeSet::new();
     for (id, r) in &old.ids {
-        let held: Vec<usize> = (0..placed.len()).filter(|&i| !taken.contains(&i) && placed[i].name == r.name && kind(&placed[i]) == r.kind && r.files.contains(&placed[i].file)).collect();
+        let held: Vec<usize> = (0..placed.len())
+            .filter(|&i| {
+                !taken.contains(&i)
+                    && placed[i].name == r.name
+                    && kind(&placed[i]) == r.kind
+                    && r.files.contains(&placed[i].file)
+            })
+            .collect();
         if held.is_empty() {
             rec.ids.remove(id);
             continue;
         }
-        let mut chosen: Vec<usize> = held.iter().copied().filter(|&i| hash(&placed[i].norm) == r.hash).collect();
+        let mut chosen: Vec<usize> =
+            held.iter().copied().filter(|&i| hash(&placed[i].norm) == r.hash).collect();
         if chosen.is_empty() {
             // None holds it as nodewise last wrote it: the code most of them hold, else the first file's.
             let mut by: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
             for &i in &held {
                 by.entry(placed[i].norm.as_str()).or_default().push(i);
             }
-            let first_at = |v: &Vec<usize>| v.iter().map(|&i| r.files.iter().position(|f| *f == placed[i].file).unwrap_or(usize::MAX)).min().unwrap_or(usize::MAX);
-            chosen = by.into_values().max_by_key(|v| (v.len(), std::cmp::Reverse(first_at(v)))).unwrap_or_default();
+            let first_at = |v: &Vec<usize>| {
+                v.iter()
+                    .map(|&i| r.files.iter().position(|f| *f == placed[i].file).unwrap_or(usize::MAX))
+                    .min()
+                    .unwrap_or(usize::MAX)
+            };
+            chosen = by
+                .into_values()
+                .max_by_key(|v| (v.len(), std::cmp::Reverse(first_at(v))))
+                .unwrap_or_default();
         }
         if let Some(g) = ident.iter().find(|g| g.contains(&chosen[0])) {
             for &i in g {
@@ -1455,7 +1634,8 @@ fn shared_groups(project: &Project, lay: &JsLayout, placed: &[Placed]) -> Vec<(S
             continue;
         }
         let first = &placed[g[0]];
-        let module = lay.files.iter().find(|f| f.rel == first.file).map(|f| f.module.clone()).unwrap_or_default();
+        let module =
+            lay.files.iter().find(|f| f.rel == first.file).map(|f| f.module.clone()).unwrap_or_default();
         let mut id = format!("shared::{module}::{}", first.name);
         let mut k = 2;
         while out.iter().any(|(x, _)| *x == id) {
@@ -1467,7 +1647,12 @@ fn shared_groups(project: &Project, lay: &JsLayout, placed: &[Placed]) -> Vec<(S
     }
     for (id, g) in &out {
         let p = &placed[g[0]];
-        let e = rec.ids.entry(id.clone()).or_insert_with(|| SharedRec { name: p.name.clone(), kind: kind(p), hash: hash(&p.norm), files: vec![] });
+        let e = rec.ids.entry(id.clone()).or_insert_with(|| SharedRec {
+            name: p.name.clone(),
+            kind: kind(p),
+            hash: hash(&p.norm),
+            files: vec![],
+        });
         if g.len() >= 2 {
             e.hash = hash(&p.norm);
         }
@@ -1485,14 +1670,22 @@ fn shared_groups(project: &Project, lay: &JsLayout, placed: &[Placed]) -> Vec<(S
 
 /// Items that were placements of a shared node, or are near copies of it, but no longer hold its
 /// code: (`file|name|hash`, what to say).
-fn differing(project: &Project, lay: &JsLayout, placed: &[Placed], groups: &[(String, Vec<usize>)]) -> Vec<(String, String)> {
+fn differing(
+    project: &Project,
+    lay: &JsLayout,
+    placed: &[Placed],
+    groups: &[(String, Vec<usize>)],
+) -> Vec<(String, String)> {
     let rec = load_record(project);
     let mut out = vec![];
     for (id, g) in groups {
         let first = &placed[g[0]];
         let files: BTreeSet<&str> = g.iter().map(|&i| placed[i].file.as_str()).collect();
         let was = |f: &str| rec.ids.get(id).is_some_and(|r| r.files.iter().any(|x| x == f));
-        for p in placed.iter().filter(|p| p.name == first.name && p.kind == first.kind && !files.contains(p.file.as_str())) {
+        for p in placed
+            .iter()
+            .filter(|p| p.name == first.name && p.kind == first.kind && !files.contains(p.file.as_str()))
+        {
             if was(&p.file) || near_copy(first, p, inner_path(lay, &first.file) == inner_path(lay, &p.file)) {
                 out.push((
                     format!("{}|{}|{}", p.file, p.name, hash(&p.norm)),
@@ -1521,7 +1714,10 @@ pub struct Snap {
 pub fn snapshot(project: &Project) -> Snap {
     let lay = layout(project);
     let placed = crate::timing::part("copies parse", || placed_all(project, &lay));
-    let groups = crate::timing::part("copies group", || shared_groups(project, &lay, &placed)).into_iter().map(|(id, g)| (id, g.into_iter().map(|i| placed[i].clone()).collect())).collect();
+    let groups = crate::timing::part("copies group", || shared_groups(project, &lay, &placed))
+        .into_iter()
+        .map(|(id, g)| (id, g.into_iter().map(|i| placed[i].clone()).collect()))
+        .collect();
     // The placements used in their mod when the script began: judged against the end of the
     // script, once (one added by the script, or unused before, is never taken out).
     if SCRIPT_UNUSED.lock().is_ok_and(|u| u.is_none()) {
@@ -1557,7 +1753,9 @@ pub fn unused_at_end(project: &Project) -> Result<Vec<String>> {
     }
     // The change removed a mod's last use: the placement goes in the same change (and what only
     // it used there); one that was unused before the script stays.
-    let (mut lines, names) = crate::timing::part("copies unused", || take_out_unused(project, wanted, &|u| used_before.contains(u), "its last use there went"))?;
+    let (mut lines, names) = crate::timing::part("copies unused", || {
+        take_out_unused(project, wanted, &|u| used_before.contains(u), "its last use there went")
+    })?;
     lines.extend(used_nowhere(project, &names));
     Ok(lines)
 }
@@ -1576,13 +1774,16 @@ pub fn script_begin() {
 pub fn spread(project: &Project, snap: &Snap, op: &str) -> Result<(Vec<String>, Vec<String>)> {
     let lay = layout(project);
     let now = placed_all(project, &lay);
-    let at: BTreeMap<(&str, &str), &Placed> = now.iter().map(|p| ((p.file.as_str(), p.name.as_str()), p)).collect();
+    let at: BTreeMap<(&str, &str), &Placed> =
+        now.iter().map(|p| ((p.file.as_str(), p.name.as_str()), p)).collect();
     let mut ed = Edits::default();
     let mut notes = vec![];
     let mut written: Vec<(String, String)> = vec![];
     for (id, g) in &snap.groups {
-        let state: Vec<Option<&Placed>> = g.iter().map(|p| at.get(&(p.file.as_str(), p.name.as_str())).copied()).collect();
-        let same = |i: usize| state[i].is_some_and(|n| n.code_text == g[i].code_text && n.doc_text == g[i].doc_text);
+        let state: Vec<Option<&Placed>> =
+            g.iter().map(|p| at.get(&(p.file.as_str(), p.name.as_str())).copied()).collect();
+        let same =
+            |i: usize| state[i].is_some_and(|n| n.code_text == g[i].code_text && n.doc_text == g[i].doc_text);
         let changed: Vec<usize> = (0..g.len()).filter(|&i| !same(i)).collect();
         let kept: Vec<usize> = (0..g.len()).filter(|&i| same(i)).collect();
         // What nodewise wrote is the node's code from now on (a hand edit later is told from it).
@@ -1608,12 +1809,18 @@ pub fn spread(project: &Project, snap: &Snap, op: &str) -> Result<(Vec<String>, 
             continue;
         }
         if changed.iter().any(|&i| state[i].is_none()) {
-            notes.push(format!("`{name}`: some placements were changed and some taken out; the others are left as they were"));
+            notes.push(format!(
+                "`{name}`: some placements were changed and some taken out; the others are left as they were"
+            ));
             continue;
         }
         let first = state[changed[0]].unwrap();
-        if changed.iter().any(|&i| state[i].is_some_and(|n| n.code_text != first.code_text || n.doc_text != first.doc_text)) {
-            notes.push(format!("`{name}`: its placements were changed in different ways; nothing was copied between them"));
+        if changed.iter().any(|&i| {
+            state[i].is_some_and(|n| n.code_text != first.code_text || n.doc_text != first.doc_text)
+        }) {
+            notes.push(format!(
+                "`{name}`: its placements were changed in different ways; nothing was copied between them"
+            ));
             continue;
         }
         for &i in &kept {
@@ -1671,7 +1878,8 @@ fn joined(from_rel: &str, source: &str) -> String {
 fn bring_shared(project: &Project, lay: &JsLayout) -> Result<(Vec<String>, Vec<String>)> {
     let placed = placed_all(project, lay);
     let groups = shared_groups(project, lay, &placed);
-    let shared: BTreeMap<&str, &Placed> = groups.iter().map(|(_, g)| (placed[g[0]].name.as_str(), &placed[g[0]])).collect();
+    let shared: BTreeMap<&str, &Placed> =
+        groups.iter().map(|(_, g)| (placed[g[0]].name.as_str(), &placed[g[0]])).collect();
     let mut add: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut notes = vec![];
     for f in lay.files.iter().filter(|f| lay.mod_of(&f.rel).is_some()) {
@@ -1682,7 +1890,8 @@ fn bring_shared(project: &Project, lay: &JsLayout) -> Result<(Vec<String>, Vec<S
                 continue;
             }
             let target = joined(&f.rel, &im.source);
-            let has: BTreeSet<String> = placed.iter().filter(|p| p.file == target).map(|p| p.name.clone()).collect();
+            let has: BTreeSet<String> =
+                placed.iter().filter(|p| p.file == target).map(|p| p.name.clone()).collect();
             for (_, imported) in &im.names {
                 let Some(s) = shared.get(imported.as_str()) else { continue };
                 if has.contains(imported) || add.get(&target).is_some_and(|v| v.contains(imported)) {
@@ -1694,14 +1903,23 @@ fn bring_shared(project: &Project, lay: &JsLayout) -> Result<(Vec<String>, Vec<S
                 while i < want.len() {
                     if let Some(p) = placed.iter().find(|p| p.file == s.file && p.name == want[i]) {
                         for w in idents_in(&p.code_text) {
-                            if w != p.name && !want.contains(&w) && !has.contains(&w) && placed.iter().any(|q| q.file == s.file && q.name == w) {
+                            if w != p.name
+                                && !want.contains(&w)
+                                && !has.contains(&w)
+                                && placed.iter().any(|q| q.file == s.file && q.name == w)
+                            {
                                 want.push(w);
                             }
                         }
                     }
                     i += 1;
                 }
-                notes.push(format!("{target}: `{}` written in (the shared node, as {} holds it){}", want[0], s.file, if want.len() > 1 { format!(", with {}", want[1..].join(", ")) } else { String::new() }));
+                notes.push(format!(
+                    "{target}: `{}` written in (the shared node, as {} holds it){}",
+                    want[0],
+                    s.file,
+                    if want.len() > 1 { format!(", with {}", want[1..].join(", ")) } else { String::new() }
+                ));
                 add.entry(target.clone()).or_default().extend(want);
             }
         }
@@ -1724,7 +1942,11 @@ fn bring_shared(project: &Project, lay: &JsLayout) -> Result<(Vec<String>, Vec<S
             }
         }
         let old = std::fs::read_to_string(project.root.join(&target)).unwrap_or_default();
-        let new = if old.trim().is_empty() { text.trim_end().to_string() + "\n" } else { format!("{}\n\n{}", old.trim_end(), text.trim_end()) + "\n" };
+        let new = if old.trim().is_empty() {
+            text.trim_end().to_string() + "\n"
+        } else {
+            format!("{}\n\n{}", old.trim_end(), text.trim_end()) + "\n"
+        };
         write_file(project, &target, &new, "the shared node")?;
         files.push(target);
     }
@@ -1746,7 +1968,8 @@ pub fn copies_text(project: &Project, name: Option<&str>) -> Result<String> {
         return Ok(notes.into_iter().map(|(_, m)| m + "\n").collect());
     };
     let rec = load_record(project);
-    let written: BTreeSet<&str> = rec.ids.values().filter(|r| r.name == name).map(|r| r.hash.as_str()).collect();
+    let written: BTreeSet<&str> =
+        rec.ids.values().filter(|r| r.name == name).map(|r| r.hash.as_str()).collect();
     let mut variants: Vec<(String, Vec<&Placed>)> = vec![];
     for p in placed.iter().filter(|p| p.name == name) {
         match variants.iter_mut().find(|(n, _)| *n == p.norm) {
@@ -1761,15 +1984,30 @@ pub fn copies_text(project: &Project, name: Option<&str>) -> Result<String> {
     let mut out = String::new();
     let first = variants[0].1[0];
     // Only copies of it: other code of the same name is no copy, and is named apart.
-    let (variants, others): (Vec<_>, Vec<_>) = variants.into_iter().enumerate().partition(|(i, (_, v))| *i == 0 || near_copy(first, v[0], inner_path(&lay, &first.file) == inner_path(&lay, &v[0].file)));
+    let (variants, others): (Vec<_>, Vec<_>) = variants.into_iter().enumerate().partition(|(i, (_, v))| {
+        *i == 0 || near_copy(first, v[0], inner_path(&lay, &first.file) == inner_path(&lay, &v[0].file))
+    });
     let variants: Vec<(String, Vec<&Placed>)> = variants.into_iter().map(|(_, v)| v).collect();
     let others: Vec<&str> = others.iter().flat_map(|(_, (_, v))| v.iter().map(|p| p.file.as_str())).collect();
-    let head = if written.contains(hash(&variants[0].0).as_str()) { "as nodewise last wrote it:" } else { "the most held:" };
+    let head = if written.contains(hash(&variants[0].0).as_str()) {
+        "as nodewise last wrote it:"
+    } else {
+        "the most held:"
+    };
     for (i, (_, v)) in variants.iter().enumerate() {
         let files: Vec<&str> = v.iter().map(|p| p.file.as_str()).collect();
-        out.push_str(&format!("{} `{name}` in {} file{}: {}\n", if i == 0 { head } else { "differs:" }, files.len(), if files.len() == 1 { "" } else { "s" }, files.join(", ")));
+        out.push_str(&format!(
+            "{} `{name}` in {} file{}: {}\n",
+            if i == 0 { head } else { "differs:" },
+            files.len(),
+            if files.len() == 1 { "" } else { "s" },
+            files.join(", ")
+        ));
         if i > 0 {
-            for l in crate::view::diff(&format!("{}{}", first.doc_text, first.code_text), &format!("{}{}", v[0].doc_text, v[0].code_text)) {
+            for l in crate::view::diff(
+                &format!("{}{}", first.doc_text, first.code_text),
+                &format!("{}{}", v[0].doc_text, v[0].code_text),
+            ) {
                 if l.mark != " " {
                     out.push_str(&format!("  {} {}\n", l.mark, l.text));
                 }
@@ -1791,13 +2029,28 @@ pub fn copies_text(project: &Project, name: Option<&str>) -> Result<String> {
 fn copies_join(project: &Project, name: &str, winner: &str) -> Result<crate::edit::Change> {
     let lay = layout(project);
     let placed = placed_all(project, &lay);
-    let w = placed.iter().find(|p| p.name == name && p.file == winner).ok_or_else(|| anyhow!("{winner} holds no top-level `{name}`"))?;
+    let w = placed
+        .iter()
+        .find(|p| p.name == name && p.file == winner)
+        .ok_or_else(|| anyhow!("{winner} holds no top-level `{name}`"))?;
     let rec = load_record(project);
-    let was = |f: &str| rec.ids.values().any(|r| r.name == name && r.files.iter().any(|x| x == f) && r.files.iter().any(|x| *x == w.file));
+    let was = |f: &str| {
+        rec.ids
+            .values()
+            .any(|r| r.name == name && r.files.iter().any(|x| x == f) && r.files.iter().any(|x| *x == w.file))
+    };
     let mut ed = Edits::default();
     let mut n = 0;
-    for p in placed.iter().filter(|p| p.name == name && p.kind == w.kind && p.file != w.file && (p.norm != w.norm || p.doc_text != w.doc_text)) {
-        if !(was(&p.file) || p.norm == w.norm || near_copy(w, p, inner_path(&lay, &p.file) == inner_path(&lay, &w.file))) {
+    for p in placed.iter().filter(|p| {
+        p.name == name
+            && p.kind == w.kind
+            && p.file != w.file
+            && (p.norm != w.norm || p.doc_text != w.doc_text)
+    }) {
+        if !(was(&p.file)
+            || p.norm == w.norm
+            || near_copy(w, p, inner_path(&lay, &p.file) == inner_path(&lay, &w.file)))
+        {
             continue;
         }
         ed.put(&p.file, p.code.0, p.code.1, w.code_text.clone());
@@ -1810,7 +2063,12 @@ fn copies_join(project: &Project, name: &str, winner: &str) -> Result<crate::edi
         bail!("every copy of `{name}` is already the same as {winner}'s");
     }
     let files = ed.apply(project, "the copies")?;
-    Ok(crate::edit::Change { op: "copies_join".into(), node: name.to_string(), files, note: format!("`{name}`: {n} copies made the same as {winner}'s; they are one node again") })
+    Ok(crate::edit::Change {
+        op: "copies_join".into(),
+        node: name.to_string(),
+        files,
+        note: format!("`{name}`: {n} copies made the same as {winner}'s; they are one node again"),
+    })
 }
 
 /// Takes several placements out of one file in one write (from its end, so offsets hold), then the
@@ -1847,12 +2105,19 @@ fn drop_from_exports(src: &str, gone: &BTreeSet<String>) -> String {
     let root = tree.root_node();
     let mut cuts: Vec<(usize, usize, String)> = vec![];
     let mut c = root.walk();
-    for s in root.named_children(&mut c).filter(|s| s.kind() == "export_statement" && s.child_by_field_name("declaration").is_none()) {
+    for s in root
+        .named_children(&mut c)
+        .filter(|s| s.kind() == "export_statement" && s.child_by_field_name("declaration").is_none())
+    {
         let specs = descendants(s, "export_specifier");
         if specs.is_empty() || s.child_by_field_name("source").is_some() {
             continue;
         }
-        let keep: Vec<&str> = specs.iter().filter(|sp| !sp.child_by_field_name("name").is_some_and(|nm| gone.contains(text(nm, src)))).map(|sp| text(*sp, src)).collect();
+        let keep: Vec<&str> = specs
+            .iter()
+            .filter(|sp| !sp.child_by_field_name("name").is_some_and(|nm| gone.contains(text(nm, src))))
+            .map(|sp| text(*sp, src))
+            .collect();
         if keep.len() < specs.len() {
             if keep.is_empty() {
                 let (a, b) = whole_lines(src, s.start_byte(), s.end_byte());
@@ -1872,7 +2137,12 @@ fn drop_from_exports(src: &str, gone: &BTreeSet<String>) -> String {
 
 /// Takes out the placements in `wanted` (file, name), one at a time (offsets move), then any that
 /// were left unused by those (what only they used), as long as `more` says so. Says each in a line.
-fn take_out_unused(project: &Project, mut wanted: BTreeSet<(String, String)>, more: &dyn Fn(&(String, String)) -> bool, why: &str) -> Result<(Vec<String>, BTreeSet<String>)> {
+fn take_out_unused(
+    project: &Project,
+    mut wanted: BTreeSet<(String, String)>,
+    more: &dyn Fn(&(String, String)) -> bool,
+    why: &str,
+) -> Result<(Vec<String>, BTreeSet<String>)> {
     let lay = layout(project);
     let mut lines = vec![];
     let mut names = BTreeSet::new();
@@ -1900,7 +2170,10 @@ fn take_out_unused(project: &Project, mut wanted: BTreeSet<(String, String)>, mo
         }
         done.extend(std::mem::take(&mut wanted));
         let after = placed_all(project, &lay);
-        wanted = unused_placements(project, &lay, &after).into_iter().filter(|u| !done.contains(u) && more(u)).collect();
+        wanted = unused_placements(project, &lay, &after)
+            .into_iter()
+            .filter(|u| !done.contains(u) && more(u))
+            .collect();
     }
     Ok((lines, names))
 }
@@ -1916,10 +2189,16 @@ fn used_nowhere(project: &Project, names: &BTreeSet<String>) -> Vec<String> {
         .filter(|n| !placed.iter().any(|p| &p.name == *n && lay.mod_of(&p.file).is_some()))
         .filter_map(|n| {
             let i = placed.iter().position(|p| &p.name == n)?;
-            let id = groups.iter().find(|(_, g)| g.contains(&i)).map(|(id, _)| id.clone()).unwrap_or_else(|| {
-                let module = lay.files.iter().find(|f| f.rel == placed[i].file).map(|f| f.module.clone()).unwrap_or_default();
-                format!("{module}::{n}")
-            });
+            let id =
+                groups.iter().find(|(_, g)| g.contains(&i)).map(|(id, _)| id.clone()).unwrap_or_else(|| {
+                    let module = lay
+                        .files
+                        .iter()
+                        .find(|f| f.rel == placed[i].file)
+                        .map(|f| f.module.clone())
+                        .unwrap_or_default();
+                    format!("{module}::{n}")
+                });
             Some(format!("`{n}` is used nowhere now: `== node_remove {id}` removes it as a node"))
         })
         .collect()
@@ -1934,21 +2213,41 @@ fn placements_from_use(project: &Project, target: &str) -> Result<crate::edit::C
     let bare = target.rsplit("::").next().unwrap_or(target).to_string();
     let all = target == "all";
     let unused = unused_placements(project, &lay, &placed);
-    let wanted: BTreeSet<(String, String)> = unused.iter().filter(|(_, n)| all || *n == bare).cloned().collect();
+    let wanted: BTreeSet<(String, String)> =
+        unused.iter().filter(|(_, n)| all || *n == bare).cloned().collect();
     if !all && !placed.iter().any(|p| p.name == bare) {
         bail!("no shared node `{target}` (`nodewise copies` lists the shared nodes)");
     }
     if wanted.is_empty() {
-        let note = if all { "every placement is used in its mod: nothing to take out".to_string() } else { format!("`{bare}` is used in every mod that holds it: nothing to take out") };
-        return Ok(crate::edit::Change { op: "placements_from_use".into(), node: target.to_string(), files: vec![], note });
+        let note = if all {
+            "every placement is used in its mod: nothing to take out".to_string()
+        } else {
+            format!("`{bare}` is used in every mod that holds it: nothing to take out")
+        };
+        return Ok(crate::edit::Change {
+            op: "placements_from_use".into(),
+            node: target.to_string(),
+            files: vec![],
+            note,
+        });
     }
-    let (lines, names) = take_out_unused(project, wanted, &|u| all || u.1 == bare || !unused.contains(u), "nothing there used it")?;
+    let (lines, names) = take_out_unused(
+        project,
+        wanted,
+        &|u| all || u.1 == bare || !unused.contains(u),
+        "nothing there used it",
+    )?;
     let mut note = lines.join("\n");
     for l in used_nowhere(project, &names) {
         note.push('\n');
         note.push_str(&l);
     }
-    let files: Vec<String> = lines.iter().filter_map(|l| l.rsplit_once('(').map(|(_, f)| f.trim_end_matches(')').to_string())).collect::<BTreeSet<_>>().into_iter().collect();
+    let files: Vec<String> = lines
+        .iter()
+        .filter_map(|l| l.rsplit_once('(').map(|(_, f)| f.trim_end_matches(')').to_string()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     Ok(crate::edit::Change { op: "placements_from_use".into(), node: target.to_string(), files, note })
 }
 
@@ -1960,7 +2259,10 @@ pub fn unused_placements_text(project: &Project) -> String {
     if u.is_empty() {
         return String::new();
     }
-    let mut out = format!("placements not used in their mod ({}; `== placements_from_use <node>` or `all` takes them out):\n", u.len());
+    let mut out = format!(
+        "placements not used in their mod ({}; `== placements_from_use <node>` or `all` takes them out):\n",
+        u.len()
+    );
     for (f, n) in &u {
         out.push_str(&format!("  `{n}` placed in {}, not used there ({f})\n", lay.mod_of(f).unwrap_or("?")));
     }
@@ -1993,16 +2295,24 @@ fn unused_placements(project: &Project, lay: &JsLayout, placed: &[Placed]) -> BT
     // The names each file's items use, worked out once (not once per placement).
     let mut uses: BTreeMap<&str, Vec<(&str, BTreeSet<String>)>> = BTreeMap::new();
     for q in placed {
-        uses.entry(q.file.as_str()).or_default().push((q.name.as_str(), idents_in(&q.code_text).into_iter().collect()));
+        uses.entry(q.file.as_str())
+            .or_default()
+            .push((q.name.as_str(), idents_in(&q.code_text).into_iter().collect()));
     }
     let mut out = BTreeSet::new();
     for (_, g) in &groups {
         for &i in g {
             let p = &placed[i];
-            if lay.mod_of(&p.file).is_none() || entries.contains(&(p.file.clone(), p.name.clone())) || imported.contains(&(p.file.clone(), p.name.clone())) || imported.contains(&(p.file.clone(), "*".to_string())) {
+            if lay.mod_of(&p.file).is_none()
+                || entries.contains(&(p.file.clone(), p.name.clone()))
+                || imported.contains(&(p.file.clone(), p.name.clone()))
+                || imported.contains(&(p.file.clone(), "*".to_string()))
+            {
                 continue;
             }
-            let inside = uses.get(p.file.as_str()).is_some_and(|v| v.iter().any(|(n, ids)| *n != p.name && ids.contains(&p.name)));
+            let inside = uses
+                .get(p.file.as_str())
+                .is_some_and(|v| v.iter().any(|(n, ids)| *n != p.name && ids.contains(&p.name)));
             if !inside {
                 out.insert((p.file.clone(), p.name.clone()));
             }
@@ -2069,7 +2379,12 @@ fn doc_set(project: &Project, db: &Db, target: &str, doc: &str) -> Result<crate:
             None => l.trim_end().to_string(),
         }
     };
-    let lines: Vec<String> = doc.trim().lines().map(bare).map(|l| if l.trim().is_empty() { "//".to_string() } else { format!("// {l}") }).collect();
+    let lines: Vec<String> = doc
+        .trim()
+        .lines()
+        .map(bare)
+        .map(|l| if l.trim().is_empty() { "//".to_string() } else { format!("// {l}") })
+        .collect();
     let block = if lines.is_empty() { String::new() } else { format!("{}\n", lines.join("\n")) };
     let comment_run = |src: &str, from: usize| -> usize {
         // The end of the `//` lines starting at `from`.
@@ -2093,7 +2408,12 @@ fn doc_set(project: &Project, db: &Db, target: &str, doc: &str) -> Result<crate:
             (false, false) => format!("{block}\n{rest}"),
         };
         write_file(project, &rel, &text, "doc_set")?;
-        return Ok(crate::edit::Change { op: "doc_set".into(), node: target.to_string(), files: vec![rel.clone()], note: format!("the header comment of {rel}") });
+        return Ok(crate::edit::Change {
+            op: "doc_set".into(),
+            node: target.to_string(),
+            files: vec![rel.clone()],
+            note: format!("the header comment of {rel}"),
+        });
     }
     let n = db.resolve(target)?;
     let src = read(project, &n.file)?;
@@ -2115,11 +2435,17 @@ fn doc_set(project: &Project, db: &Db, target: &str, doc: &str) -> Result<crate:
         }
         start = prev;
     }
-    let indent: String = src[line0..].chars().take_while(|c| *c == 0x20 as char || *c == 0x09 as char).collect();
+    let indent: String =
+        src[line0..].chars().take_while(|c| *c == 0x20 as char || *c == 0x09 as char).collect();
     let block: String = block.lines().map(|l| format!("{indent}{l}\n")).collect();
     let text = format!("{}{block}{}", &src[..start], &src[line0..]);
     write_file(project, &n.file, &text, "doc_set")?;
-    Ok(crate::edit::Change { op: "doc_set".into(), node: n.id.clone(), files: vec![n.file.clone()], note: format!("the comment above {}", n.name) })
+    Ok(crate::edit::Change {
+        op: "doc_set".into(),
+        node: n.id.clone(),
+        files: vec![n.file.clone()],
+        note: format!("the comment above {}", n.name),
+    })
 }
 
 fn read(project: &Project, rel: &str) -> Result<String> {
@@ -2154,11 +2480,19 @@ fn top_refs<'t>(root: Ts<'t>, src: &str, name: &str) -> Vec<Ts<'t>> {
         if !sh
             && matches!(
                 x.kind(),
-                "function_declaration" | "function_expression" | "function" | "arrow_function" | "method_definition" | "generator_function_declaration" | "generator_function"
+                "function_declaration"
+                    | "function_expression"
+                    | "function"
+                    | "arrow_function"
+                    | "method_definition"
+                    | "generator_function_declaration"
+                    | "generator_function"
             )
         {
             let mut b = BTreeSet::new();
-            if let Some(p) = x.child_by_field_name("parameters").or_else(|| x.child_by_field_name("parameter")) {
+            if let Some(p) =
+                x.child_by_field_name("parameters").or_else(|| x.child_by_field_name("parameter"))
+            {
                 pattern_names(p, src, &mut b);
             }
             if let Some(body) = x.child_by_field_name("body") {
@@ -2166,7 +2500,11 @@ fn top_refs<'t>(root: Ts<'t>, src: &str, name: &str) -> Vec<Ts<'t>> {
             }
             sh = b.contains(name);
         }
-        if !sh && matches!(x.kind(), "identifier" | "shorthand_property_identifier") && text(x, src) == name && !in_spec(x) {
+        if !sh
+            && matches!(x.kind(), "identifier" | "shorthand_property_identifier")
+            && text(x, src) == name
+            && !in_spec(x)
+        {
             out.push(x);
         }
         let mut c = x.walk();
@@ -2178,7 +2516,8 @@ fn top_refs<'t>(root: Ts<'t>, src: &str, name: &str) -> Vec<Ts<'t>> {
 }
 
 fn put_ref(ed: &mut Edits, rel: &str, x: Ts, old: &str, new: &str) {
-    let t = if x.kind() == "shorthand_property_identifier" { format!("{old}: {new}") } else { new.to_string() };
+    let t =
+        if x.kind() == "shorthand_property_identifier" { format!("{old}: {new}") } else { new.to_string() };
     ed.put(rel, x.start_byte(), x.end_byte(), t);
 }
 
@@ -2217,7 +2556,12 @@ fn rename(project: &Project, db: &Db, node: &str, new: &str) -> Result<crate::ed
     }
     // A node several mods hold: renamed in each placement (with the callers and imports of each).
     let base = n.id.split('.').next().unwrap_or(&n.id).to_string();
-    let homes: Vec<String> = db.placements.get(&n.id).or_else(|| db.placements.get(&base)).map(|v| v.iter().map(|(f, _)| f.clone()).collect()).unwrap_or_default();
+    let homes: Vec<String> = db
+        .placements
+        .get(&n.id)
+        .or_else(|| db.placements.get(&base))
+        .map(|v| v.iter().map(|(f, _)| f.clone()).collect())
+        .unwrap_or_default();
     if homes.len() < 2 {
         return rename_at(project, db, n, new);
     }
@@ -2228,7 +2572,13 @@ fn rename(project: &Project, db: &Db, node: &str, new: &str) -> Result<crate::ed
         let mut m = n.clone();
         m.file = f;
         let ch = rename_at(project, db, m, new)?;
-        places += ch.note.split(": ").nth(1).and_then(|t| t.split(' ').next()).and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
+        places += ch
+            .note
+            .split(": ")
+            .nth(1)
+            .and_then(|t| t.split(' ').next())
+            .and_then(|x| x.parse::<usize>().ok())
+            .unwrap_or(0);
         match all.as_mut() {
             None => all = Some(ch),
             Some(a) => {
@@ -2243,7 +2593,10 @@ fn rename(project: &Project, db: &Db, node: &str, new: &str) -> Result<crate::ed
     let mut ch = all.ok_or_else(|| anyhow!("no placement of {node}"))?;
     let old = n.name.rsplit('.').next().unwrap_or(&n.name);
     let rest: Vec<String> = ch.note.lines().skip(1).map(str::to_string).collect();
-    ch.note = format!("renamed {old} to {new}: {places} places in {} files (its {count} placements, their callers and imports)", ch.files.len());
+    ch.note = format!(
+        "renamed {old} to {new}: {places} places in {} files (its {count} placements, their callers and imports)",
+        ch.files.len()
+    );
     for l in rest {
         ch.note.push('\n');
         ch.note.push_str(&l);
@@ -2257,7 +2610,10 @@ fn rename(project: &Project, db: &Db, node: &str, new: &str) -> Result<crate::ed
 /// nothing resolved, which can only reach one of them.
 fn rename_family(project: &Project, db: &Db, family: &[Node], new: &str) -> Result<crate::edit::Change> {
     let lay = layout(project);
-    if new.is_empty() || new.starts_with(|c: char| c.is_ascii_digit()) || !new.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+    if new.is_empty()
+        || new.starts_with(|c: char| c.is_ascii_digit())
+        || !new.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
         bail!("`{new}` is no JavaScript name");
     }
     let first = &family[0];
@@ -2276,7 +2632,13 @@ fn rename_family(project: &Project, db: &Db, family: &[Node], new: &str) -> Resu
         let src = read(project, &m.file)?;
         let tree = parse(&src).ok_or_else(|| anyhow!("{} does not parse", m.file))?;
         let cls = m.owner.clone().unwrap_or_default();
-        let Some(class) = descendants(tree.root_node(), "class_declaration").into_iter().chain(descendants(tree.root_node(), "class")).find(|c| c.child_by_field_name("name").is_some_and(|x| text(x, &src) == cls)) else { continue };
+        let Some(class) = descendants(tree.root_node(), "class_declaration")
+            .into_iter()
+            .chain(descendants(tree.root_node(), "class"))
+            .find(|c| c.child_by_field_name("name").is_some_and(|x| text(x, &src) == cls))
+        else {
+            continue;
+        };
         let Some(body) = class.child_by_field_name("body") else { continue };
         let mut c = body.walk();
         for md in body.named_children(&mut c).filter(|x| x.kind() == "method_definition") {
@@ -2301,7 +2663,13 @@ fn rename_family(project: &Project, db: &Db, family: &[Node], new: &str) -> Resu
     }
     // The uses the TypeScript server resolved to any member, where it read the files as they are.
     let ans = crate::lsp::load(project, &crate::lsp::TYPESCRIPT);
-    let fresh = |rel: &str| -> bool { ans.as_ref().is_some_and(|a| a.hashes.get(rel).is_some_and(|h| read(project, rel).ok().map(|s| file_hash(&s)).as_ref() == Some(h))) };
+    let fresh = |rel: &str| -> bool {
+        ans.as_ref().is_some_and(|a| {
+            a.hashes
+                .get(rel)
+                .is_some_and(|h| read(project, rel).ok().map(|s| file_hash(&s)).as_ref() == Some(h))
+        })
+    };
     if let Some(a) = &ans {
         for (_, uses) in a.refs.iter().filter(|(x, _)| decls.contains(x)) {
             for (f, b) in uses {
@@ -2319,7 +2687,11 @@ fn rename_family(project: &Project, db: &Db, family: &[Node], new: &str) -> Resu
     }
     // Calls on a receiver nothing resolved: renamed when the family holds every method of the name.
     let ids: BTreeSet<&str> = family.iter().map(|m| m.id.as_str()).collect();
-    let all_ours = db.nodes.iter().filter(|x| x.kind == Kind::Method && x.name.rsplit('.').next() == Some(old.as_str())).all(|x| ids.contains(x.id.as_str()));
+    let all_ours = db
+        .nodes
+        .iter()
+        .filter(|x| x.kind == Kind::Method && x.name.rsplit('.').next() == Some(old.as_str()))
+        .all(|x| ids.contains(x.id.as_str()));
     let mut by_name = vec![];
     for f in &lay.files {
         let Ok(fs) = read(project, &f.rel) else { continue };
@@ -2330,7 +2702,9 @@ fn rename_family(project: &Project, db: &Db, family: &[Node], new: &str) -> Resu
                 && text(p, &fs) == old
             {
                 let at = (f.rel.clone(), p.start_byte());
-                if done.contains(&at) || (fresh(&f.rel) && ans.as_ref().is_some_and(|a| a.resolved.contains(&at))) {
+                if done.contains(&at)
+                    || (fresh(&f.rel) && ans.as_ref().is_some_and(|a| a.resolved.contains(&at)))
+                {
                     continue;
                 }
                 let line = format!("{}:{}", f.rel, line_of(&fs, p.start_byte()));
@@ -2345,7 +2719,12 @@ fn rename_family(project: &Project, db: &Db, family: &[Node], new: &str) -> Resu
     }
     let files = ed.apply(project, "rename")?;
     let names: Vec<&str> = family.iter().map(|m| m.name.as_str()).collect();
-    let mut note = format!("renamed {old} to {new} in its family ({}): {places} places in {} file{}", names.join(", "), files.len(), if files.len() == 1 { "" } else { "s" });
+    let mut note = format!(
+        "renamed {old} to {new} in its family ({}): {places} places in {} file{}",
+        names.join(", "),
+        files.len(),
+        if files.len() == 1 { "" } else { "s" }
+    );
     if !by_name.is_empty() {
         if all_ours {
             note.push_str(&format!("\n`.{old}` on a receiver nothing resolved, renamed too (every method named {old} is in this family): {}", by_name.join(", ")));
@@ -2355,15 +2734,26 @@ fn rename_family(project: &Project, db: &Db, family: &[Node], new: &str) -> Resu
     }
     let docs = crate::query::word_in_docs(project, &old);
     if !docs.is_empty() {
-        note.push_str(&format!("\n\"{old}\" is still in docs or other text files (not changed): {}", docs.join(", ")));
+        note.push_str(&format!(
+            "\n\"{old}\" is still in docs or other text files (not changed): {}",
+            docs.join(", ")
+        ));
     }
-    let new_id = format!("{}::{}::{}", first.krate, first.module, first.name.rsplit_once('.').map_or(new.to_string(), |(c, _)| format!("{c}.{new}")));
+    let new_id = format!(
+        "{}::{}::{}",
+        first.krate,
+        first.module,
+        first.name.rsplit_once('.').map_or(new.to_string(), |(c, _)| format!("{c}.{new}"))
+    );
     Ok(crate::edit::Change { op: "rename".into(), node: new_id, files, note })
 }
 
 fn rename_at(project: &Project, db: &Db, n: Node, new: &str) -> Result<crate::edit::Change> {
     let lay = layout(project);
-    if new.is_empty() || new.starts_with(|c: char| c.is_ascii_digit()) || !new.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+    if new.is_empty()
+        || new.starts_with(|c: char| c.is_ascii_digit())
+        || !new.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
         bail!("`{new}` is no JavaScript name");
     }
     let old = n.name.rsplit('.').next().unwrap_or(&n.name).to_string();
@@ -2404,13 +2794,24 @@ fn rename_at(project: &Project, db: &Db, n: Node, new: &str) -> Result<crate::ed
         }
         // The uses the TypeScript server resolved to this method, where it read the files as they are.
         let ans = crate::lsp::load(project, &crate::lsp::TYPESCRIPT);
-        let fresh = |rel: &str| -> bool { ans.as_ref().is_some_and(|a| a.hashes.get(rel).is_some_and(|h| read(project, rel).ok().map(|s| file_hash(&s)).as_ref() == Some(h))) };
+        let fresh = |rel: &str| -> bool {
+            ans.as_ref().is_some_and(|a| {
+                a.hashes
+                    .get(rel)
+                    .is_some_and(|h| read(project, rel).ok().map(|s| file_hash(&s)).as_ref() == Some(h))
+            })
+        };
         if let (Some(a), Some(d)) = (&ans, decl)
             && fresh(&n.file)
             && let Some((_, uses)) = a.refs.iter().find(|(x, _)| x.0 == n.file && x.1 == d)
         {
             // A use the server also resolves to another method (a receiver of either type) stays.
-            let others: BTreeSet<&(String, usize)> = a.refs.iter().filter(|(x, _)| !(x.0 == n.file && x.1 == d)).flat_map(|(_, u)| u.iter()).collect();
+            let others: BTreeSet<&(String, usize)> = a
+                .refs
+                .iter()
+                .filter(|(x, _)| !(x.0 == n.file && x.1 == d))
+                .flat_map(|(_, u)| u.iter())
+                .collect();
             for (f, b) in uses {
                 if !fresh(f) || done.contains(&(f.clone(), *b)) {
                     continue;
@@ -2434,13 +2835,16 @@ fn rename_at(project: &Project, db: &Db, n: Node, new: &str) -> Result<crate::ed
             let Ok(fs) = read(project, &f.rel) else { continue };
             let Some(t) = parse(&fs) else { continue };
             for me in descendants(t.root_node(), "member_expression") {
-                if let (Some(o), Some(p)) = (me.child_by_field_name("object"), me.child_by_field_name("property"))
+                if let (Some(o), Some(p)) =
+                    (me.child_by_field_name("object"), me.child_by_field_name("property"))
                     && o.kind() != "this"
                     && text(p, &fs) == old
                 {
                     let at = (f.rel.clone(), p.start_byte());
                     // Resolved to this method (renamed above) or to another: not unknown.
-                    if done.contains(&at) || (fresh(&f.rel) && ans.as_ref().is_some_and(|a| a.resolved.contains(&at))) {
+                    if done.contains(&at)
+                        || (fresh(&f.rel) && ans.as_ref().is_some_and(|a| a.resolved.contains(&at)))
+                    {
                         continue;
                     }
                     by_name.push(format!("{}:{}", f.rel, line_of(&fs, p.start_byte())));
@@ -2465,13 +2869,19 @@ fn rename_at(project: &Project, db: &Db, n: Node, new: &str) -> Result<crate::ed
             let fs = read(project, &f.rel)?;
             let Some(t) = parse(&fs) else { continue };
             let froot = t.root_node();
-            for im in imports_of(froot, &fs, &lay, &f.rel).into_iter().filter(|im| im.file.as_deref() == Some(n.file.as_str())) {
+            for im in imports_of(froot, &fs, &lay, &f.rel)
+                .into_iter()
+                .filter(|im| im.file.as_deref() == Some(n.file.as_str()))
+            {
                 for spec in descendants(im.stmt, "import_specifier") {
-                    let Some(nm) = spec.child_by_field_name("name").filter(|x| text(*x, &fs) == old) else { continue };
+                    let Some(nm) = spec.child_by_field_name("name").filter(|x| text(*x, &fs) == old) else {
+                        continue;
+                    };
                     ed.put(&f.rel, nm.start_byte(), nm.end_byte(), new);
                     places += 1;
                     if spec.child_by_field_name("alias").is_none() {
-                        if db.nodes.iter().any(|m| m.file == f.rel && m.kind != Kind::Method && m.name == new) {
+                        if db.nodes.iter().any(|m| m.file == f.rel && m.kind != Kind::Method && m.name == new)
+                        {
                             bail!("{} already has a `{new}`; nothing was renamed", f.rel);
                         }
                         for r in top_refs(froot, &fs, &old) {
@@ -2485,7 +2895,8 @@ fn rename_at(project: &Project, db: &Db, n: Node, new: &str) -> Result<crate::ed
                         continue;
                     }
                     for me in descendants(froot, "member_expression") {
-                        if let (Some(o), Some(p)) = (me.child_by_field_name("object"), me.child_by_field_name("property"))
+                        if let (Some(o), Some(p)) =
+                            (me.child_by_field_name("object"), me.child_by_field_name("property"))
                             && text(o, &fs) == local
                             && text(p, &fs) == old
                         {
@@ -2498,8 +2909,17 @@ fn rename_at(project: &Project, db: &Db, n: Node, new: &str) -> Result<crate::ed
         }
     }
     let files = ed.apply(project, "rename")?;
-    let new_id = format!("{}::{}::{}", n.krate, n.module, n.name.rsplit_once('.').map_or(new.to_string(), |(c, _)| format!("{c}.{new}")));
-    let mut note = format!("renamed {old} to {new}: {places} places in {} file{}", files.len(), if files.len() == 1 { "" } else { "s" });
+    let new_id = format!(
+        "{}::{}::{}",
+        n.krate,
+        n.module,
+        n.name.rsplit_once('.').map_or(new.to_string(), |(c, _)| format!("{c}.{new}"))
+    );
+    let mut note = format!(
+        "renamed {old} to {new}: {places} places in {} file{}",
+        files.len(),
+        if files.len() == 1 { "" } else { "s" }
+    );
     if !by_name.is_empty() {
         note.push_str(&format!("\n`.{old}` on a receiver nothing resolved (unknown), left as they are; check whether they are this method: {}", by_name.join(", ")));
     }
@@ -2508,7 +2928,10 @@ fn rename_at(project: &Project, db: &Db, n: Node, new: &str) -> Result<crate::ed
     }
     let docs = crate::query::word_in_docs(project, &old);
     if !docs.is_empty() {
-        note.push_str(&format!("\n\"{old}\" is still in docs or other text files (not changed): {}", docs.join(", ")));
+        note.push_str(&format!(
+            "\n\"{old}\" is still in docs or other text files (not changed): {}",
+            docs.join(", ")
+        ));
     }
     Ok(crate::edit::Change { op: "rename".into(), node: new_id, files, note })
 }
@@ -2525,14 +2948,21 @@ fn import_without(stmt: Ts, src: &str, drop: &BTreeSet<String>) -> Option<String
             match part.kind() {
                 "identifier" if !drop.contains(text(part, src)) => parts.push(text(part, src).to_string()),
                 "namespace_import" => {
-                    let local = descendants(part, "identifier").first().map(|i| text(*i, src).to_string()).unwrap_or_default();
+                    let local = descendants(part, "identifier")
+                        .first()
+                        .map(|i| text(*i, src).to_string())
+                        .unwrap_or_default();
                     if !drop.contains(&local) {
                         parts.push(text(part, src).to_string());
                     }
                 }
                 "named_imports" => {
                     for spec in descendants(part, "import_specifier") {
-                        let local = spec.child_by_field_name("alias").or_else(|| spec.child_by_field_name("name")).map(|x| text(x, src)).unwrap_or("");
+                        let local = spec
+                            .child_by_field_name("alias")
+                            .or_else(|| spec.child_by_field_name("name"))
+                            .map(|x| text(x, src))
+                            .unwrap_or("");
                         if !drop.contains(local) {
                             named.push(text(spec, src).to_string());
                         }
@@ -2570,7 +3000,11 @@ fn merge_import(ed: &mut Edits, rel: &str, src: &str, source: &str, names: &BTre
     let root = tree.root_node();
     let mut c = root.walk();
     let stmts: Vec<Ts> = root.named_children(&mut c).filter(|s| s.kind() == "import_statement").collect();
-    let same: Vec<Ts> = stmts.iter().copied().filter(|s| s.child_by_field_name("source").is_some_and(|x| string_value(x, src) == source)).collect();
+    let same: Vec<Ts> = stmts
+        .iter()
+        .copied()
+        .filter(|s| s.child_by_field_name("source").is_some_and(|x| string_value(x, src) == source))
+        .collect();
     let mut have = BTreeSet::new();
     for s in &same {
         for id in descendants(*s, "identifier") {
@@ -2582,17 +3016,29 @@ fn merge_import(ed: &mut Edits, rel: &str, src: &str, source: &str, names: &BTre
         return;
     }
     let spec = |(l, i): &(String, String)| if l == i { l.clone() } else { format!("{i} as {l}") };
-    let named: Vec<String> = missing.iter().filter(|(_, i)| i != "default" && i != "*").map(|x| spec(x)).collect();
+    let named: Vec<String> =
+        missing.iter().filter(|(_, i)| i != "default" && i != "*").map(|x| spec(x)).collect();
     let mut lines = vec![];
-    let quote = stmts.first().and_then(|s| s.child_by_field_name("source")).map(|x| if text(x, src).starts_with('\'') { '\'' } else { '"' }).unwrap_or('"');
+    let quote = stmts
+        .first()
+        .and_then(|s| s.child_by_field_name("source"))
+        .map(|x| if text(x, src).starts_with('\'') { '\'' } else { '"' })
+        .unwrap_or('"');
     let joined = same.iter().find_map(|s| descendants(*s, "named_imports").into_iter().next());
     if !named.is_empty() {
         match joined {
             Some(ni) => {
                 let specs = descendants(ni, "import_specifier");
                 match specs.last() {
-                    Some(last) => ed.put(rel, last.end_byte(), last.end_byte(), format!(", {}", named.join(", "))),
-                    None => ed.put(rel, ni.start_byte() + 1, ni.start_byte() + 1, format!(" {} ", named.join(", "))),
+                    Some(last) => {
+                        ed.put(rel, last.end_byte(), last.end_byte(), format!(", {}", named.join(", ")))
+                    }
+                    None => ed.put(
+                        rel,
+                        ni.start_byte() + 1,
+                        ni.start_byte() + 1,
+                        format!(" {} ", named.join(", ")),
+                    ),
                 }
             }
             None => lines.push(format!("import {{ {} }} from {quote}{source}{quote};", named.join(", "))),
@@ -2669,15 +3115,24 @@ fn idents_in(code: &str) -> BTreeSet<String> {
 
 /// Takes out the import bindings of a file that no code of it names any more, among `candidates`
 /// (the names of code just taken out of it).
-fn drop_unused_imports(project: &Project, lay: &JsLayout, rel: &str, candidates: &BTreeSet<String>) -> Result<bool> {
+fn drop_unused_imports(
+    project: &Project,
+    lay: &JsLayout,
+    rel: &str,
+    candidates: &BTreeSet<String>,
+) -> Result<bool> {
     let src = read(project, rel)?;
     let Some(tree) = parse(&src) else { return Ok(false) };
     let root = tree.root_node();
     let mut ed = Edits::default();
     let mut any = false;
     for im in imports_of(root, &src, lay, rel) {
-        let unused: BTreeSet<String> =
-            im.names.iter().map(|(l, _)| l.clone()).filter(|l| candidates.contains(l) && top_refs(root, &src, l).is_empty()).collect();
+        let unused: BTreeSet<String> = im
+            .names
+            .iter()
+            .map(|(l, _)| l.clone())
+            .filter(|l| candidates.contains(l) && top_refs(root, &src, l).is_empty())
+            .collect();
         if !unused.is_empty() {
             replace_import(&mut ed, rel, &src, im.stmt, &unused);
             any = true;
@@ -2694,12 +3149,21 @@ fn short(id: &str) -> &str {
 /// Removes JavaScript nodes (a class with its methods), the imports and export-list entries that
 /// name them, and the imports only their code used. Refused while code outside them uses them,
 /// unless `with_callers`; `with_used` also takes what only they used.
-fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with_used: bool) -> Result<crate::edit::Change> {
+fn remove(
+    project: &Project,
+    db: &Db,
+    nodes: &[String],
+    with_callers: bool,
+    with_used: bool,
+) -> Result<crate::edit::Change> {
     let family = crate::query::family_on_remove(db, nodes)?;
     let lay = layout(project);
     let by_id: BTreeMap<&str, &Node> = db.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let mut ids: BTreeSet<String> = nodes.iter().map(|q| db.resolve(q).map(|n| n.id.clone())).collect::<Result<_>>()?;
-    let class_of = |n: &Node| n.owner.as_ref().filter(|_| n.kind == Kind::Method).map(|o| format!("{}::{}::{o}", n.krate, n.module));
+    let mut ids: BTreeSet<String> =
+        nodes.iter().map(|q| db.resolve(q).map(|n| n.id.clone())).collect::<Result<_>>()?;
+    let class_of = |n: &Node| {
+        n.owner.as_ref().filter(|_| n.kind == Kind::Method).map(|o| format!("{}::{}::{o}", n.krate, n.module))
+    };
     let with_methods = |ids: &mut BTreeSet<String>| {
         for n in &db.nodes {
             if let Some(c) = class_of(n)
@@ -2713,7 +3177,12 @@ fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with
     let asked = ids.clone();
     if with_callers {
         loop {
-            let more: Vec<String> = db.links.iter().filter(|l| ids.contains(&l.to) && !ids.contains(&l.from)).map(|l| l.from.clone()).collect();
+            let more: Vec<String> = db
+                .links
+                .iter()
+                .filter(|l| ids.contains(&l.to) && !ids.contains(&l.from))
+                .map(|l| l.from.clone())
+                .collect();
             if more.is_empty() {
                 break;
             }
@@ -2728,15 +3197,28 @@ fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with
     // In a script, judged at its end: a later step may change the users.
     if !users.is_empty() && crate::journal::is_open() {
         for (t, _) in &users {
-            let froms: BTreeSet<String> = db.links.iter().filter(|l| &l.to == t && !ids.contains(&l.from)).map(|l| l.from.clone()).collect();
+            let froms: BTreeSet<String> = db
+                .links
+                .iter()
+                .filter(|l| &l.to == t && !ids.contains(&l.from))
+                .map(|l| l.from.clone())
+                .collect();
             let is_method = by_id.get(t.as_str()).is_some_and(|n| n.kind == Kind::Method);
             crate::remove::defer_js(t, short(t).rsplit('.').next().unwrap_or(t), is_method, froms);
         }
         users.clear();
     }
     if !users.is_empty() {
-        let who: Vec<String> = users.iter().map(|(t, f)| format!("{} is used by {}", short(t), f.iter().cloned().collect::<Vec<_>>().join(", "))).collect();
-        bail!("{}. Remove them in the same call, change them first, or pass {{ with_callers: true }}; nothing was removed", who.join("; "));
+        let who: Vec<String> = users
+            .iter()
+            .map(|(t, f)| {
+                format!("{} is used by {}", short(t), f.iter().cloned().collect::<Vec<_>>().join(", "))
+            })
+            .collect();
+        bail!(
+            "{}. Remove them in the same call, change them first, or pass {{ with_callers: true }}; nothing was removed",
+            who.join("; ")
+        );
     }
     if with_used {
         loop {
@@ -2774,7 +3256,10 @@ fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with
             let src = &texts[&file];
             let (s, e) = whole_lines(src, span.start_byte, span.end_byte);
             ed.put(&file, s, e, "");
-            gone_names.entry(file.clone()).or_default().extend(idents_in(&src[span.start_byte..span.end_byte]));
+            gone_names
+                .entry(file.clone())
+                .or_default()
+                .extend(idents_in(&src[span.start_byte..span.end_byte]));
         }
     }
     // Imports of them and export lists that name them.
@@ -2794,21 +3279,32 @@ fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with
         let root = tree.root_node();
         for im in imports_of(root, &src, &lay, &f.rel) {
             let Some(file) = &im.file else { continue };
-            let drop: BTreeSet<String> = im.names.iter().filter(|(_, i)| i != "*" && removed_names(file, i)).map(|(l, _)| l.clone()).collect();
+            let drop: BTreeSet<String> = im
+                .names
+                .iter()
+                .filter(|(_, i)| i != "*" && removed_names(file, i))
+                .map(|(l, _)| l.clone())
+                .collect();
             if !drop.is_empty() {
                 replace_import(&mut ed, &f.rel, &src, im.stmt, &drop);
             }
         }
         if gone_names.contains_key(&f.rel) {
             let mut c = root.walk();
-            for s in root.named_children(&mut c).filter(|s| s.kind() == "export_statement" && s.child_by_field_name("declaration").is_none()) {
+            for s in root
+                .named_children(&mut c)
+                .filter(|s| s.kind() == "export_statement" && s.child_by_field_name("declaration").is_none())
+            {
                 let specs = descendants(s, "export_specifier");
                 if specs.is_empty() {
                     continue;
                 }
                 let keep: Vec<&str> = specs
                     .iter()
-                    .filter(|sp| !sp.child_by_field_name("name").is_some_and(|nm| removed_names(&f.rel, text(nm, &src))))
+                    .filter(|sp| {
+                        !sp.child_by_field_name("name")
+                            .is_some_and(|nm| removed_names(&f.rel, text(nm, &src)))
+                    })
                     .map(|sp| text(*sp, &src))
                     .collect();
                 if keep.len() < specs.len() {
@@ -2816,7 +3312,12 @@ fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with
                         let (a, b) = whole_lines(&src, s.start_byte(), s.end_byte());
                         ed.put(&f.rel, a, b, "");
                     } else {
-                        ed.put(&f.rel, s.start_byte(), s.end_byte(), format!("export {{ {} }};", keep.join(", ")));
+                        ed.put(
+                            &f.rel,
+                            s.start_byte(),
+                            s.end_byte(),
+                            format!("export {{ {} }};", keep.join(", ")),
+                        );
                     }
                 }
             }
@@ -2828,7 +3329,11 @@ fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with
             files.push(rel.clone());
         }
     }
-    let shown: Vec<&str> = ids.iter().filter(|i| !by_id.get(i.as_str()).is_some_and(|n| class_of(n).is_some_and(|c| ids.contains(&c)))).map(|i| short(i)).collect();
+    let shown: Vec<&str> = ids
+        .iter()
+        .filter(|i| !by_id.get(i.as_str()).is_some_and(|n| class_of(n).is_some_and(|c| ids.contains(&c))))
+        .map(|i| short(i))
+        .collect();
     let mut note = format!("removed: {}", shown.join(", "));
     let also: Vec<&str> = ids.iter().filter(|i| !asked.contains(*i)).map(|i| short(i)).collect();
     if !also.is_empty() {
@@ -2843,11 +3348,22 @@ fn remove(project: &Project, db: &Db, nodes: &[String], with_callers: bool, with
         }
     }
     if !left.is_empty() {
-        note.push_str(&format!("\nstill named in docs or other text files (not changed): {}", left.join("; ")));
+        note.push_str(&format!(
+            "\nstill named in docs or other text files (not changed): {}",
+            left.join("; ")
+        ));
     }
-    let maybe: BTreeSet<String> = db.unknown_links.iter().filter(|l| ids.contains(&l.to) && !ids.contains(&l.from)).map(|l| l.from.clone()).collect();
+    let maybe: BTreeSet<String> = db
+        .unknown_links
+        .iter()
+        .filter(|l| ids.contains(&l.to) && !ids.contains(&l.from))
+        .map(|l| l.from.clone())
+        .collect();
     if !maybe.is_empty() {
-        note.push_str(&format!("\nmay have been reached from (unknown receiver, check them): {}", maybe.into_iter().collect::<Vec<_>>().join(", ")));
+        note.push_str(&format!(
+            "\nmay have been reached from (unknown receiver, check them): {}",
+            maybe.into_iter().collect::<Vec<_>>().join(", ")
+        ));
     }
     for l in family {
         note.push('\n');
@@ -2862,7 +3378,9 @@ fn exported(text_: &str) -> String {
     let root = t.root_node();
     let mut c = root.walk();
     match root.named_children(&mut c).find(|n| n.kind() != "comment") {
-        Some(s) if s.kind() != "export_statement" => format!("{}export {}", &text_[..s.start_byte()], &text_[s.start_byte()..]),
+        Some(s) if s.kind() != "export_statement" => {
+            format!("{}export {}", &text_[..s.start_byte()], &text_[s.start_byte()..])
+        }
         _ => text_.to_string(),
     }
 }
@@ -2876,7 +3394,11 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
     if lay.file_of(module).is_none()
         && let Some(n) = db.nodes.iter().find(|n| n.id == module)
     {
-        bail!("`{module}` is a {} in {}, not a module: the last name of node_move is the module the nodes go to (`<mod>::<file>` or `<shared folder>::<file>`)", n.kind.as_str(), n.file);
+        bail!(
+            "`{module}` is a {} in {}, not a module: the last name of node_move is the module the nodes go to (`<mod>::<file>` or `<shared folder>::<file>`)",
+            n.kind.as_str(),
+            n.file
+        );
     }
     // A new module under an existing one's name (`tabs::main::x` beside `tabs/main.js`) is a slip.
     if lay.file_of(module).is_none() {
@@ -2884,12 +3406,18 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
         for k in 2..parts.len() {
             let head = parts[..k].join("::");
             if let Some(f) = lay.file_of(&head) {
-                bail!("`{head}` is the module {}: a new module `{module}` would be a folder beside it. Give an existing module or a new `<mod>::<file>`", f.rel);
+                bail!(
+                    "`{head}` is the module {}: a new module `{module}` would be a folder beside it. Give an existing module or a new `<mod>::<file>`",
+                    f.rel
+                );
             }
         }
     }
     let target = lay.file_of(module).cloned().or_else(|| lay.new_file(module)).ok_or_else(|| {
-        anyhow!("no module `{module}`: give `<mod>::<file>` (`{}`) or `<shared folder>::<file>`", lay.files.first().map(|f| format!("{}::{}", f.krate, f.module)).unwrap_or_default())
+        anyhow!(
+            "no module `{module}`: give `<mod>::<file>` (`{}`) or `<shared folder>::<file>`",
+            lay.files.first().map(|f| format!("{}::{}", f.krate, f.module)).unwrap_or_default()
+        )
     })?;
     let tgt_shared = lay.is_shared(&target.rel);
     let mut moving: Vec<Node> = vec![];
@@ -2905,7 +3433,8 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
     }
     moving.sort_by_key(|n| (n.file.clone(), n.span.start_byte));
     let ids: BTreeSet<String> = moving.iter().map(|n| n.id.clone()).collect();
-    let in_moving = |id: &str| ids.contains(id) || moving.iter().any(|m| id.starts_with(&format!("{}.", m.id)));
+    let in_moving =
+        |id: &str| ids.contains(id) || moving.iter().any(|m| id.starts_with(&format!("{}.", m.id)));
     let by_id: BTreeMap<&str, &Node> = db.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for f in moving.iter().map(|n| n.file.clone()).chain([target.rel.clone()]) {
@@ -2917,7 +3446,11 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
     let mut need: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
     let mut need_ext: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
     for n in &moving {
-        for l in db.links.iter().filter(|l| in_moving(&l.from) && (l.from == n.id || l.from.starts_with(&format!("{}.", n.id)))) {
+        for l in db
+            .links
+            .iter()
+            .filter(|l| in_moving(&l.from) && (l.from == n.id || l.from.starts_with(&format!("{}.", n.id))))
+        {
             if in_moving(&l.to) {
                 continue;
             }
@@ -2926,7 +3459,13 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
                 continue;
             }
             if tgt_shared && !lay.is_shared(&c.file) {
-                bail!("{} uses {}, which stays in mod {}: a shared module cannot import from a mod; move {} too", n.name, c.name, c.krate, c.name);
+                bail!(
+                    "{} uses {}, which stays in mod {}: a shared module cannot import from a mod; move {} too",
+                    n.name,
+                    c.name,
+                    c.krate,
+                    c.name
+                );
             }
             let top = c.owner.clone().filter(|_| c.kind == Kind::Method).unwrap_or_else(|| c.name.clone());
             need.entry(c.file.clone()).or_default().insert((top.clone(), top));
@@ -2940,7 +3479,10 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
                 }
                 for (local, imported) in &im.names {
                     if used.contains(local) {
-                        need_ext.entry(im.source.clone()).or_default().insert((local.clone(), imported.clone()));
+                        need_ext
+                            .entry(im.source.clone())
+                            .or_default()
+                            .insert((local.clone(), imported.clone()));
                     }
                 }
             }
@@ -2967,7 +3509,12 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
         let t = &src[n.span.start_byte..n.span.end_byte];
         let outside = users.values().any(|s| s.contains(&n.name));
         let t = if outside && !n.public { exported(t) } else { t.to_string() };
-        let joined = prev.as_ref().filter(|(f, e)| *f == n.file && *e <= n.span.start_byte && src[*e..n.span.start_byte].trim().is_empty()).map(|(_, e)| *e);
+        let joined = prev
+            .as_ref()
+            .filter(|(f, e)| {
+                *f == n.file && *e <= n.span.start_byte && src[*e..n.span.start_byte].trim().is_empty()
+            })
+            .map(|(_, e)| *e);
         match joined {
             Some(e) => {
                 moved.push_str(&src[e..n.span.start_byte]);
@@ -2995,7 +3542,13 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
         ed.put(f, a, b, "");
     }
     let tsrc = texts[&target.rel].clone();
-    let lead = if tsrc.is_empty() { "" } else if tsrc.ends_with('\n') { "" } else { "\n" };
+    let lead = if tsrc.is_empty() {
+        ""
+    } else if tsrc.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
     let body = if tsrc.is_empty() { moved.clone() } else { moved.clone() };
     ed.put(&target.rel, tsrc.len(), tsrc.len(), format!("{lead}{body}"));
     for (file, names) in &need {
@@ -3036,13 +3589,15 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
                     covered.extend(im.names.iter().map(|(_, i)| i.clone()));
                     continue;
                 }
-                let drop: BTreeSet<String> = im.names.iter().filter(|(_, i)| names.contains(i)).map(|(l, _)| l.clone()).collect();
+                let drop: BTreeSet<String> =
+                    im.names.iter().filter(|(_, i)| names.contains(i)).map(|(l, _)| l.clone()).collect();
                 if !drop.is_empty() {
                     replace_import(&mut ed, file, &src, im.stmt, &drop);
                 }
             }
         }
-        let pairs: BTreeSet<(String, String)> = names.iter().filter(|n| !covered.contains(*n)).map(|n| (n.clone(), n.clone())).collect();
+        let pairs: BTreeSet<(String, String)> =
+            names.iter().filter(|n| !covered.contains(*n)).map(|n| (n.clone(), n.clone())).collect();
         if !pairs.is_empty() {
             merge_import(&mut ed, file, &src, &new_path, &pairs);
         }
@@ -3065,20 +3620,40 @@ fn node_move(project: &Project, db: &Db, nodes: &[String], module: &str) -> Resu
             files.push(rel.clone());
         }
     }
-    let mut note = format!("moved {} to {module}", moving.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", "));
+    let mut note = format!(
+        "moved {} to {module}",
+        moving.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")
+    );
     if !users.is_empty() {
-        note.push_str(&format!("; imports changed in {}", users.keys().cloned().collect::<Vec<_>>().join(", ")));
+        note.push_str(&format!(
+            "; imports changed in {}",
+            users.keys().cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     if !new_copies.is_empty() {
-        note.push_str(&format!("; copies of the shared module made: {}", new_copies.iter().cloned().collect::<Vec<_>>().join(", ")));
+        note.push_str(&format!(
+            "; copies of the shared module made: {}",
+            new_copies.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
-    Ok(crate::edit::Change { op: "node_move".into(), node: format!("{}::{}", target.krate, target.module), files, note })
+    Ok(crate::edit::Change {
+        op: "node_move".into(),
+        node: format!("{}::{}", target.krate, target.module),
+        files,
+        note,
+    })
 }
 
 /// Adds or replaces JavaScript items in a module (`<mod>::<file>`, a new file too), or methods in a
 /// class (`<mod>::<file>::<Class>`): an item the module has already is replaced; import lines in
 /// the code join the module's.
-fn node_add(project: &Project, db: &Db, module: &str, code: &str, after: Option<&str>) -> Result<crate::edit::Change> {
+fn node_add(
+    project: &Project,
+    db: &Db,
+    module: &str,
+    code: &str,
+    after: Option<&str>,
+) -> Result<crate::edit::Change> {
     let lay = layout(project);
     if lay.file_of(module).is_none()
         && let Some((m, cls)) = module.rsplit_once("::")
@@ -3086,7 +3661,10 @@ fn node_add(project: &Project, db: &Db, module: &str, code: &str, after: Option<
     {
         return add_methods(project, &f, cls, code);
     }
-    let file = lay.file_of(module).cloned().or_else(|| lay.new_file(module)).ok_or_else(|| anyhow!("no module `{module}`: give `<mod>::<file>` or `<mod>::<file>::<Class>`"))?;
+    let file =
+        lay.file_of(module).cloned().or_else(|| lay.new_file(module)).ok_or_else(|| {
+            anyhow!("no module `{module}`: give `<mod>::<file>` or `<mod>::<file>::<Class>`")
+        })?;
     if let Some(e) = syntax_error(code) {
         bail!("the code does not parse: {e}");
     }
@@ -3141,10 +3719,19 @@ fn node_add(project: &Project, db: &Db, module: &str, code: &str, after: Option<
         note.push_str(&format!("added: {}", added.join(", ")));
     }
     if !replaced.is_empty() {
-        note.push_str(&format!("{}replaced: {}", if note.is_empty() { "" } else { "; " }, replaced.join(", ")));
+        note.push_str(&format!(
+            "{}replaced: {}",
+            if note.is_empty() { "" } else { "; " },
+            replaced.join(", ")
+        ));
     }
     let first = added.first().or(replaced.first()).cloned().unwrap_or_default();
-    Ok(crate::edit::Change { op: "node_add".into(), node: format!("{}::{}::{first}", file.krate, file.module), files, note })
+    Ok(crate::edit::Change {
+        op: "node_add".into(),
+        node: format!("{}::{}::{first}", file.krate, file.module),
+        files,
+        note,
+    })
 }
 
 fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<crate::edit::Change> {
@@ -3156,7 +3743,10 @@ fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<c
     let src = read(project, &f.rel)?;
     let tree = parse(&src).ok_or_else(|| anyhow!("{} does not parse", f.rel))?;
     let fitems = items(tree.root_node(), &src);
-    let class = fitems.iter().find(|i| i.name == cls && i.owner.as_deref() == Some("class")).ok_or_else(|| anyhow!("no class {cls} in {}", f.rel))?;
+    let class = fitems
+        .iter()
+        .find(|i| i.name == cls && i.owner.as_deref() == Some("class"))
+        .ok_or_else(|| anyhow!("no class {cls} in {}", f.rel))?;
     let cbody = class.body.child_by_field_name("body").ok_or_else(|| anyhow!("class {cls} has no body"))?;
     let indent = {
         let mut c = cbody.walk();
@@ -3175,13 +3765,27 @@ fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<c
     let mut appended = String::new();
     for it in items(wtree.root_node(), &wrapped).into_iter().filter(|i| i.kind == Kind::Method) {
         let raw = &wrapped[it.from.0..it.whole.end_byte()];
-        let min = raw.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        let min = raw
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start().len())
+            .min()
+            .unwrap_or(0);
         let first_ind = wrapped[..it.from.0].rsplit('\n').next().map_or(0, |l| l.len());
         let strip = min.min(first_ind.max(min));
         let lines: Vec<String> = raw
             .lines()
             .enumerate()
-            .map(|(i, l)| if l.trim().is_empty() { String::new() } else if i == 0 { format!("{indent}{}", l.trim_start()) } else { format!("{indent}{}", &l[strip.min(l.len() - l.trim_start().len())..]) })
+            .map(|(i, l)| {
+                if l.trim().is_empty() {
+                    String::new()
+                } else if i == 0 {
+                    format!("{indent}{}", l.trim_start())
+                } else {
+                    format!("{indent}{}", &l[strip.min(l.len() - l.trim_start().len())..])
+                }
+            })
             .collect();
         let t = lines.join("\n");
         let mname = it.name.split_once('.').map(|x| x.1).unwrap_or(&it.name).to_string();
@@ -3215,10 +3819,19 @@ fn add_methods(project: &Project, f: &JsFile, cls: &str, code: &str) -> Result<c
         note.push_str(&format!("added to {cls}: {}", added.join(", ")));
     }
     if !replaced.is_empty() {
-        note.push_str(&format!("{}replaced in {cls}: {}", if note.is_empty() { "" } else { "; " }, replaced.join(", ")));
+        note.push_str(&format!(
+            "{}replaced in {cls}: {}",
+            if note.is_empty() { "" } else { "; " },
+            replaced.join(", ")
+        ));
     }
     let first = added.first().or(replaced.first()).cloned().unwrap_or_default();
-    Ok(crate::edit::Change { op: "node_add".into(), node: format!("{}::{}::{cls}.{first}", f.krate, f.module), files, note })
+    Ok(crate::edit::Change {
+        op: "node_add".into(),
+        node: format!("{}::{}::{cls}.{first}", f.krate, f.module),
+        files,
+        note,
+    })
 }
 
 /// Adds import lines to a module, joined to its imports of the same source.
@@ -3236,7 +3849,12 @@ fn use_add(project: &Project, module: &str, line: &str) -> Result<crate::edit::C
         merge_import(&mut ed, &file.rel, &src, &im.source, &im.names.iter().cloned().collect());
     }
     let files = ed.apply(project, "use_add")?;
-    Ok(crate::edit::Change { op: "use_add".into(), node: module.to_string(), files, note: format!("{module} imports {}", line.trim()) })
+    Ok(crate::edit::Change {
+        op: "use_add".into(),
+        node: module.to_string(),
+        files,
+        note: format!("{module} imports {}", line.trim()),
+    })
 }
 
 /// A JavaScript project's own version of a change operation; None for those that are the same
@@ -3248,7 +3866,9 @@ pub fn op(cx: &crate::api::Ctx, name: &str, args: &serde_json::Value) -> Option<
     let s = |i: usize, key: &str| crate::api::str_arg(args, i, key);
     let list = |i: usize, key: &str| -> Result<Vec<String>> {
         match crate::api::arg(args, i, key) {
-            Some(serde_json::Value::Array(a)) => Ok(a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()),
+            Some(serde_json::Value::Array(a)) => {
+                Ok(a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            }
             Some(serde_json::Value::String(t)) => Ok(vec![t.clone()]),
             _ => bail!("`{key}` is missing"),
         }
@@ -3260,14 +3880,20 @@ pub fn op(cx: &crate::api::Ctx, name: &str, args: &serde_json::Value) -> Option<
         let mut out = vec![];
         for v in args.as_array().into_iter().flatten() {
             match v {
-                serde_json::Value::Array(a) => out.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))),
+                serde_json::Value::Array(a) => {
+                    out.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string)))
+                }
                 serde_json::Value::String(t) => out.push(t.clone()),
                 _ => {}
             }
         }
         out
     };
-    let last_opts = || args.as_array().and_then(|a| a.iter().rev().find(|v| v.is_object()).cloned()).unwrap_or(serde_json::Value::Null);
+    let last_opts = || {
+        args.as_array()
+            .and_then(|a| a.iter().rev().find(|v| v.is_object()).cloned())
+            .unwrap_or(serde_json::Value::Null)
+    };
     let run = || -> Result<crate::edit::Change> {
         let db = cx.db()?;
         match name {
@@ -3275,7 +3901,13 @@ pub fn op(cx: &crate::api::Ctx, name: &str, args: &serde_json::Value) -> Option<
             "node_remove" => {
                 let o = if args.is_array() { last_opts() } else { opts(1) };
                 let nodes = if args.is_array() { names() } else { list(0, "nodes")? };
-                remove(&cx.project, &db, &nodes, o["with_callers"].as_bool().unwrap_or(false), o["with_used"].as_bool().unwrap_or(false))
+                remove(
+                    &cx.project,
+                    &db,
+                    &nodes,
+                    o["with_callers"].as_bool().unwrap_or(false),
+                    o["with_used"].as_bool().unwrap_or(false),
+                )
             }
             "node_move" => {
                 let (nodes, module) = if args.is_array() {
@@ -3293,7 +3925,10 @@ pub fn op(cx: &crate::api::Ctx, name: &str, args: &serde_json::Value) -> Option<
             "node_add" => {
                 // No place given: beside its first caller, and said.
                 let (module, code, placed) = crate::api::place_args(cx, &db, args)?;
-                let after = opts(2)["after"].as_str().map(String::from).or_else(|| placed.as_ref().and_then(|p| p.0.clone()));
+                let after = opts(2)["after"]
+                    .as_str()
+                    .map(String::from)
+                    .or_else(|| placed.as_ref().and_then(|p| p.0.clone()));
                 let mut ch = node_add(&cx.project, &db, &module, &code, after.as_deref())?;
                 if let Some((_, line)) = placed {
                     ch.note = format!("{}; {line}", ch.note);
@@ -3304,13 +3939,35 @@ pub fn op(cx: &crate::api::Ctx, name: &str, args: &serde_json::Value) -> Option<
             "doc_set" => doc_set(&cx.project, &db, &s(0, "target")?, &s(1, "text")?),
             "copies_join" => copies_join(&cx.project, &s(0, "name")?, &s(1, "file")?),
             "placements_from_use" => placements_from_use(&cx.project, &s(0, "node")?),
-            other => bail!("`{other}` is for Rust code; JavaScript is changed with body_replace, body_set, node_add, node_remove, node_move, rename, use_add, doc_set and replace_in"),
+            other => bail!(
+                "`{other}` is for Rust code; JavaScript is changed with body_replace, body_set, node_add, node_remove, node_move, rename, use_add, doc_set and replace_in"
+            ),
         }
     };
     match name {
-        "rename" | "node_remove" | "node_move" | "node_add" | "use_add" | "contract_set" | "example_add" | "example_set" | "example_remove" | "contract_trim"
-        | "signature_set" | "visibility_set" | "crate_add" | "crate_dep" | "crate_dep_remove" | "doc_set" | "use_remove" | "rewrite" | "debug" | "time"
-        | "isolate" | "copies_join" | "placements_from_use" => Some(run().and_then(|ch| crate::api::changed(cx, ch))),
+        "rename"
+        | "node_remove"
+        | "node_move"
+        | "node_add"
+        | "use_add"
+        | "contract_set"
+        | "example_add"
+        | "example_set"
+        | "example_remove"
+        | "contract_trim"
+        | "signature_set"
+        | "visibility_set"
+        | "crate_add"
+        | "crate_dep"
+        | "crate_dep_remove"
+        | "doc_set"
+        | "use_remove"
+        | "rewrite"
+        | "debug"
+        | "time"
+        | "isolate"
+        | "copies_join"
+        | "placements_from_use" => Some(run().and_then(|ch| crate::api::changed(cx, ch))),
         _ => None,
     }
 }
@@ -3336,7 +3993,10 @@ pub fn verdict(project: &Project, files: &[String]) -> Result<()> {
         }
     });
     if problems.is_empty() {
-        crate::record::say(crate::record::verdict_line("passed", &format!("check: {} file(s) parse", changed.len())));
+        crate::record::say(crate::record::verdict_line(
+            "passed",
+            &format!("check: {} file(s) parse", changed.len()),
+        ));
         Ok(())
     } else {
         let line = format!("check: {} file problem(s)", problems.len());
@@ -3370,10 +4030,13 @@ pub fn setup(root: &std::path::Path) -> Result<Vec<String>> {
     if toml.exists() {
         // The one `nodewise setup` writes first, or the project's own: `[ui] kind` and `[js]` set in it.
         let text = std::fs::read_to_string(&toml)?;
-        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| anyhow!("nodewise.toml does not read: {e}"))?;
+        let mut doc: toml_edit::DocumentMut =
+            text.parse().map_err(|e| anyhow!("nodewise.toml does not read: {e}"))?;
         match doc.get("ui").and_then(|u| u.get("kind")).and_then(|k| k.as_str()) {
             Some("mods") => out.push("nodewise.toml: kept as it is".to_string()),
-            Some(other) => bail!("nodewise.toml has `[ui] kind = \"{other}\"`: a project of mods has `kind = \"mods\"`"),
+            Some(other) => {
+                bail!("nodewise.toml has `[ui] kind = \"{other}\"`: a project of mods has `kind = \"mods\"`")
+            }
             None => {
                 if doc.get("ui").is_none() {
                     doc["ui"] = toml_edit::table();
@@ -3392,7 +4055,8 @@ pub fn setup(root: &std::path::Path) -> Result<Vec<String>> {
     } else {
         let shared = match &guess {
             Some(g) => format!("shared = \"{g}\"\n"),
-            None => "# shared = \"shared\"   (a folder of modules copied into the mods that import them)\n".to_string(),
+            None => "# shared = \"shared\"   (a folder of modules copied into the mods that import them)\n"
+                .to_string(),
         };
         std::fs::write(
             &toml,
@@ -3425,14 +4089,28 @@ pub fn setup(root: &std::path::Path) -> Result<Vec<String>> {
 /// with the most `.js` files that a mod holds byte for byte.
 fn guess_shared(root: &std::path::Path) -> Option<String> {
     use std::path::{Path, PathBuf};
-    let skip = |n: &str| n == "target" || n == ".git" || n == ".nodewise" || n == "node_modules" || n.starts_with('.') && n.len() > 1;
-    let walk = || {
-        walkdir::WalkDir::new(root).max_depth(4).into_iter().filter_entry(move |e| e.depth() == 0 || !(e.file_type().is_dir() && skip(&e.file_name().to_string_lossy())))
+    let skip = |n: &str| {
+        n == "target"
+            || n == ".git"
+            || n == ".nodewise"
+            || n == "node_modules"
+            || n.starts_with('.') && n.len() > 1
     };
-    let mods: Vec<PathBuf> = walk().flatten().filter(|e| e.file_name() == "mod.json").filter_map(|e| e.path().parent().map(Path::to_path_buf)).collect();
+    let walk = || {
+        walkdir::WalkDir::new(root).max_depth(4).into_iter().filter_entry(move |e| {
+            e.depth() == 0 || !(e.file_type().is_dir() && skip(&e.file_name().to_string_lossy()))
+        })
+    };
+    let mods: Vec<PathBuf> = walk()
+        .flatten()
+        .filter(|e| e.file_name() == "mod.json")
+        .filter_map(|e| e.path().parent().map(Path::to_path_buf))
+        .collect();
     let is_js = |p: &Path| p.extension().is_some_and(|x| x == "js" || x == "mjs");
     let mut in_mods: std::collections::HashSet<Vec<u8>> = Default::default();
-    for e in walk().flatten().filter(|e| e.file_type().is_file() && is_js(e.path()) && mods.iter().any(|m| e.path().starts_with(m))) {
+    for e in walk().flatten().filter(|e| {
+        e.file_type().is_file() && is_js(e.path()) && mods.iter().any(|m| e.path().starts_with(m))
+    }) {
         if let Ok(b) = std::fs::read(e.path())
             && b.len() > 40
         {
@@ -3440,7 +4118,9 @@ fn guess_shared(root: &std::path::Path) -> Option<String> {
         }
     }
     let mut counts: BTreeMap<PathBuf, usize> = Default::default();
-    for e in walk().flatten().filter(|e| e.file_type().is_file() && is_js(e.path()) && !mods.iter().any(|m| e.path().starts_with(m))) {
+    for e in walk().flatten().filter(|e| {
+        e.file_type().is_file() && is_js(e.path()) && !mods.iter().any(|m| e.path().starts_with(m))
+    }) {
         if std::fs::read(e.path()).is_ok_and(|b| in_mods.contains(&b))
             && let Some(d) = e.path().parent()
             && d != root

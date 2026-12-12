@@ -279,12 +279,29 @@ impl Record {
             undone: self.undone,
             line: self.verdict.line.clone(),
             ops: self.ops.iter().map(|o| o.op.clone()).collect(),
-            nodes: self.model.nodes.iter().map(|n| (n.change.clone(), n.name.clone(), n.kind.clone(), n.module.clone())).collect(),
-            from: self.model.nodes.iter().map(|n| n.from.as_ref().map(|f| format!("{}|{}", f.name, f.module))).collect(),
+            nodes: self
+                .model
+                .nodes
+                .iter()
+                .map(|n| (n.change.clone(), n.name.clone(), n.kind.clone(), n.module.clone()))
+                .collect(),
+            from: self
+                .model
+                .nodes
+                .iter()
+                .map(|n| n.from.as_ref().map(|f| format!("{}|{}", f.name, f.module)))
+                .collect(),
             links: (self.model.links_added.len(), self.model.links_removed.len()),
             files: self.files.iter().map(|f| (f.path.clone(), f.added, f.removed)).collect(),
             running_dead: self.verdict.status == "running" && !alive(self.pid),
-            script_head: self.script.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(120).collect(),
+            script_head: self
+                .script
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect(),
         }
     }
 }
@@ -316,7 +333,15 @@ pub fn read(path: &Path) -> Option<Record> {
 /// The record files of a project, oldest first (ids sort by time).
 pub fn list(project_root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(records_dir(project_root))
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "json")
+                        && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     out.sort();
     out
@@ -360,7 +385,10 @@ pub fn prune(project_root: &Path) -> usize {
 
 /// The machine-wide list of projects with nodewise active.
 pub fn projects_file() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
     Some(state.join("nodewise").join("projects.json"))
 }
 
@@ -373,7 +401,10 @@ pub struct KnownProject {
 
 pub fn projects() -> Vec<KnownProject> {
     let Some(f) = projects_file() else { return vec![] };
-    std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Vec<KnownProject>>(&b).ok()).unwrap_or_default()
+    std::fs::read(&f)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<KnownProject>>(&b).ok())
+        .unwrap_or_default()
 }
 
 /// Puts a project on the machine-wide list (or updates its time). Written only when it changes,
@@ -387,7 +418,11 @@ pub fn note_project(root: &Path, at: u64) -> Result<()> {
     let mut all = projects();
     // A folder gone from the disk (its records gone with it) leaves the list a day after its
     // last change; the page shows none of it meanwhile.
-    all.retain(|p| Path::new(&p.root).join("nodewise.toml").is_file() || p.root == root || at.saturating_sub(p.last) < GONE_AFTER_MS);
+    all.retain(|p| {
+        Path::new(&p.root).join("nodewise.toml").is_file()
+            || p.root == root
+            || at.saturating_sub(p.last) < GONE_AFTER_MS
+    });
     match all.iter_mut().find(|p| p.root == root) {
         // A time a minute old is near enough: most changes write nothing here.
         Some(p) if at.saturating_sub(p.last) < 60_000 => return Ok(()),
@@ -404,7 +439,10 @@ pub fn note_project(root: &Path, at: u64) -> Result<()> {
 }
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -414,8 +452,21 @@ mod tests {
     #[test]
     fn a_written_record_reads_back() {
         let dir = std::env::temp_dir().join(format!("nodewise-view-rec-{}", std::process::id()));
-        let mut r = Record { version: RECORD_VERSION, id: "1-1".into(), started: 1, project: dir.to_string_lossy().into(), ..Default::default() };
-        r.files.push(FileChange { path: "a.rs".into(), status: "changed".into(), added: 1, removed: 1, hunks: crate::diff::hunks("a\nb", "a\nc", 3), dropped: false });
+        let mut r = Record {
+            version: RECORD_VERSION,
+            id: "1-1".into(),
+            started: 1,
+            project: dir.to_string_lossy().into(),
+            ..Default::default()
+        };
+        r.files.push(FileChange {
+            path: "a.rs".into(),
+            status: "changed".into(),
+            added: 1,
+            removed: 1,
+            hunks: crate::diff::hunks("a\nb", "a\nc", 3),
+            dropped: false,
+        });
         r.model.nodes.push(NodeChange { change: "added".into(), lines: Some((1, 2)), ..Default::default() });
         let p = write(&dir, &r).unwrap();
         let back = read(&p).expect("reads back");

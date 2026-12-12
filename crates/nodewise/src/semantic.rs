@@ -40,12 +40,7 @@ fn make_summary(db: &Db, n: &Node) -> String {
     let doc = n.doc.trim();
     if !doc.is_empty() {
         // First sentence (up to ~160 chars).
-        let first = doc
-            .split(". ")
-            .next()
-            .unwrap_or(doc)
-            .trim()
-            .trim_end_matches('.');
+        let first = doc.split(". ").next().unwrap_or(doc).trim().trim_end_matches('.');
         let clipped: String = first.chars().take(160).collect();
         return format!("{clipped} [{}]", short_sig(&n.signature));
     }
@@ -121,9 +116,9 @@ pub fn ensure_summaries(project: &Project, db: &Db) -> Vec<NodeSummary> {
 
 const STOP: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "get", "has",
-    "have", "how", "in", "into", "is", "it", "its", "of", "on", "or", "that", "the", "this", "to",
-    "what", "when", "where", "which", "who", "why", "with", "pub", "fn", "let", "mut", "str", "self",
-    "string", "vec", "option", "result", "bool", "usize", "u32", "u64", "i32", "i64", "f64",
+    "have", "how", "in", "into", "is", "it", "its", "of", "on", "or", "that", "the", "this", "to", "what",
+    "when", "where", "which", "who", "why", "with", "pub", "fn", "let", "mut", "str", "self", "string",
+    "vec", "option", "result", "bool", "usize", "u32", "u64", "i32", "i64", "f64",
 ];
 
 fn stem(w: &str) -> String {
@@ -148,10 +143,7 @@ fn tokenize(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
         if c.is_alphanumeric() {
-            let split_camel = c.is_uppercase()
-                && i > 0
-                && chars[i - 1].is_lowercase()
-                && !cur.is_empty();
+            let split_camel = c.is_uppercase() && i > 0 && chars[i - 1].is_lowercase() && !cur.is_empty();
             if split_camel {
                 let s = stem(&cur);
                 if s.len() >= 2 && !STOP.contains(&s.as_str()) {

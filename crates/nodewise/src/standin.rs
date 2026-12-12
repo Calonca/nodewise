@@ -5,17 +5,19 @@
 use anyhow::Result;
 use nodewise_contract::{Expr, parse_contract};
 
+use crate::work::Edit;
 use nodewise_core::config::Project;
 use nodewise_core::db::{Db, Kind, Node};
 use nodewise_core::rustgen::{Gen, replace_word};
 use nodewise_core::value::{V, parse_debug};
-use crate::work::Edit;
 
 pub const MARK: &str = "nodewise stand-in:";
 
 /// Whether the node's body is missing (only `todo!()` or `unimplemented!()`).
 pub fn has_no_body(src: &str, n: &Node) -> bool {
-    if !matches!(n.kind, Kind::Function | Kind::Method | Kind::Component) || n.body.end_byte <= n.body.start_byte {
+    if !matches!(n.kind, Kind::Function | Kind::Method | Kind::Component)
+        || n.body.end_byte <= n.body.start_byte
+    {
         return false;
     }
     let body = src[n.body.start_byte..n.body.end_byte].trim();
@@ -26,7 +28,9 @@ pub fn has_no_body(src: &str, n: &Node) -> bool {
         Some((head, ty)) if !ty.contains(['(', '{', ';']) => &inner[..head.len() + 1],
         _ => inner,
     };
-    (inner.starts_with("todo!(") || inner.starts_with("unimplemented!(")) && inner.ends_with(')') && !inner.contains(';')
+    (inner.starts_with("todo!(") || inner.starts_with("unimplemented!("))
+        && inner.ends_with(')')
+        && !inner.contains(';')
 }
 
 /// The type a `todo!()` stands for in a function that returns `impl Trait` (which `todo!()` alone
@@ -38,7 +42,14 @@ pub fn impl_type(project: &Project, ret: &str) -> Option<String> {
     }
     let norm = |t: &str| t.split_whitespace().collect::<String>();
     let reg = project.rules.ui.registry.as_ref()?;
-    project.rules.ui.component_returns.iter().any(|c| norm(c) == norm(ret)).then(|| reg.returns.clone()).filter(|r| !r.is_empty())
+    project
+        .rules
+        .ui
+        .component_returns
+        .iter()
+        .any(|c| norm(c) == norm(ret))
+        .then(|| reg.returns.clone())
+        .filter(|r| !r.is_empty())
 }
 
 /// The nodes without a body, by id.
@@ -83,7 +94,15 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
     // Every value by reference: `self` too when the method takes it by value (`&self` is one already).
     let own_args: Vec<String> = params
         .iter()
-        .map(|p| if p.name == "self" && p.ty.trim_start().starts_with('&') { "self".to_string() } else if p.name == "self" { "&self".to_string() } else { format!("&{}", p.name) })
+        .map(|p| {
+            if p.name == "self" && p.ty.trim_start().starts_with('&') {
+                "self".to_string()
+            } else if p.name == "self" {
+                "&self".to_string()
+            } else {
+                format!("&{}", p.name)
+            }
+        })
         .collect();
     let ret = n.returns.clone().map(|r| match &n.owner {
         Some(o) => replace_word(&r, "Self", o),
@@ -93,15 +112,21 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
     // Examples it cannot answer (their value cannot be written as code): why, for its message.
     let mut unanswered: Vec<String> = vec![];
     // `self` of a type with fields: keyed by its fields' values, each read through `readers`.
-    let owner_fields: Vec<(String, String)> = match (&n.owner, params.first().is_some_and(|p| p.name == "self")) {
-        // A struct with named fields (an enum's members are its variants).
-        (Some(o), true) => Gen::new(db, &project.rules, n)
-            .type_node(o, None)
-            .filter(|t| t.signature.contains("struct ") && t.members.iter().all(|(m, ty)| !ty.is_empty() && !m.chars().all(|c| c.is_ascii_digit())))
-            .map(|t| t.members.clone())
-            .unwrap_or_default(),
-        _ => vec![],
-    };
+    let owner_fields: Vec<(String, String)> =
+        match (&n.owner, params.first().is_some_and(|p| p.name == "self")) {
+            // A struct with named fields (an enum's members are its variants).
+            (Some(o), true) => Gen::new(db, &project.rules, n)
+                .type_node(o, None)
+                .filter(|t| {
+                    t.signature.contains("struct ")
+                        && t.members
+                            .iter()
+                            .all(|(m, ty)| !ty.is_empty() && !m.chars().all(|c| c.is_ascii_digit()))
+                })
+                .map(|t| t.members.clone())
+                .unwrap_or_default(),
+            _ => vec![],
+        };
     // A field read for the key: through its reader (`Signal` -> `.get()`); a state nested in the
     // state (a struct with named fields and no reader) through its own fields, a few levels down.
     let types = Gen::new(db, &project.rules, n);
@@ -113,7 +138,10 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
             return;
         }
         let nested = types.type_node(&head, None).filter(|t| {
-            depth < 4 && t.signature.contains("struct ") && !t.members.is_empty() && t.members.iter().all(|(m, ty)| !ty.is_empty() && !m.chars().all(|c| c.is_ascii_digit()))
+            depth < 4
+                && t.signature.contains("struct ")
+                && !t.members.is_empty()
+                && t.members.iter().all(|(m, ty)| !ty.is_empty() && !m.chars().all(|c| c.is_ascii_digit()))
         });
         match nested {
             Some(t) => {
@@ -133,16 +161,23 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
         // The state is built once.
         format!("{{ let __st = {}; [{}].join(\"; \") }}", code, reads.join(", "))
     };
-    let self_key: Option<&dyn Fn(&str) -> String> = if owner_fields.is_empty() { None } else { Some(&state_key) };
+    let self_key: Option<&dyn Fn(&str) -> String> =
+        if owner_fields.is_empty() { None } else { Some(&state_key) };
     if let Some(c) = n.contract.as_ref().and_then(|c| parse_contract(&c.text).ok()) {
         let g = Gen::new(db, &project.rules, n);
         let short = n.name.rsplit('.').next().unwrap_or(&n.name);
         let code_of = |p: &nodewise_core::db::Param, a: &Expr| -> Result<String> {
-            let t = if p.name == "self" { n.owner.clone().unwrap_or_default() } else { nodewise_core::rustgen::strip_ref(&p.ty).to_string() };
+            let t = if p.name == "self" {
+                n.owner.clone().unwrap_or_default()
+            } else {
+                nodewise_core::rustgen::strip_ref(&p.ty).to_string()
+            };
             let t = if t == "str" { "&str".to_string() } else { t };
             Ok(format!("&{}", g.expr(a, Some(&t))?.0))
         };
-        let arg_codes = |args: &[&Expr]| -> Result<Vec<String>> { params.iter().zip(args).map(|(p, a)| code_of(p, a)).collect() };
+        let arg_codes = |args: &[&Expr]| -> Result<Vec<String>> {
+            params.iter().zip(args).map(|(p, a)| code_of(p, a)).collect()
+        };
         let guard = |codes: &[String]| format!("    if __args == {} {{", key_with(codes, self_key));
         // An example whose arguments are built with this very method (`new() |> m |> m`): its key
         // calls the stand-in it is in. While a key is being built, such arms are passed over, so
@@ -158,13 +193,18 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
         if let (Some(fi), true) = (formatter, short == "fmt") {
             for ex in &c.examples {
                 if let (Expr::Call { name, args }, Expr::Text { value }) = (&ex.call, &ex.expected)
-                    && name == "text" && args.len() == 1
+                    && name == "text"
+                    && args.len() == 1
                     && let Ok(sc) = code_of(params[0], &args[0])
                 {
                     let mut codes = vec![sc];
                     codes.extend(params.iter().skip(1).map(|p| format!("&{}", p.name)));
                     let f = &params[fi].name;
-                    arms.push(format!("{} return {f}.write_str({}); }}", guard(&codes), nodewise_core::rustgen::str_lit(value)));
+                    arms.push(format!(
+                        "{} return {f}.write_str({}); }}",
+                        guard(&codes),
+                        nodewise_core::rustgen::str_lit(value)
+                    ));
                 }
             }
         }
@@ -174,13 +214,26 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
             (h, a) if (h == "Option" || h == "Result") && !a.is_empty() => a[0].clone(),
             _ => r.to_string(),
         });
-        if let Some(st) = ret_ty.as_deref().and_then(|t| g.type_node(t, None)).filter(|t| !t.members.is_empty() && t.signature.contains("struct")) {
-            let mut by_call: std::collections::BTreeMap<String, (Vec<&Expr>, Vec<(String, &Expr)>)> = Default::default();
+        if let Some(st) = ret_ty
+            .as_deref()
+            .and_then(|t| g.type_node(t, None))
+            .filter(|t| !t.members.is_empty() && t.signature.contains("struct"))
+        {
+            let mut by_call: std::collections::BTreeMap<String, (Vec<&Expr>, Vec<(String, &Expr)>)> =
+                Default::default();
             for ex in c.examples.iter().filter(|e| e.cmp == nodewise_contract::Cmp::Eq) {
                 if let Expr::Field { target, name: field } = &ex.call {
                     let call = match target.as_ref() {
-                        Expr::Call { name, args } if (name == &n.name || name == short) && args.len() == params.len() => Some(args.iter().collect::<Vec<_>>()),
-                        Expr::Method { target: t, name, args } if g_is_type(&g, t) && name == short && args.len() == params.len() => Some(args.iter().collect()),
+                        Expr::Call { name, args }
+                            if (name == &n.name || name == short) && args.len() == params.len() =>
+                        {
+                            Some(args.iter().collect::<Vec<_>>())
+                        }
+                        Expr::Method { target: t, name, args }
+                            if g_is_type(&g, t) && name == short && args.len() == params.len() =>
+                        {
+                            Some(args.iter().collect())
+                        }
                         _ => None,
                     };
                     if let Some(args) = call {
@@ -190,7 +243,10 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                 }
             }
             for (args, fields) in by_call.values() {
-                let all = st.members.iter().all(|(m, _)| fields.iter().any(|(f, _)| nodewise_contract::same_name(f, m)));
+                let all = st
+                    .members
+                    .iter()
+                    .all(|(m, _)| fields.iter().any(|(f, _)| nodewise_contract::same_name(f, m)));
                 if !all {
                     continue;
                 }
@@ -216,8 +272,11 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
         // A method that changes its state and returns nothing: examples `(<state> |> m(x)).f = v`
         // set the fields, when every example with the same arguments gives the same values.
         let returns_nothing = ret.as_deref().is_none_or(|r| r.trim() == "()");
-        let owner_ty = n.owner.as_deref().and_then(|o| g.type_node(o, None)).filter(|t| !t.members.is_empty());
-        if let (true, Some(st), Some(_)) = (returns_nothing, owner_ty, params.first().filter(|p| p.name == "self")) {
+        let owner_ty =
+            n.owner.as_deref().and_then(|o| g.type_node(o, None)).filter(|t| !t.members.is_empty());
+        if let (true, Some(st), Some(_)) =
+            (returns_nothing, owner_ty, params.first().filter(|p| p.name == "self"))
+        {
             // By arguments: (the arguments, [(the state it was called on, field, value)]).
             type Seen<'e> = (Vec<&'e Expr>, Vec<(&'e Expr, String, &'e Expr)>);
             let mut by_args: std::collections::BTreeMap<String, Seen> = Default::default();
@@ -232,8 +291,10 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                 if path.is_empty() {
                     continue;
                 }
-                if let Expr::Pipe { target: state, name, args } | Expr::Method { target: state, name, args } = at
-                    && name == short && args.len() + 1 == params.len()
+                if let Expr::Pipe { target: state, name, args } | Expr::Method { target: state, name, args } =
+                    at
+                    && name == short
+                    && args.len() + 1 == params.len()
                 {
                     let e = by_args.entry(format!("{:?}", args)).or_insert((args.iter().collect(), vec![]));
                     e.1.push((state.as_ref(), path.join("."), &ex.expected));
@@ -258,7 +319,9 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                             let head = head.rsplit("::").next().unwrap_or(&head).to_string();
                             members = g.type_node(&head, None).map(|t| t.members.clone()).unwrap_or_default();
                         }
-                        let Some((name, t)) = members.iter().find(|(x, _)| nodewise_contract::same_name(part, x)).cloned() else {
+                        let Some((name, t)) =
+                            members.iter().find(|(x, _)| nodewise_contract::same_name(part, x)).cloned()
+                        else {
                             found = false;
                             break;
                         };
@@ -272,7 +335,9 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                     let (head, inner) = nodewise_core::rustgen::head_args(ty);
                     let head = head.rsplit("::").next().unwrap_or(&head).to_string();
                     let set = match project.rules.rust.writers.get(&head) {
-                        Some(w) if !inner.is_empty() => g.expr(v, Some(&inner[0])).ok().map(|(code, _)| w.replacen("{}", &format!("self.{m}"), 1).replacen("{}", &code, 1)),
+                        Some(w) if !inner.is_empty() => g.expr(v, Some(&inner[0])).ok().map(|(code, _)| {
+                            w.replacen("{}", &format!("self.{m}"), 1).replacen("{}", &code, 1)
+                        }),
                         // A wrapper nodewise reads but has no writer for cannot be set in place.
                         None if project.rules.rust.readers.contains_key(&head) => None,
                         _ => g.expr(v, Some(ty)).ok().map(|(code, _)| format!("self.{m} = {code}")),
@@ -284,7 +349,11 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                 }
                 sets
             };
-            let agree = |fields: &[(&Expr, String, &Expr)]| fields.iter().all(|(_, f, v)| fields.iter().filter(|(_, g2, _)| g2 == f).all(|(_, _, w)| w == v));
+            let agree = |fields: &[(&Expr, String, &Expr)]| {
+                fields
+                    .iter()
+                    .all(|(_, f, v)| fields.iter().filter(|(_, g2, _)| g2 == f).all(|(_, _, w)| w == v))
+            };
             for (args, fields) in by_args.values() {
                 if agree(fields) {
                     // The same values whatever the state: keyed by the arguments alone.
@@ -292,15 +361,23 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                     if sets.is_empty() {
                         continue;
                     }
-                    let codes: Result<Vec<String>> = params.iter().skip(1).zip(args).map(|(p, a)| code_of(p, a)).collect();
+                    let codes: Result<Vec<String>> =
+                        params.iter().skip(1).zip(args).map(|(p, a)| code_of(p, a)).collect();
                     if let Ok(codes) = codes {
-                        let own: Vec<String> = params.iter().skip(1).map(|p| format!("&{}", p.name)).collect();
-                        arms.push(format!("    if {} == {} {{ {}; return; }}", key_of(&own), key_of(&codes), sets.join("; ")));
+                        let own: Vec<String> =
+                            params.iter().skip(1).map(|p| format!("&{}", p.name)).collect();
+                        arms.push(format!(
+                            "    if {} == {} {{ {}; return; }}",
+                            key_of(&own),
+                            key_of(&codes),
+                            sets.join("; ")
+                        ));
                     }
                     continue;
                 }
                 // Values that depend on the state: keyed by the state's values and the arguments.
-                let mut by_state: std::collections::BTreeMap<String, Vec<(&Expr, String, &Expr)>> = Default::default();
+                let mut by_state: std::collections::BTreeMap<String, Vec<(&Expr, String, &Expr)>> =
+                    Default::default();
                 for x in fields {
                     by_state.entry(x.0.to_string()).or_default().push((x.0, x.1.clone(), x.2));
                 }
@@ -311,7 +388,11 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                     }
                     let all: Vec<&Expr> = std::iter::once(group[0].0).chain(args.iter().copied()).collect();
                     if let Ok(codes) = arg_codes(&all) {
-                        let g = if all.iter().any(|a| calls(a, short)) { guard_rec(&codes) } else { guard(&codes) };
+                        let g = if all.iter().any(|a| calls(a, short)) {
+                            guard_rec(&codes)
+                        } else {
+                            guard(&codes)
+                        };
                         arms.push(format!("{g} {}; return; }}", sets.join("; ")));
                     }
                 }
@@ -320,7 +401,9 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
         for ex in &c.examples {
             let args: Vec<&Expr> = match &ex.call {
                 Expr::Call { name, args } if name == &n.name || name == short => args.iter().collect(),
-                Expr::Method { target, name, args } if name == short && g_is_type(&g, target) => args.iter().collect(),
+                Expr::Method { target, name, args } if name == short && g_is_type(&g, target) => {
+                    args.iter().collect()
+                }
                 Expr::Method { target, name, args } | Expr::Pipe { target, name, args } if name == short => {
                     std::iter::once(target.as_ref()).chain(args).collect()
                 }
@@ -332,7 +415,8 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
             let recursive = args.iter().any(|a| calls(a, short));
             let codes = arg_codes(&args);
             // `Ok(...)` around a plain answer of a function that returns a Result.
-            let is_err = matches!(&ex.expected, Expr::Call { name, args } if name == "error" && !args.is_empty());
+            let is_err =
+                matches!(&ex.expected, Expr::Call { name, args } if name == "error" && !args.is_empty());
             let out = match ret.as_deref().map(nodewise_core::rustgen::head_args) {
                 Some((h, a)) if h == "Result" && !is_err && a.len() == 2 => {
                     g.expr(&ex.expected, Some(&a[0])).map(|(c, t)| (format!("Ok({c})"), t))
@@ -343,8 +427,15 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
                 _ => g.expr(&ex.expected, ret.as_deref()),
             };
             match (codes, out) {
-                (Ok(codes), Ok((out, _))) => arms.push(format!("{} return {out}; }}", if recursive { guard_rec(&codes) } else { guard(&codes) })),
-                (Err(e), _) | (_, Err(e)) => unanswered.push(format!("example {}: {}", ex.line, format!("{e:#}").replace(['"', '\\', '{', '}'], "'"))),
+                (Ok(codes), Ok((out, _))) => arms.push(format!(
+                    "{} return {out}; }}",
+                    if recursive { guard_rec(&codes) } else { guard(&codes) }
+                )),
+                (Err(e), _) | (_, Err(e)) => unanswered.push(format!(
+                    "example {}: {}",
+                    ex.line,
+                    format!("{e:#}").replace(['"', '\\', '{', '}'], "'")
+                )),
             }
         }
     }
@@ -358,7 +449,15 @@ pub fn body(db: &Db, project: &Project, n: &Node) -> String {
         key_with(&own_args, self_key),
         arms.join("\n"),
         n.name,
-        if n.params.first().is_some_and(|p| p.name == "self") && ret.as_deref().is_none_or(|r| r.trim() == "()") { " (state)" } else if n.params.first().is_some_and(|p| p.name == "self") { " (method)" } else { "" },
+        if n.params.first().is_some_and(|p| p.name == "self")
+            && ret.as_deref().is_none_or(|r| r.trim() == "()")
+        {
+            " (state)"
+        } else if n.params.first().is_some_and(|p| p.name == "self") {
+            " (method)"
+        } else {
+            ""
+        },
         if unanswered.is_empty() { String::new() } else { format!("{UNANSWERED}{}", unanswered.join("; ")) },
         ret.as_deref().and_then(|r| impl_type(project, r)).map(|t| format!(" as {t}")).unwrap_or_default()
     )
@@ -400,7 +499,12 @@ pub fn edits(project: &Project, db: &Db) -> Result<Vec<Edit>> {
             }
             continue;
         }
-        out.push(Edit { file: n.file.clone(), start: n.body.start_byte, end: n.body.end_byte, text: body(db, project, n) });
+        out.push(Edit {
+            file: n.file.clone(),
+            start: n.body.start_byte,
+            end: n.body.end_byte,
+            text: body(db, project, n),
+        });
     }
     Ok(out)
 }
@@ -416,7 +520,10 @@ fn constructor(project: &Project, db: &Db, n: &Node) -> Option<String> {
     if ret != "Self" && ret != owner {
         return None;
     }
-    let t = db.nodes.iter().find(|t| t.kind == nodewise_core::db::Kind::Type && t.name == owner && t.krate == n.krate)?;
+    let t = db
+        .nodes
+        .iter()
+        .find(|t| t.kind == nodewise_core::db::Kind::Type && t.name == owner && t.krate == n.krate)?;
     if t.members.is_empty() || t.owner.as_deref() != Some("struct") {
         return None;
     }
@@ -432,7 +539,10 @@ fn constructor(project: &Project, db: &Db, n: &Node) -> Option<String> {
             }
         })
         .collect();
-    Some(format!("{{\n        // nodewise: a stand-in until the body is written (every field from its default).\n        Self {{ {} }}\n    }}", fields.join(", ")))
+    Some(format!(
+        "{{\n        // nodewise: a stand-in until the body is written (every field from its default).\n        Self {{ {} }}\n    }}",
+        fields.join(", ")
+    ))
 }
 
 /// A stand-in's panic, written as the example to add: `nodewise.example_add("convert", "convert(5, m, m) = ?")`.
@@ -461,8 +571,14 @@ pub fn explain(msg: &str) -> Option<String> {
             items.remove(0);
         }
         let call = format!("{short}({})", items.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "));
-        let ex = if kind == "state" { format!("(<state> |> {call}).<field> = <value>") } else { format!("<state> |> {call} = <value>") };
-        return Some(format!("the stand-in for {name} has no example for {call}{unanswered}. Add one: nodewise.example_add({name:?}, {ex:?})"));
+        let ex = if kind == "state" {
+            format!("(<state> |> {call}).<field> = <value>")
+        } else {
+            format!("<state> |> {call} = <value>")
+        };
+        return Some(format!(
+            "the stand-in for {name} has no example for {call}{unanswered}. Add one: nodewise.example_add({name:?}, {ex:?})"
+        ));
     }
     let call = format!("{short}({})", items.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "));
     Some(format!(

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-
 pub const RULES_FILE: &str = "nodewise.toml";
 
 /// The project's rules: one committed TOML file at the project root.
@@ -69,7 +68,11 @@ impl Web {
     /// The machine's `[web]`; empty when it has none or it cannot be read.
     pub fn machine() -> Web {
         let Some(path) = machine_config().filter(|p| p.is_file()) else { return Web::default() };
-        std::fs::read_to_string(&path).ok().and_then(|t| toml::from_str::<Machine>(&t).ok()).map(|m| m.web).unwrap_or_default()
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| toml::from_str::<Machine>(&t).ok())
+            .map(|m| m.web)
+            .unwrap_or_default()
     }
 }
 
@@ -281,8 +284,8 @@ impl Default for Rules {
             store: StoreRules::default(),
             layout: Layout::default(),
             build: Build::default(),
-                    notes: NotesRules::default(),
-                    rule_defs: vec![],
+            notes: NotesRules::default(),
+            rule_defs: vec![],
             queue: Queue::default(),
         }
     }
@@ -345,7 +348,8 @@ pub fn short_name(p: &Path) -> PathBuf {
     let Ok(m) = std::fs::metadata(&p) else { return p };
     let comps: Vec<_> = p.components().collect();
     for skip in 1..comps.len().saturating_sub(1) {
-        let shorter: PathBuf = std::iter::once(std::path::Component::RootDir).chain(comps[skip + 1..].iter().copied()).collect();
+        let shorter: PathBuf =
+            std::iter::once(std::path::Component::RootDir).chain(comps[skip + 1..].iter().copied()).collect();
         if let Ok(o) = std::fs::metadata(&shorter) {
             if o.dev() == m.dev() && o.ino() == m.ino() {
                 return shorter;
@@ -399,7 +403,9 @@ impl Project {
             Rules::default()
         };
         let mut rules: Rules = rules;
-        if path.is_file() && std::fs::read_to_string(&path).is_ok_and(|t| t.lines().any(|l| l.trim() == "[queue]")) {
+        if path.is_file()
+            && std::fs::read_to_string(&path).is_ok_and(|t| t.lines().any(|l| l.trim() == "[queue]"))
+        {
             eprintln!(
                 "nodewise: [queue] in {} is not read: the queue belongs to the machine; put it in {}",
                 path.display(),
@@ -419,14 +425,18 @@ impl Project {
     /// The build folder asked for, by `NODEWISE_TARGET_DIR` or `[build] target`. One inside the project
     /// is, or is in, a folder named `target`: what reads the project's files leaves those out.
     fn chosen_target(&self) -> Option<PathBuf> {
-        let set = std::env::var("NODEWISE_TARGET_DIR").ok().filter(|t| !t.is_empty()).or_else(|| self.rules.build.target.clone().filter(|t| !t.is_empty()))?;
+        let set = std::env::var("NODEWISE_TARGET_DIR")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.rules.build.target.clone().filter(|t| !t.is_empty()))?;
         let t = self.root.join(set);
         if !self.root_holds(&t) {
             // Made first: the name of a folder that is not there cannot be resolved.
             let _ = std::fs::create_dir_all(&t);
             return Some(short_name(&t));
         }
-        let named = t.strip_prefix(&self.root).is_ok_and(|r| r.components().any(|c| c.as_os_str() == "target"));
+        let named =
+            t.strip_prefix(&self.root).is_ok_and(|r| r.components().any(|c| c.as_os_str() == "target"));
         Some(if named { t } else { t.join("target") })
     }
 
@@ -442,39 +452,47 @@ impl Project {
             // Other checkouts may use the same folder: each has its own in it, as two that share
             // one can link each other's code (`crate::builddir`).
             let name = self.root.file_name().unwrap_or_default().to_string_lossy();
-            return home.join(format!("{name}-{}", &crate::db::hash_hex(self.root.to_string_lossy().as_bytes())[..8]));
+            return home.join(format!(
+                "{name}-{}",
+                &crate::db::hash_hex(self.root.to_string_lossy().as_bytes())[..8]
+            ));
         }
         if !Self::in_memory(&self.root) {
             return self.state_dir();
         }
         let key = crate::db::hash_hex(self.root.to_string_lossy().as_bytes());
-        let home = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+        let home = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
         let dir = home.join("nodewise").join("disk").join(&key[..16]);
         let said = self.state_dir().join("build-on-disk");
         if !said.exists() {
             let _ = std::fs::create_dir_all(self.state_dir());
             let _ = std::fs::write(&said, dir.to_string_lossy().as_bytes());
-            eprintln!("nodewise: this project lies on a filesystem held in memory: its builds go to {} on disk", dir.display());
+            eprintln!(
+                "nodewise: this project lies on a filesystem held in memory: its builds go to {} on disk",
+                dir.display()
+            );
         }
         dir
     }
 
-/// Whether a folder lies on a filesystem held in memory (tmpfs, ramfs): the mount it is on, by
-/// the longest mount point that holds it.
-pub fn in_memory(path: &Path) -> bool {
-    let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else { return false };
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    mounts
-        .lines()
-        .filter_map(|l| {
-            let mut w = l.split_whitespace();
-            let (_, at, kind) = (w.next()?, w.next()?, w.next()?);
-            Some((PathBuf::from(at.replace("\\040", " ")), kind.to_string()))
-        })
-        .filter(|(at, _)| path.starts_with(at))
-        .max_by_key(|(at, _)| at.as_os_str().len())
-        .is_some_and(|(_, kind)| kind == "tmpfs" || kind == "ramfs")
-}
+    /// Whether a folder lies on a filesystem held in memory (tmpfs, ramfs): the mount it is on, by
+    /// the longest mount point that holds it.
+    pub fn in_memory(path: &Path) -> bool {
+        let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else { return false };
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        mounts
+            .lines()
+            .filter_map(|l| {
+                let mut w = l.split_whitespace();
+                let (_, at, kind) = (w.next()?, w.next()?, w.next()?);
+                Some((PathBuf::from(at.replace("\\040", " ")), kind.to_string()))
+            })
+            .filter(|(at, _)| path.starts_with(at))
+            .max_by_key(|(at, _)| at.as_os_str().len())
+            .is_some_and(|(_, kind)| kind == "tmpfs" || kind == "ramfs")
+    }
 
     /// The target folder: what nodewise keeps by content (test programs, the harness), and `{target}` in
     /// the flags (see [`Build`]).
@@ -491,7 +509,8 @@ pub fn in_memory(path: &Path) -> bool {
 
     /// Whether a path is inside the project, with no `..` out of it.
     fn root_holds(&self, p: &Path) -> bool {
-        p.strip_prefix(&self.root).is_ok_and(|r| !r.components().any(|c| c == std::path::Component::ParentDir))
+        p.strip_prefix(&self.root)
+            .is_ok_and(|r| !r.components().any(|c| c == std::path::Component::ParentDir))
     }
 
     /// The same project in the nearest checkout that holds this one (a `.wt/<name>` worktree inside
@@ -506,13 +525,18 @@ pub fn in_memory(path: &Path) -> bool {
         let top = canon(Path::new(&top));
         let root = canon(&self.root);
         let Ok(rel) = root.strip_prefix(&top) else { return self.root.clone() };
-        let mut candidates: Vec<PathBuf> = top.ancestors().skip(1).filter(|a| a.join(".git").exists()).map(Path::to_path_buf).collect();
+        let mut candidates: Vec<PathBuf> =
+            top.ancestors().skip(1).filter(|a| a.join(".git").exists()).map(Path::to_path_buf).collect();
         if let Some(common) = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
             if let Some(main) = Path::new(&common).parent() {
                 candidates.push(canon(main));
             }
         }
-        candidates.into_iter().map(|c| c.join(rel)).find(|p| p.join(RULES_FILE).is_file() && *p != root).unwrap_or(self.root.clone())
+        candidates
+            .into_iter()
+            .map(|c| c.join(rel))
+            .find(|p| p.join(RULES_FILE).is_file() && *p != root)
+            .unwrap_or(self.root.clone())
     }
 
     /// Where this checkout's final artifacts go (binaries cargo copies out of the shared folder):
@@ -533,9 +557,13 @@ pub fn in_memory(path: &Path) -> bool {
         let target = self.target_dir();
         let t = target.to_string_lossy().to_string();
         // GTK's files are one folder for the machine: `{target}/gtk-dev` names it, so a copy of the
-            // project elsewhere has the same flags and reuses the dependencies built for them.
-            let gtk = self.gtk_dir().to_string_lossy().to_string();
-            let sub = |v: &str| v.replace("{target}/gtk-dev", &gtk).replace("{target}", &t).replace("{root}", &self.root.to_string_lossy());
+        // project elsewhere has the same flags and reuses the dependencies built for them.
+        let gtk = self.gtk_dir().to_string_lossy().to_string();
+        let sub = |v: &str| {
+            v.replace("{target}/gtk-dev", &gtk)
+                .replace("{target}", &t)
+                .replace("{root}", &self.root.to_string_lossy())
+        };
         let mut env = vec![
             ("CARGO_BUILD_BUILD_DIR".to_string(), dir(self, name).to_string_lossy().to_string()),
             ("CARGO_TARGET_DIR".to_string(), self.final_dir().to_string_lossy().to_string()),
@@ -553,7 +581,10 @@ pub fn in_memory(path: &Path) -> bool {
             env.push((format!("CARGO_PROFILE_{profile}_DEBUG"), "0".into()));
         }
         if !self.rules.build.rustflags.is_empty() {
-            env.push(("RUSTFLAGS".into(), self.rules.build.rustflags.iter().map(|f| sub(f)).collect::<Vec<_>>().join(" ")));
+            env.push((
+                "RUSTFLAGS".into(),
+                self.rules.build.rustflags.iter().map(|f| sub(f)).collect::<Vec<_>>().join(" "),
+            ));
         }
         for (k, v) in &self.rules.build.env {
             env.push((k.clone(), sub(v)));
@@ -729,7 +760,8 @@ pub fn defaults(rules: &mut Rules) {
             reg.empty = "nsh_core::prelude::view()".into();
         }
         if reg.wrap_root.is_empty() {
-            reg.wrap_root = "{ use nsh_core::prelude::*; nsh_core::prelude::view().size_full().child({}) }".into();
+            reg.wrap_root =
+                "{ use nsh_core::prelude::*; nsh_core::prelude::view().size_full().child({}) }".into();
         }
         if reg.wrap.is_empty() {
             reg.wrap = "{ use nsh_core::prelude::*; nsh_core::prelude::view().child({}) }".into();

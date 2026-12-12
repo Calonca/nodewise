@@ -44,7 +44,11 @@ fn edits<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(char, usize, usize)> {
     for d in (0..trace.len() as isize).rev() {
         let v = &trace[d as usize];
         let k = x - y;
-        let prev_k = if k == -d || (k != d && v[(k - 1 + off) as usize] < v[(k + 1 + off) as usize]) { k + 1 } else { k - 1 };
+        let prev_k = if k == -d || (k != d && v[(k - 1 + off) as usize] < v[(k + 1 + off) as usize]) {
+            k + 1
+        } else {
+            k - 1
+        };
         let prev_x = if d == 0 { 0 } else { v[(prev_k + off) as usize] };
         let prev_y = prev_x - prev_k;
         while x > prev_x.max(0) && y > prev_y.max(0) {

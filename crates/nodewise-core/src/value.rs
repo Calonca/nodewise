@@ -197,7 +197,9 @@ impl D<'_> {
         self.i += 1;
         let mut out = String::new();
         loop {
-            let Some(c) = self.text[self.i..].chars().next() else { return Err("a text is not closed".into()) };
+            let Some(c) = self.text[self.i..].chars().next() else {
+                return Err("a text is not closed".into());
+            };
             self.i += c.len_utf8();
             if c as u32 == q as u32 {
                 return Ok(out);
@@ -267,7 +269,8 @@ impl D<'_> {
                 let st = self.i;
                 self.i += 1;
                 while self.i < self.s.len()
-                    && (self.s[self.i].is_ascii_alphanumeric() || matches!(self.s[self.i], b'.' | b'+' | b'-'))
+                    && (self.s[self.i].is_ascii_alphanumeric()
+                        || matches!(self.s[self.i], b'.' | b'+' | b'-'))
                 {
                     // `-` and `+` only right after an `e` (exponent).
                     if matches!(self.s[self.i], b'+' | b'-') && !matches!(self.s[self.i - 1], b'e' | b'E') {
@@ -283,7 +286,9 @@ impl D<'_> {
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let st = self.i;
-                while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || matches!(self.s[self.i], b'_' | b':')) {
+                while self.i < self.s.len()
+                    && (self.s[self.i].is_ascii_alphanumeric() || matches!(self.s[self.i], b'_' | b':'))
+                {
                     self.i += 1;
                 }
                 let name = self.text[st..self.i].rsplit("::").next().unwrap().to_string();
@@ -311,7 +316,9 @@ impl D<'_> {
                             break;
                         }
                         let st = self.i;
-                        while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_') {
+                        while self.i < self.s.len()
+                            && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_')
+                        {
                             self.i += 1;
                         }
                         let k = self.text[st..self.i].to_string();
@@ -357,12 +364,15 @@ pub fn literal_with(e: &Expr, var: &dyn Fn(&str) -> Option<V>) -> Option<V> {
         Expr::None => V::Variant("None".into(), vec![]),
         Expr::List { items } => V::List(items.iter().map(literal).collect::<Option<_>>()?),
         Expr::Tuple { items } => V::Tuple(items.iter().map(literal).collect::<Option<_>>()?),
-        Expr::Record { fields } => {
-            V::Struct(String::new(), fields.iter().map(|(k, v)| Some((k.clone(), literal(v)?))).collect::<Option<_>>()?)
-        }
+        Expr::Record { fields } => V::Struct(
+            String::new(),
+            fields.iter().map(|(k, v)| Some((k.clone(), literal(v)?))).collect::<Option<_>>()?,
+        ),
         Expr::Name { name } => V::Variant(name.clone(), vec![]),
         // `error("text")`: an error that is a text (`Result<_, String>`), as a failed check prints it.
-        Expr::Call { name, args } if name == "error" && args.len() == 1 && matches!(args[0], Expr::Text { .. }) => {
+        Expr::Call { name, args }
+            if name == "error" && args.len() == 1 && matches!(args[0], Expr::Text { .. }) =>
+        {
             V::Variant("Err".into(), vec![literal(&args[0])?])
         }
         Expr::Call { name, args } if name == "error" && !args.is_empty() => {
@@ -378,7 +388,9 @@ pub fn literal_with(e: &Expr, var: &dyn Fn(&str) -> Option<V>) -> Option<V> {
             _ => return None,
         },
         // A variant with a payload. Whether `name` is a node is decided by the caller.
-        Expr::Call { name, args } => V::Variant(name.clone(), args.iter().map(literal).collect::<Option<_>>()?),
+        Expr::Call { name, args } => {
+            V::Variant(name.clone(), args.iter().map(literal).collect::<Option<_>>()?)
+        }
         _ => return None,
     })
 }
@@ -409,7 +421,9 @@ pub fn matches(want: &V, got: &V, approx: bool) -> bool {
                 _ => return false,
             };
             same_name(k, name)
-                && (args.is_empty() || (args.len() == payload.len() && args.iter().zip(payload).all(|(a, p)| matches(a, p, approx))))
+                && (args.is_empty()
+                    || (args.len() == payload.len()
+                        && args.iter().zip(payload).all(|(a, p)| matches(a, p, approx))))
         }
         (V::Error(..), _) => false,
         (V::Variant(n, xs), V::Variant(m, ys)) if n == "Err" && m == "Err" => {
@@ -431,11 +445,15 @@ pub fn matches(want: &V, got: &V, approx: bool) -> bool {
             same_name(n, m) && xs.len() == ys.len() && xs.iter().zip(ys).all(|(a, b)| matches(a, b, approx))
         }
         (V::Variant(n, xs), V::Struct(m, fs)) | (V::Struct(m, fs), V::Variant(n, xs)) if !m.is_empty() => {
-            same_name(n, m) && xs.len() == fs.len() && xs.iter().zip(fs).all(|(a, (_, b))| matches(a, b, approx))
+            same_name(n, m)
+                && xs.len() == fs.len()
+                && xs.iter().zip(fs).all(|(a, (_, b))| matches(a, b, approx))
         }
         (V::Struct(n, wf), V::Struct(m, gf)) => {
             (n.is_empty() || m.is_empty() || same_name(n, m))
-                && wf.iter().all(|(k, v)| gf.iter().any(|(k2, v2)| same_name(k, k2) && matches(v, v2, approx)))
+                && wf
+                    .iter()
+                    .all(|(k, v)| gf.iter().any(|(k2, v2)| same_name(k, k2) && matches(v, v2, approx)))
                 && (!n.is_empty() || !m.is_empty() || wf.len() == gf.len())
         }
         (V::List(a), V::List(b)) | (V::Tuple(a), V::Tuple(b)) | (V::List(a), V::Tuple(b)) => {
@@ -443,7 +461,8 @@ pub fn matches(want: &V, got: &V, approx: bool) -> bool {
         }
         (V::Map(a), V::Map(b)) => {
             a.len() == b.len()
-                && a.iter().all(|(k, v)| b.iter().any(|(k2, v2)| matches(k, k2, false) && matches(v, v2, approx)))
+                && a.iter()
+                    .all(|(k, v)| b.iter().any(|(k2, v2)| matches(k, k2, false) && matches(v, v2, approx)))
         }
         // A one-character text and a char read the same; a name and a text with that name too
         // (`Domain("...")` payloads, `Function` names).
@@ -482,11 +501,18 @@ mod tests {
         let v = parse_debug("Ok(Binary(Add, Number(1.0), Call(Sqrt, Number(-2.5e-3))))").unwrap();
         assert_eq!(v.to_string(), "binary(add, number(1), call(sqrt, number(-0.0025)))");
         let v = parse_debug(r#"Err(UnexpectedChar { ch: '#', at: 2 })"#).unwrap();
-        assert!(matches(&V::Error("unexpected_char".into(), vec![V::Str("#".into()), V::Num(2.0)]), &v, false));
+        assert!(matches(
+            &V::Error("unexpected_char".into(), vec![V::Str("#".into()), V::Num(2.0)]),
+            &v,
+            false
+        ));
         assert!(matches(&V::Error("unexpected_char".into(), vec![]), &v, false));
         let v = parse_debug(r#"Entry { line: "2+\"3", error: None, items: [1, 2], m: {"a": 1} }"#).unwrap();
         assert!(matches(
-            &V::Struct(String::new(), vec![("line".into(), V::Str("2+\"3".into())), ("error".into(), V::Unit)]),
+            &V::Struct(
+                String::new(),
+                vec![("line".into(), V::Str("2+\"3".into())), ("error".into(), V::Unit)]
+            ),
             &v,
             false
         ));
@@ -496,7 +522,11 @@ mod tests {
 
     #[test]
     fn builds_values_from_variables() {
-        let e = nodewise_contract::parse_contract("contract f\n  example f(1) = [[number(x), 0], t]").unwrap().examples[0].expected.clone();
+        let e = nodewise_contract::parse_contract("contract f\n  example f(1) = [[number(x), 0], t]")
+            .unwrap()
+            .examples[0]
+            .expected
+            .clone();
         let v = literal_with(&e, &|n| match n {
             "x" => Some(V::Num(2.5)),
             "t" => Some(V::Variant("plus".into(), vec![])),
@@ -513,7 +543,11 @@ mod tests {
         assert!(matches(&V::Num(14.0), &ok, true));
         assert!(!matches(&V::Num(14.0), &ok, false));
         assert!(!matches(&V::Num(14.0), &parse_debug("Err(Empty)").unwrap(), true));
-        assert!(matches(&V::Variant("division_by_zero".into(), vec![]), &parse_debug("DivisionByZero").unwrap(), false));
+        assert!(matches(
+            &V::Variant("division_by_zero".into(), vec![]),
+            &parse_debug("DivisionByZero").unwrap(),
+            false
+        ));
         assert!(compare(&ok, Cmp::Gt, &V::Num(3.0)).unwrap());
     }
 }
