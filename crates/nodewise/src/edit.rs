@@ -323,7 +323,15 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
     }
     let src = read(project, &n.file)?;
     let body = body.trim();
-    let (start, end, text) = if n.kind == Kind::Type && body.starts_with('{') {
+    let js = n.file.ends_with(".js") || n.file.ends_with(".mjs");
+    let class = if js && matches!(n.kind, Kind::Type | Kind::Component) {
+        crate::ecma::class_body_set(&src, n, body)?
+    } else {
+        None
+    };
+    let (start, end, text) = if let Some((start, end, text)) = class {
+        (start, end, reindent(&text, &indent_of(&src, start)))
+    } else if n.kind == Kind::Type && body.starts_with('{') {
         // Only the braces: the type's own head (`pub struct X<T>`) stays, and what follows it
         // (its braces, a tuple's fields and `;`) is replaced.
         let item = &src[n.span.start_byte..n.span.end_byte];
@@ -342,9 +350,15 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
         let head = crate::work::head_start(&src, n);
         (head, n.span.end_byte, body.to_string())
     } else {
-        let js = n.file.ends_with(".js") || n.file.ends_with(".mjs");
-        let whole = if js { crate::ecma::whole_js_body(body, n)? } else { whole_fn_body(body, n)? };
-        let body = whole.as_deref().unwrap_or(body);
+        // Comments before a JavaScript block or whole function go first inside its block.
+        let (comments, rest) = if js { crate::ecma::leading_comments(body) } else { ("", body) };
+        let whole = if js { crate::ecma::whole_js_body(rest, n)? } else { whole_fn_body(body, n)? };
+        let block = whole.as_deref().or(Some(rest).filter(|r| r.starts_with('{')));
+        let moved = match block {
+            Some(b) if !comments.is_empty() => Some(crate::ecma::comments_into_block(comments, b)),
+            _ => None,
+        };
+        let body = moved.as_deref().or(whole.as_deref()).unwrap_or(body);
         // Statements without their braces: braces around them, the statements one step in when
         // they were given flat.
         let b = if body.starts_with('{') {

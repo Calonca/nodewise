@@ -238,6 +238,113 @@ pub fn whole_js_body(text: &str, n: &Node) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// What `body_set` replaces in a JavaScript class and with what, None when the node is not a
+/// class: its braces (`{ ... }`), the class alone (`class X extends Y { ... }`: an `export` before it
+/// stays) or its whole statement (`export default class X ...`). Another class's name is refused.
+pub fn class_body_set(src: &str, n: &Node, text: &str) -> Result<Option<(usize, usize, String)>> {
+    let Some(tree) = parse(src) else { return Ok(None) };
+    let Some(class) =
+        tree.root_node().descendant_for_byte_range(n.body.start_byte, n.body.end_byte).filter(|c| {
+            matches!(c.kind(), "class_declaration" | "class")
+                && c.byte_range() == (n.body.start_byte..n.body.end_byte)
+        })
+    else {
+        return Ok(None);
+    };
+    let text = text.trim();
+    if text.starts_with('{') {
+        let Some(b) = class.child_by_field_name("body") else { return Ok(None) };
+        return Ok(Some((b.start_byte(), b.end_byte(), text.to_string())));
+    }
+    let takes = "`nodewise.body_set` on a class takes its whole statement (`export class X { ... }`), the class alone (`class X { ... }`) or its body (`{ ... }`)";
+    let given = parse(text).ok_or_else(|| anyhow!("{takes}"))?;
+    let root = given.root_node();
+    if let Some(e) = syntax_error(text) {
+        bail!("{takes}; this does not parse ({e})");
+    }
+    let mut c = root.walk();
+    let stmts: Vec<Ts> = root.named_children(&mut c).filter(|x| x.kind() != "comment").collect();
+    let [stmt] = stmts[..] else { bail!("{takes}; this is {} statements", stmts.len()) };
+    let (decl, exported) = if stmt.kind() == "export_statement" {
+        let d = stmt.child_by_field_name("declaration").or_else(|| stmt.child_by_field_name("value"));
+        (d, true)
+    } else {
+        (Some(stmt), false)
+    };
+    let Some(decl) = decl.filter(|d| matches!(d.kind(), "class_declaration" | "class")) else {
+        bail!("{takes}; this is not a class");
+    };
+    let name = |x: Ts, s: &str| x.child_by_field_name("name").map(|m| s[m.byte_range()].to_string());
+    let (had, has) = (name(class, src), name(decl, text));
+    if had != has {
+        bail!(
+            "this is class `{}`, not {}: `nodewise.body_set` keeps the name; `nodewise.rename(\"{}\", <new name>)` changes it",
+            has.as_deref().unwrap_or("(no name)"),
+            n.name,
+            n.name
+        );
+    }
+    if exported {
+        let whole = class.parent().filter(|p| p.kind() == "export_statement").unwrap_or(class);
+        Ok(Some((whole.start_byte(), whole.end_byte(), text.to_string())))
+    } else {
+        // Comments before the class go before its statement's `export`.
+        let at = text.len() - text[stmt.start_byte()..].len();
+        let lead = &text[..at];
+        let whole = class.parent().filter(|p| p.kind() == "export_statement").unwrap_or(class);
+        if lead.trim().is_empty() {
+            Ok(Some((class.start_byte(), class.end_byte(), text.to_string())))
+        } else {
+            let mut out = text.to_string();
+            out.insert_str(at, &src[whole.start_byte()..class.start_byte()]);
+            Ok(Some((whole.start_byte(), whole.end_byte(), out)))
+        }
+    }
+}
+
+/// The comments a JavaScript body begins with (`// ...` lines, `/* ... */`) and the rest of it.
+pub fn leading_comments(body: &str) -> (&str, &str) {
+    let mut at = 0;
+    loop {
+        let rest = &body[at..];
+        let t = rest.trim_start();
+        let skip = rest.len() - t.len();
+        let len = if t.starts_with("//") {
+            t.find('\n').unwrap_or(t.len())
+        } else if t.starts_with("/*") {
+            match t.find("*/") {
+                Some(e) => e + 2,
+                None => break,
+            }
+        } else {
+            break;
+        };
+        at += skip + len;
+    }
+    (body[..at].trim_end(), body[at..].trim_start())
+}
+
+/// A block (`{ ... }`) with `comments` put first inside it, at the depth of its statements.
+pub fn comments_into_block(comments: &str, block: &str) -> String {
+    let after = block[1..].trim_start_matches([' ', '\t']);
+    let after = match after.strip_prefix('\n') {
+        Some(a) => a.to_string(),
+        // `{ return 1; }` on one line: its statements on their own line.
+        None => {
+            let inner = after.trim_end().strip_suffix('}').unwrap_or(after).trim_end();
+            if inner.is_empty() { "}".to_string() } else { format!("  {inner}\n}}") }
+        }
+    };
+    let first = after.lines().next().unwrap_or("");
+    let ind = if first.trim_start().starts_with('}') {
+        "  ".to_string()
+    } else {
+        first[..first.len() - first.trim_start().len()].to_string()
+    };
+    let lines: Vec<String> = comments.lines().map(|l| format!("{ind}{l}")).collect();
+    format!("{{\n{}\n{after}", lines.join("\n"))
+}
+
 /// Where a JavaScript text first fails to parse (`line 4, column 7: ...`); None when it parses.
 pub fn syntax_error(src: &str) -> Option<String> {
     let tree = parse(src)?;
@@ -3696,7 +3803,12 @@ fn node_add(
     if added.is_empty() {
         bail!("the code has no function, class or constant to add");
     }
-    if !appended.is_empty() {
+    if src.trim().is_empty() {
+        // A new file is the code as given: its header comment, its imports in their order at
+        // the top, then its nodes.
+        ed = Edits::default();
+        ed.put(&file.rel, 0, src.len(), format!("{}\n", code.trim()));
+    } else if !appended.is_empty() {
         let at = match after {
             Some(a) => {
                 let n = db.resolve(a)?;
@@ -4184,5 +4296,134 @@ mod tests {
         let db = crate::index::open(&p).unwrap();
         node_add(&p, &db, "app::util::Tally", "reset() {\n  count = 0;\n}\n", None).unwrap();
         assert!(read().contains("count += 1;\n  }\n\n  reset() {"), "{}", read());
+    }
+
+    /// A JavaScript project of one mod with `app/main.js` holding `src`, in a fresh folder.
+    fn js_fixture(name: &str, src: &str) -> (std::path::PathBuf, Project) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures").join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\".nodewise\"]\n\n[ui]\nkind = \"mods\"\n")
+            .unwrap();
+        std::fs::write(root.join("app/mod.json"), "{}\n").unwrap();
+        std::fs::write(root.join("app/view.js"), "export class View {}\n").unwrap();
+        std::fs::write(root.join("app/main.js"), src).unwrap();
+        let p = Project::open(&root).unwrap();
+        (root, p)
+    }
+
+    const CLASSES: &str = "import { View } from \"./view.js\";\n\n// The spaces.\nexport default class Spaces extends View {\n  render() {\n    return 1;\n  }\n}\n\nexport class Plain {\n  go() {\n    return 2;\n  }\n}\n\nclass Bare {\n  run() {\n    return 3;\n  }\n}\n";
+
+    /// `node_add` that makes a new file writes it as given: the header comment first, then the
+    /// imports in their order, then the nodes.
+    #[test]
+    fn node_add_of_a_new_file_keeps_its_header_and_imports_at_the_top() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (root, p) = js_fixture("js-node-add-new-file", CLASSES);
+        std::fs::write(root.join("app/util.js"), "export function pad(s) {\n  return s;\n}\n").unwrap();
+        let code = "// Dragging spaces.\n\nimport { View } from \"./view.js\";\nimport { pad } from \"./util.js\";\n\nexport function drag(x) {\n  return pad(x);\n}\n\nexport class Handle extends View {}\n";
+        let db = crate::index::open(&p).unwrap();
+        node_add(&p, &db, "app::drag", code, None).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("app/drag.js")).unwrap(), code);
+    }
+
+    /// `body_set` on a class (`export default class`, `export class`, `class`) takes the whole
+    /// statement, the class alone (its `export` stays) or its braces.
+    #[test]
+    fn body_set_replaces_a_javascript_class() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (root, p) = js_fixture("js-body-set-class", CLASSES);
+        let read = || std::fs::read_to_string(root.join("app/main.js")).unwrap();
+        let cases = [
+            (
+                "app::main::Spaces",
+                "export default class Spaces extends View {\n  render() {\n    return 10;\n  }\n}",
+                "// The spaces.\nexport default class Spaces extends View {\n  render() {\n    return 10;\n  }\n}\n",
+            ),
+            (
+                "app::main::Spaces",
+                "class Spaces extends View {\n  render() {\n    return 11;\n  }\n}",
+                "// The spaces.\nexport default class Spaces extends View {\n  render() {\n    return 11;\n  }\n}\n",
+            ),
+            (
+                "app::main::Spaces",
+                "{\n  render() {\n    return 12;\n  }\n\n  other() {}\n}",
+                "// The spaces.\nexport default class Spaces extends View {\n  render() {\n    return 12;\n  }\n\n  other() {}\n}\n",
+            ),
+            (
+                "app::main::Plain",
+                "export class Plain {\n  go() {\n    return 20;\n  }\n}",
+                "\nexport class Plain {\n  go() {\n    return 20;\n  }\n}\n",
+            ),
+            (
+                "app::main::Plain",
+                "class Plain {\n  go() {\n    return 21;\n  }\n}",
+                "\nexport class Plain {\n  go() {\n    return 21;\n  }\n}\n",
+            ),
+            (
+                "app::main::Plain",
+                "{\n  go() {\n    return 22;\n  }\n}",
+                "\nexport class Plain {\n  go() {\n    return 22;\n  }\n}\n",
+            ),
+            (
+                "app::main::Bare",
+                "class Bare {\n  run() {\n    return 30;\n  }\n}",
+                "\nclass Bare {\n  run() {\n    return 30;\n  }\n}\n",
+            ),
+            (
+                "app::main::Bare",
+                "{\n  run() {\n    return 31;\n  }\n}",
+                "\nclass Bare {\n  run() {\n    return 31;\n  }\n}\n",
+            ),
+        ];
+        for (node, code, want) in cases {
+            std::fs::write(root.join("app/main.js"), CLASSES).unwrap();
+            let db = crate::index::open(&p).unwrap();
+            crate::edit::body_set(&p, &db, node, code).unwrap_or_else(|e| panic!("{node} `{code}`: {e:#}"));
+            assert!(read().contains(want), "{node} `{code}`:\n{}", read());
+        }
+        // Another class's name is refused, and nothing changes.
+        std::fs::write(root.join("app/main.js"), CLASSES).unwrap();
+        let db = crate::index::open(&p).unwrap();
+        let err = format!(
+            "{:#}",
+            crate::edit::body_set(&p, &db, "app::main::Plain", "class Other {}").unwrap_err()
+        );
+        assert!(err.contains("rename"), "{err}");
+        assert_eq!(read(), CLASSES);
+    }
+
+    /// A body given with a comment before its braces, or before the whole method, keeps the
+    /// comment at the start of the body.
+    #[test]
+    fn body_set_keeps_a_comment_that_starts_a_javascript_body() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (root, p) = js_fixture("js-body-set-comment", CLASSES);
+        let read = || std::fs::read_to_string(root.join("app/main.js")).unwrap();
+        let want = "  go() {\n    // Keep.\n    return 9;\n  }\n";
+        for code in [
+            "// Keep.\n{\n  return 9;\n}",
+            "// Keep.\ngo() {\n  return 9;\n}",
+            "// Keep.\nreturn 9;",
+            "{\n  // Keep.\n  return 9;\n}",
+            "go() {\n  // Keep.\n  return 9;\n}",
+            "// Keep.\n{ return 9; }",
+        ] {
+            std::fs::write(root.join("app/main.js"), CLASSES).unwrap();
+            let db = crate::index::open(&p).unwrap();
+            crate::edit::body_set(&p, &db, "app::main::Plain.go", code)
+                .unwrap_or_else(|e| panic!("`{code}`: {e:#}"));
+            assert!(read().contains(want), "`{code}`:\n{}", read());
+        }
+        std::fs::write(root.join("app/main.js"), CLASSES).unwrap();
+        let db = crate::index::open(&p).unwrap();
+        crate::edit::body_set(&p, &db, "app::main::Spaces.render", "/* Two\n   lines. */\n{\n  return 9;\n}")
+            .unwrap();
+        assert!(
+            read().contains("  render() {\n    /* Two\n       lines. */\n    return 9;\n  }\n"),
+            "{}",
+            read()
+        );
     }
 }
