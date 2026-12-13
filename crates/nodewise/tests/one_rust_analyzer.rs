@@ -28,7 +28,10 @@ impl Fixture {
         let ra = dir.join("rust-analyzer.sh");
         std::fs::write(
             &ra,
-            format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec rust-analyzer \"$@\"\n", dir.join("starts.log").display()),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec rust-analyzer \"$@\"\n",
+                dir.join("starts.log").display()
+            ),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -37,7 +40,18 @@ impl Fixture {
     }
 
     fn nodewise(&self, args: &[&str]) -> Output {
-        let out = Command::new(env!("CARGO_BIN_EXE_nodewise"))
+        let out = self.try_nodewise(args);
+        assert!(
+            out.status.success(),
+            "nodewise {args:?} failed:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+
+    fn try_nodewise(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_nodewise"))
             .arg("--project")
             .arg(&self.root)
             .args(args)
@@ -47,14 +61,7 @@ impl Fixture {
             .env("NODEWISE_RESIDENT", "100")
             .env_remove("NODEWISE_NO_DAEMON")
             .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "nodewise {args:?} failed:\n{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out
+            .unwrap()
     }
 
     /// Every start of rust-analyzer, by its arguments (`--version`, asked whether it is there, left out).
@@ -125,19 +132,130 @@ fn the_resident_rust_analyzer_gives_the_links_its_index_gives() {
     let check = |when: &str| {
         let number = callers("one_ra::print::number");
         for user in ["one_ra::users::through_reexport", "one_ra::users::through_alias"] {
-            assert!(number.contains(&format!("{user}  (")), "{when}: {user} not among the users of number:\n{number}");
+            assert!(
+                number.contains(&format!("{user}  (")),
+                "{when}: {user} not among the users of number:\n{number}"
+            );
         }
         let area = callers("one_ra::Shape.area");
         assert!(area.contains("one_ra::total  ("), "{when}: total does not call Shape.area:\n{area}");
         assert!(!area.contains("one_ra::Square.area  ("), "{when}: its implementation is no call:\n{area}");
         let square = callers("one_ra::Square");
         for method in ["one_ra::Square.new", "one_ra::Square.bigger"] {
-            assert!(!square.contains(&format!("{method}  (")), "{when}: `Self` in {method} is no use:\n{square}");
+            assert!(
+                !square.contains(&format!("{method}  (")),
+                "{when}: `Self` in {method} is no use:\n{square}"
+            );
         }
     };
     f.nodewise(&["index", "--wait"]);
     check("first links");
     // Only the users' file changes: its links are asked again.
-    f.nodewise(&["run", "-e", r#"nodewise.body_replace("one_ra::users::through_reexport", "format_number(1)", "format_number(3)")"#]);
+    f.nodewise(&[
+        "run",
+        "-e",
+        r#"nodewise.body_replace("one_ra::users::through_reexport", "format_number(1)", "format_number(3)")"#,
+    ]);
     check("after a change");
+}
+
+/// What the resident rust-analyzer was asked: (references, definitions, test lists).
+fn asked(f: &Fixture) -> (u64, u64, u64) {
+    let v: serde_json::Value =
+        serde_json::from_slice(&f.nodewise(&["daemon", "--status", "--json"]).stdout).unwrap();
+    let n = |k: &str| v["asked"][k].as_u64().unwrap_or_else(|| panic!("no count of {k} asked in {v}"));
+    (n("references"), n("definitions"), n("runnables"))
+}
+
+/// A small crate of many functions, of which `a` is used by `b` and `c` by nothing.
+fn many(name: &str) -> Fixture {
+    let mut lib = String::from(
+        "pub fn a() -> i32 {\n    1\n}\n\npub fn b() -> i32 {\n    a() + 1\n}\n\npub fn c() -> i32 {\n    3\n}\n",
+    );
+    for i in 0..40 {
+        lib.push_str(&format!("\npub fn f{i}() -> i32 {{\n    c() + {i}\n}}\n"));
+    }
+    lib.push_str(
+        "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn b_is_two() {\n        assert_eq!(super::b(), 2);\n    }\n\n\
+         #[test]\n    fn c_is_three() {\n        assert_eq!(super::c(), 3);\n    }\n}\n",
+    );
+    Fixture::new(name, &[("src/lib.rs", &lib)])
+}
+
+/// Like an IDE: who uses a node is asked about that node, not about every node of the project.
+#[test]
+fn a_question_about_one_node_asks_about_that_node() {
+    let f = many("asked-on-demand");
+    let out = String::from_utf8_lossy(&f.nodewise(&["callers", "one_ra::a"]).stdout).to_string();
+    assert!(out.contains("one_ra::b  ("), "b calls a:\n{out}");
+    let (refs, defs, _) = asked(&f);
+    assert!(refs <= 2, "{refs} references asked for one node's callers (the project has 45 nodes)");
+    assert_eq!(defs, 0, "definitions asked for one node's callers");
+    // Its callees: the names in it, asked where they lead.
+    let out = String::from_utf8_lossy(&f.nodewise(&["callees", "one_ra::b"]).stdout).to_string();
+    assert!(out.contains("one_ra::a  ("), "b calls a:\n{out}");
+    let (refs2, _, _) = asked(&f);
+    assert_eq!(refs2, refs, "references asked for one node's callees");
+}
+
+/// What a node uses, asked of rust-analyzer where its names lead, is what `references` gives from the
+/// other end: a renamed import is a use, `Self` is not.
+#[test]
+fn what_a_node_uses_matches_who_uses_what() {
+    let f = Fixture::new(
+        "callees-renamed",
+        &[
+            (
+                "src/lib.rs",
+                "pub mod users;\n\npub mod print {\n    pub fn number(n: i32) -> String {\n        n.to_string()\n    }\n}\n\n\
+                 pub use print::number as format_number;\n\npub struct Square(pub i32);\n\nimpl Square {\n    fn new(s: i32) -> Self {\n        Self(s)\n    }\n\n\
+                 /// Uses [`Square::new`] (a doc link is no use).\n    pub fn bigger(&self) -> i32 {\n        Self::new(self.0 + 1).0\n    }\n}\n",
+            ),
+            (
+                "src/users.rs",
+                "use crate::format_number;\nuse crate::print::number as num;\n\n\
+                 pub fn through_reexport() -> String {\n    format_number(1)\n}\n\n\
+                 pub fn through_alias() -> String {\n    num(2)\n}\n",
+            ),
+        ],
+    );
+    let callees = |id: &str| String::from_utf8_lossy(&f.nodewise(&["callees", id]).stdout).to_string();
+    for user in ["one_ra::users::through_reexport", "one_ra::users::through_alias"] {
+        let out = callees(user);
+        assert!(out.contains("one_ra::print::number  ("), "{user} uses number:\n{out}");
+    }
+    let out = callees("one_ra::Square.bigger");
+    assert!(out.contains("one_ra::Square.new  ("), "bigger calls new:\n{out}");
+    assert!(!out.contains("one_ra::Square  ("), "`Self` is no use of Square:\n{out}");
+}
+
+/// After a change, the tests are those that use what changed, asked from it up; rust-analyzer lists the
+/// tests of their files only.
+#[test]
+fn a_change_runs_the_tests_that_reach_it_and_asks_only_about_it() {
+    let f = many("tests-on-demand");
+    f.nodewise(&["index", "--wait"]);
+    // A first run of all, to have results to keep (once the dependencies are built: a check refuses
+    // while they are).
+    let mut done = false;
+    for _ in 0..20 {
+        f.nodewise(&["warm", "--wait"]);
+        if f.try_nodewise(&["check", "--all"]).status.success() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "the first check never ran");
+    let before = asked(&f);
+    let out = f.nodewise(&["run", "-e", r#"nodewise.body_replace("one_ra::a", "1", "0 + 1")"#]);
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("tests: 1 run"), "the test of b reaches a:\n{text}");
+    assert!(
+        text.contains("not reached by the change") || text.contains("unchanged"),
+        "c's test is not run:\n{text}"
+    );
+    let after = asked(&f);
+    // a, then b (its user), then the test that uses b; the change's record asks about a before and after.
+    assert!(after.0 - before.0 <= 8, "{} references asked for a change of one node", after.0 - before.0);
+    assert!(after.2 - before.2 <= 1, "{} files' tests listed for a change in one file", after.2 - before.2);
 }

@@ -369,7 +369,7 @@ pub fn finish(exit: i32, error: Option<&str>) {
             match crate::index::open(p) {
                 Ok(db) => {
                     let (mut before, mut after) = (before.clone(), snap(&db));
-                    let source = exact_links(p, &db, &mut before, &mut after);
+                    let source = exact_links(p, &db, &files, &mut before, &mut after);
                     l.rec.model = model_change(&before, &after, &db, &l.rec.ops);
                     l.rec.model.links = source;
                 }
@@ -497,11 +497,17 @@ fn snap(db: &Db) -> Snap {
     Snap { nodes, links, exact, stale, placements }
 }
 
-/// The links a change's record compares, all rust-analyzer's: before, the index's (a change starts from
-/// its links for the files as they were); after, the index's when they cover every file, else asked of
-/// it for the nodes the change touched. Says where they came from. When it does not answer, the record
-/// holds no link changes, and says why: never links by name.
-fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap) -> String {
+/// The links a change's record compares, all rust-analyzer's, for the nodes the change touched: before,
+/// asked of it with the changed files as they were (`files`: each with its bytes before and after); after,
+/// as they are. Says where they came from. When it does not answer, the record holds no link changes, and
+/// says why: never links by name.
+fn exact_links(
+    p: &Project,
+    db: &Db,
+    files: &[(PathBuf, Option<Vec<u8>>, Option<Vec<u8>>)],
+    before: &mut Snap,
+    after: &mut Snap,
+) -> String {
     if db.js {
         return "exact".into();
     }
@@ -515,52 +521,50 @@ fn exact_links(p: &Project, db: &Db, before: &mut Snap, after: &mut Snap) -> Str
     if touched.is_empty() {
         return "exact".into();
     }
+    let triple = |l: &nodewise_core::db::Link| (l.from.clone(), l.to.clone(), link_kind(l));
+    // Every file in rust-analyzer's full answer, before and after: its links.
+    if before.stale.is_empty() && after.stale.is_empty() {
+        before.links = before.exact.clone();
+        after.links = after.exact.clone();
+        return "exact".into();
+    }
     let none = |before: &mut Snap, after: &mut Snap, why: String| {
         before.links.clear();
         after.links.clear();
         format!("none recorded: {why}")
     };
-    // Before: rust-analyzer's answer covered the files of the touched nodes and of those linked to them.
-    let file_of = |s: &Snap, id: &str| s.nodes.get(id).map(|n| n.r.file.clone());
-    let near: BTreeSet<String> = touched
-        .iter()
-        .cloned()
-        .chain(
-            before
-                .exact
-                .iter()
-                .filter(|(f, t, _)| touched.contains(f) || touched.contains(t))
-                .flat_map(|(f, t, _)| [f.clone(), t.clone()]),
-        )
-        .filter_map(|id| file_of(before, &id))
-        .collect();
-    if !near.is_disjoint(&before.stale) {
-        return none(
-            before,
-            after,
-            "rust-analyzer's links did not cover the files near the change before it".into(),
-        );
-    }
-    let after_links: BTreeSet<(String, String, String)> = if after.stale.is_empty() {
-        after.exact.clone()
-    } else {
-        match crate::lsp::links_touching(p, db, &touched) {
-            Ok(set) => {
-                let mut all: BTreeSet<(String, String, String)> = after
-                    .exact
-                    .iter()
-                    .filter(|(f, t, _)| !touched.contains(f) && !touched.contains(t))
-                    .cloned()
-                    .collect();
-                all.extend(set.iter().map(|l| (l.from.clone(), l.to.clone(), link_kind(l))));
-                all
-            }
-            Err(e) => return none(before, after, format!("{e:#}").lines().next().unwrap_or("").to_string()),
+    // The index as it was: the changed Rust files read from their text before the change.
+    let mut old_texts: Vec<(String, String)> = vec![];
+    let mut old = db.clone();
+    for (path, was, _) in files {
+        let Ok(rel) = path.strip_prefix(&p.root) else { continue };
+        let rel = rel.to_string_lossy().to_string();
+        if !rel.ends_with(".rs") {
+            continue;
         }
+        let was = was.as_deref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        old.nodes.retain(|n| n.file != rel);
+        if let Some(info) = db.files.iter().find(|f| f.path == rel) {
+            let read = nodewise_core::rust::read_file(&was, &rel, &info.krate, &info.module, &p.rules);
+            old.nodes.extend(read.nodes);
+        }
+        old_texts.push((rel, was));
+    }
+    let ids = |d: &Db| -> BTreeSet<String> {
+        d.nodes.iter().filter(|n| touched.contains(&n.id)).map(|n| n.id.clone()).collect()
     };
-    before.links = before.exact.clone();
-    after.links = after_links;
-    "exact".into()
+    let was = crate::links::links_touching(p, &old, &ids(&old), crate::links::Texts::Given(&old_texts));
+    let now = crate::links::links_touching(p, db, &ids(db), crate::links::Texts::Disk);
+    match (was, now) {
+        (Ok(was), Ok(now)) => {
+            before.links = was.iter().map(triple).collect();
+            after.links = now.iter().map(triple).collect();
+            "exact".into()
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            none(before, after, format!("{e:#}").lines().next().unwrap_or("").to_string())
+        }
+    }
 }
 
 fn link_kind(l: &nodewise_core::db::Link) -> String {
