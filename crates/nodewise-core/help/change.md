@@ -35,8 +35,9 @@ it reached and one verdict, so don't follow it with `nodewise check` or `nodewis
 too (`nodewise.show`, `nodewise.find`, `nodewise.callers`, `nodewise.nodes`...), decide, and change in the same call.
 `nodewise api` lists every call with its types.
 - New nodes: `nodewise.node_add(module, code, {doc, public, after})` (`"calc_core::convert"`). A
-  module that is new is made with its `mod` line, and a crate that is new with it. `use` lines
-  go with the module's own; a `use` of another crate of the workspace makes it a dependency. An
+  module that is new is made with its `mod` line, and a crate that is new with it; a new file is
+  the code as given (its header comments on top, its `use` lines in their order). Otherwise `use`
+  lines go with the module's own; a `use` of another crate of the workspace makes it a dependency. An
   item the module has already (same name; a method by its type) is refused, with where it is, and
   no file changes: an existing node is changed with `body_set` (a type's whole item too) and the
   calls below. A `fn ...;` with no body gets `todo!()`. A function given with no module
@@ -46,6 +47,11 @@ too (`nodewise.show`, `nodewise.find`, `nodewise.callers`, `nodewise.nodes`...),
 - `nodewise.body_set`, `nodewise.contract_set`, `nodewise.example_add`, `nodewise.example_set`,
   `nodewise.example_remove`, `nodewise.rename`, `nodewise.doc_set` (a node or a module), `nodewise.use_add`,
   `nodewise.use_remove`, `nodewise.signature_set` and `nodewise.visibility_set` (both recheck the callers).
+  `body_set` of a fn takes its body or the whole fn: comments before the braces go first inside
+  them, comments before the whole fn go above it (a `///` doc in place of its doc). Of a type,
+  trait, constant or macro it takes the whole item or its braces: doc, attributes and contract
+  lines are written once (derives merged), its visibility stays when none is given, and another
+  name is refused (`nodewise.rename` changes it).
 - Delete: `nodewise.node_remove(["parse_unit", "Unit.Feet"])` takes each node (or field, variant)
   with its contract, doc, a type's impls and methods, its pictures, the `use` lines only it
   needed, and a module or crate left empty. It is refused while something else uses them, and
