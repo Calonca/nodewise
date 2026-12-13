@@ -17,7 +17,9 @@ pub fn written(project: &Project) -> Result<()> {
             continue;
         }
         let src = std::fs::read_to_string(&path)?;
-        match rustfmt(project, &path, &src) {
+        // A file the change made keeps its `use` lines in the order they were given.
+        let made = matches!(crate::journal::pending().get(&path), Some(None));
+        match rustfmt(project, &path, &src, made) {
             Ok(text) if text != src => {
                 crate::journal::write(&path, text)?;
                 formatted = true;
@@ -47,12 +49,15 @@ enum Failed {
 }
 
 /// The text of `path` as `rustfmt` gives it. From its input, not by name: named a file, it formats
-/// the modules below it too.
-fn rustfmt(project: &Project, path: &Path, src: &str) -> Result<String, Failed> {
+/// the modules below it too. `keep_imports`: the `use` lines stay in their order.
+fn rustfmt(project: &Project, path: &Path, src: &str, keep_imports: bool) -> Result<String, Failed> {
     let says = |e: std::io::Error| Failed::Says(e.to_string());
     let mut cmd = Command::new("rustfmt");
     if let Some(edition) = edition(project, path) {
         cmd.args(["--edition", &edition]);
+    }
+    if keep_imports {
+        cmd.args(["--config", "reorder_imports=false"]);
     }
     // It looks for `rustfmt.toml` from the folder it runs in.
     cmd.current_dir(path.parent().unwrap_or(&project.root));

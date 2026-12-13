@@ -1431,6 +1431,7 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
         }
         None => src.len(),
     };
+    let given = code;
     // `use` lines in the new code go with the file's own, not where the code goes.
     let mut uses = vec![];
     let mut body = vec![];
@@ -1457,6 +1458,16 @@ fn node_add_inner(project: &Project, db: &Db, module: &str, code: &str, opts: &A
         if let Some((with, _)) = insert_use(&new, u) {
             new = with;
         }
+    }
+    // A new file (nothing in it, or only its `//!` doc) is the code as given: its header comments
+    // on top, then its `use` lines in their order, then its items.
+    if src.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with("//!")) {
+        let given = given.trim_matches(['\n', '\r']).trim_end();
+        new = if src.trim().is_empty() || given.starts_with("//!") {
+            format!("{given}\n")
+        } else {
+            format!("{}\n\n{given}\n", src.trim_end())
+        };
     }
     write_checked(project, &file, &new, "the new code", at)?;
     let before: BTreeSet<&str> = db.nodes.iter().map(|n| n.id.as_str()).collect();
@@ -2980,6 +2991,51 @@ mod tests {
         let err = crate::js::plain_script("== remove foo\n").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("Did you mean") && msg.contains("node_remove"), "{msg}");
+    }
+
+    /// A Rust project of one crate \`a\` with the module \`shapes\` (a \`Point\`), in a fresh folder.
+    fn rust_fixture(name: &str) -> (std::path::PathBuf, Project) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures").join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\nmembers = [\"crates/a\"]\n")
+            .unwrap();
+        std::fs::write(root.join("nodewise.toml"), "exclude = [\"target\", \".nodewise\"]\n").unwrap();
+        std::fs::write(
+            root.join("crates/a/Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("crates/a/src/lib.rs"), "//! The library.\n\npub mod shapes;\n").unwrap();
+        std::fs::write(root.join("crates/a/src/shapes.rs"), SHAPES).unwrap();
+        let p = Project::open(&root).unwrap();
+        (root, p)
+    }
+
+    const SHAPES: &str = "//! Shapes.\n\n// contract Point\n//   example Point::new(1).x = 1\n/// A point.\n#[derive(Debug, Clone)]\npub struct Point {\n    pub x: i32,\n}\n\npub(crate) enum Kind {\n    A,\n    B,\n}\n\n/// Has an area.\npub trait Area {\n    fn area(&self) -> i32;\n}\n\nimpl Point {\n    /// Makes one.\n    pub fn new(x: i32) -> Self {\n        Point { x }\n    }\n}\n\n/// Adds one.\npub fn inc(x: i32) -> i32 {\n    x + 1\n}\n\npub fn uses() -> i32 {\n    let _ = Kind::A;\n    let _ = Kind::B;\n    inc(Point::new(1).x)\n}\n";
+
+    /// A new file is the code as given, also once formatted: its header comments on top (\`//!\` and
+    /// \`//\`), then its \`use\` lines in their order, then its items.
+    #[test]
+    fn a_new_rust_file_keeps_its_header_and_use_lines_as_given() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (root, p) = rust_fixture("node-add-new-rust-file");
+        let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap();
+        for code in [
+            "//! Fresh things.\n// A plain header line.\n\nuse std::fmt::Write;\nuse crate::shapes::Point;\nuse std::collections::BTreeMap;\n\n/// Builds a map.\npub fn fresh() -> BTreeMap<i32, String> {\n    let mut s = String::new();\n    let _ = write!(s, \"{}\", Point::new(1).x);\n    let mut m = BTreeMap::new();\n    m.insert(1, s);\n    m\n}\n",
+            "// Header, plain.\n// Second line.\n\nuse std::fmt::Write;\nuse crate::shapes::Point;\n\npub fn fresh() -> String {\n    let mut s = String::new();\n    let _ = write!(s, \"{}\", Point::new(1).x);\n    s\n}\n",
+        ] {
+            std::fs::write(root.join("crates/a/src/lib.rs"), "//! The library.\n\npub mod shapes;\n")
+                .unwrap();
+            let _ = std::fs::remove_file(root.join("crates/a/src/fresh.rs"));
+            crate::journal::begin();
+            let db = index::open(&p).unwrap();
+            node_add(&p, &db, "a::fresh", code, &AddOptions::default()).unwrap();
+            crate::format::written(&p).unwrap();
+            crate::journal::commit();
+            assert_eq!(read("crates/a/src/fresh.rs"), code);
+        }
     }
 }
 
