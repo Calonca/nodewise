@@ -1190,17 +1190,36 @@ impl Server {
         let (lock, cv) = &*self.state;
         let deadline = Instant::now() + timeout;
         let mut out = vec![Value::Null; reqs.len()];
+        let mut ids: Vec<u64> = (0..reqs.len()).map(|k| first + k as u64).collect();
         let mut left = reqs.len();
         let mut st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
         while left > 0 {
+            let mut again = vec![];
             for (k, slot) in out.iter_mut().enumerate() {
-                if let Some(msg) = st.pending.remove(&(first + k as u64)) {
+                if let Some(msg) = st.pending.remove(&ids[k]) {
                     if let Some(err) = msg.get("error") {
-                        bail!("{} error: {err}", self.lang.name);
+                        // Content modified, cancelled by the server: asked again until the deadline.
+                        let dropped = matches!(err["code"].as_i64(), Some(-32801 | -32802));
+                        if !dropped || Instant::now() >= deadline {
+                            bail!("{} error: {err}", self.lang.name);
+                        }
+                        again.push(k);
+                        continue;
                     }
                     *slot = msg.get("result").cloned().unwrap_or(Value::Null);
                     left -= 1;
                 }
+            }
+            if !again.is_empty() {
+                drop(st);
+                std::thread::sleep(Duration::from_millis(100));
+                for k in again {
+                    ids[k] = self.next_id.fetch_add(1, Ordering::Relaxed);
+                    let (m, p) = &reqs[k];
+                    self.send(&json!({"jsonrpc": "2.0", "id": ids[k], "method": m, "params": p}))?;
+                }
+                st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                continue;
             }
             if left == 0 {
                 break;

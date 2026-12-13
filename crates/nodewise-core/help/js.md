@@ -55,9 +55,13 @@ nodewise.toml line is needed; a shared folder, when there is one, is one more pl
 
 The same scripts as for Rust (`nodewise run file.js`, `nodewise run -e`, the plain `== op` format):
 
-- `body_replace`, `body_set`: inside a node.
+- `body_replace`, `body_set`: inside a node. `body_set` on a class takes its whole statement
+  (`export default class X extends View { ... }`), the class alone (`class X ... { ... }`, its
+  `export` stays) or its braces (`{ ... }`). Comments a body begins with stay at its start, also
+  when given before its braces or before the whole method.
 - `node_add("<mod>::<file>", code, {after})`: functions, classes, constants; `import` lines in
-  the code join the module's. A new file is made. `node_add("<mod>::<file>::<Class>", code)` adds
+  the code join the module's. A new file is made, as the code is given: its header comment, then its imports
+  in their order, then its nodes. `node_add("<mod>::<file>::<Class>", code)` adds
   methods. A name the module (or the class) has already is refused, with where it is, and no file
   changes: an existing node is changed with `body_set` (a function's body, or a class's or
   constant's whole statement), `body_replace` or `rename`.
