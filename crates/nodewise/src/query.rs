@@ -636,7 +636,7 @@ pub fn context(
     args: &[String],
     budget: usize,
     full: bool,
-) -> String {
+) -> anyhow::Result<String> {
     let root = &project.root;
     // Each argument is a term (a node's name, a text); a sentence is cut into its terms.
     let mut terms: Vec<String> = vec![];
@@ -710,8 +710,9 @@ pub fn context(
     scored.retain(|s| s.0 >= best / 4.0 || s.0 >= 1000.0);
     // What the best two call and also name a term of: the next place a change goes.
     let top: Vec<String> = scored.iter().take(2).map(|s| s.2.id.clone()).collect();
+    let uses = crate::index::around(project, db, &top, crate::index::Around { up: 0, down: 1 })?;
     for id in &top {
-        for l in db.links.iter().filter(|l| &l.from == id) {
+        for l in uses.links.iter().filter(|l| &l.from == id) {
             if scored.iter().any(|s| s.2.id == l.to) {
                 continue;
             }
@@ -752,7 +753,13 @@ pub fn context(
             let ex = excerpt(code, &terms, 1400, n.span.start_line, 2);
             if !ex.contains(n.signature.trim()) { format!("  {}\n{ex}", n.signature) } else { ex }
         };
-        let callers: Vec<String> = db
+        let users = crate::index::around(
+            project,
+            db,
+            std::slice::from_ref(&n.id),
+            crate::index::Around { up: 1, down: 0 },
+        )?;
+        let callers: Vec<String> = users
             .links
             .iter()
             .filter(|l| l.to == n.id)
@@ -824,10 +831,10 @@ pub fn context(
         out.push_str(&format!("also: {}\n", omitted.join(", ")));
     }
     if out.is_empty() {
-        return format!(
+        return Ok(format!(
             "nothing in the code holds the task's terms ({}): `nodewise find <name>`",
             terms.join(", ")
-        );
+        ));
     }
     out.push_str(&format!(
         "({} nodes, {} chars, terms: {}; `--full` for whole bodies, `nodewise show <node> --body|--match <t>|--lines A-B`)\n",
@@ -835,7 +842,7 @@ pub fn context(
         out.len(),
         terms.join(", ")
     ));
-    out
+    Ok(out)
 }
 
 /// The lines of a node's code that hold a term, with `radius` lines around each, numbered by file
@@ -1129,14 +1136,33 @@ pub fn only_markers(
 }
 
 /// `nodewise only <node>`: what only that node uses, which would go with it.
-pub fn only_text(root: &std::path::Path, db: &Db, names: &[String]) -> anyhow::Result<String> {
+pub fn only_text(
+    project: &nodewise_core::config::Project,
+    db: &Db,
+    names: &[String],
+) -> anyhow::Result<String> {
+    let root = &project.root;
     let mut of: std::collections::BTreeSet<String> = Default::default();
     for name in names {
         of.insert(db.resolve(name)?.id.clone());
     }
     let roots = roots(root, db);
-    let (users, _) = users(root, db);
-    let only = only_used_by(&users, db, &of, &roots);
+    let only: Vec<String> = if db.js || (db.scip_ran && db.scip_stale.is_empty()) || crate::lsp::disabled() {
+        let current;
+        let db = if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
+            db
+        } else {
+            let mut d = db.clone();
+            crate::index::exact(project, &mut d)?;
+            current = d;
+            &current
+        };
+        let (users, _) = users(root, db);
+        only_used_by(&users, db, &of, &roots)
+    } else {
+        // Asked of rust-analyzer from what they use, level by level.
+        crate::links::only_used_by(project, db, &of, &roots)?.0.into_iter().collect()
+    };
     let mut all_gone = of.clone();
     all_gone.extend(only.iter().cloned());
     let markers = only_markers(root, db, &all_gone);

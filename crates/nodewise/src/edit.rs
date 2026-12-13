@@ -168,6 +168,12 @@ pub fn contract_set(project: &Project, db: &Db, node: &str, text: &str) -> Resul
     let src = read(project, &n.file)?;
     let at = line_start(&src, n.span.start_byte);
     let block = render_block(text, &n.name, &indent_of(&src, n.span.start_byte))?;
+    // Who calls it, asked before the contract moves its name.
+    let callers = {
+        let up = crate::index::Around { up: crate::index::Around::ALL, down: 0 };
+        let d = crate::index::around(project, db, std::slice::from_ref(&n.id), up)?;
+        d.callers_transitive(&n.id).iter().filter(|c| d.node(c).is_some_and(|x| x.contract.is_some())).count()
+    };
     let (start, end, verb) = match &n.contract {
         Some(c) => (c.span.start_byte, c.span.end_byte, "changed"),
         None => (at, at, "added"),
@@ -180,11 +186,6 @@ pub fn contract_set(project: &Project, db: &Db, node: &str, text: &str) -> Resul
         new.replace_range(start..end, &block);
         write_checked(project, &n.file, &new, "the contract", start)?;
     }
-    let callers = db
-        .callers_transitive(&n.id)
-        .iter()
-        .filter(|c| db.node(c).is_some_and(|x| x.contract.is_some()))
-        .count();
     Ok(Change {
         op: "contract_set".into(),
         node: n.id.clone(),
@@ -784,7 +785,9 @@ pub fn replace_in(project: &Project, db: &Db, targets: &[String], old: &str, new
                 doc_targets.extend(crate::query::doc_files(project));
             } else if let Some(callee) = part.strip_prefix("callers:") {
                 let n = db.resolve(callee)?;
-                for l in db.callers(&n.id) {
+                let up = crate::index::Around { up: 1, down: 0 };
+                let d = crate::index::around(project, db, std::slice::from_ref(&n.id), up)?;
+                for l in d.callers(&n.id) {
                     if let Some(c) = db.node(&l.from) {
                         searched.push(c.id.clone());
                         scopes.entry(c.file.clone()).or_default().push((c.span.start_byte, c.span.end_byte));
@@ -2244,7 +2247,9 @@ pub struct Rewrite {
 /// `rewrite(name)`: the body is replaced by a stand-in (`todo!()`), the old one kept aside, and
 /// the brief to write it again is returned. The same contract checks the new body.
 pub fn rewrite(project: &Project, db: &Db, node: &str, language: Option<&str>) -> Result<Rewrite> {
-    let n = db.resolve(node)?;
+    let id = db.resolve(node)?.id.clone();
+    let db = &*crate::index::around(project, db, std::slice::from_ref(&id), crate::index::Around::NEAR)?;
+    let n = db.resolve(&id)?;
     let Some(c) = &n.contract else {
         bail!("{} has no contract: a rewrite is checked by its contract, so write one first", n.name)
     };
@@ -2337,6 +2342,21 @@ pub fn signature_set(project: &Project, db: &Db, node: &str, sig: &str) -> Resul
     };
     // A base method's overrides take the same signature (an impl's method has no `pub`).
     let overs: Vec<&Node> = if n.kind == Kind::Method { db.overrides_of(n) } else { vec![] };
+    // Their callers, asked before the change moves their names.
+    let callers = {
+        let ids: Vec<String> =
+            std::iter::once(n).chain(overs.iter().copied()).map(|m| m.id.clone()).collect();
+        let d = crate::index::around(project, db, &ids, crate::index::Around { up: 1, down: 0 })?;
+        let mut callers = callers_of(&d, n);
+        for o in &overs {
+            for c in callers_of(&d, o) {
+                if !callers.contains(&c) {
+                    callers.push(c);
+                }
+            }
+        }
+        callers
+    };
     let mut by_file: std::collections::BTreeMap<String, Vec<(usize, usize, String)>> = Default::default();
     let (h, e, t) = place(n, sig)?;
     by_file.entry(n.file.clone()).or_default().push((h, e, t));
@@ -2356,14 +2376,6 @@ pub fn signature_set(project: &Project, db: &Db, node: &str, sig: &str) -> Resul
         }
         write_checked(project, &file, &new, "the signature", first)?;
         files.push(file);
-    }
-    let mut callers = callers_of(db, n);
-    for o in &overs {
-        for c in callers_of(db, o) {
-            if !callers.contains(&c) {
-                callers.push(c);
-            }
-        }
     }
     let mut note = format!(
         "signature changed. Callers: {}. They are rechecked now; a caller that no longer fits fails to build, with its line",
@@ -2393,6 +2405,16 @@ pub fn visibility_set(project: &Project, db: &Db, node: &str, vis: &str) -> Resu
         "private" | "" => "",
         v => bail!("`{v}` is not a visibility: pub, crate, super or private"),
     };
+    // Its callers, asked before the change moves its name.
+    let callers = callers_of(
+        &*crate::index::around(
+            project,
+            db,
+            std::slice::from_ref(&n.id),
+            crate::index::Around { up: 1, down: 0 },
+        )?,
+        n,
+    );
     let src = read(project, &n.file)?;
     let head = crate::work::head_start(&src, n);
     let rest = &src[head..];
@@ -2407,7 +2429,6 @@ pub fn visibility_set(project: &Project, db: &Db, node: &str, vis: &str) -> Resu
     let mut new = src.clone();
     new.replace_range(head..head + old_len + skip, word);
     write_checked(project, &n.file, &new, "the visibility", head)?;
-    let callers = callers_of(db, n);
     let note = format!(
         "visibility is now `{}`. Callers: {}. They are rechecked now",
         if word.is_empty() { "private" } else { word.trim() },

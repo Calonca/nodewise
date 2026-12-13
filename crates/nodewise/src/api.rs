@@ -37,18 +37,16 @@ impl Ctx {
         Ok(db)
     }
 
-    /// The database with rust-analyzer's links for every file as it is now (`index::exact`): for what
-    /// answers who uses what, and for a change, which starts from them.
-    pub fn exact_db(&self) -> Result<Rc<Db>> {
+    /// The database with rust-analyzer's links around some nodes (`index::exact_around`), as the files
+    /// are now: for what answers who uses them. Kept as loaded: the links of other nodes are not all there.
+    pub fn exact_around(&self, ids: &[String], around: index::Around) -> Result<Rc<Db>> {
         let db = self.db()?;
         if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
             return Ok(db);
         }
         let mut d = (*db).clone();
-        index::exact(&self.project, &mut d)?;
-        let d = Rc::new(d);
-        *self.db.borrow_mut() = Some(d.clone());
-        Ok(d)
+        index::exact_around(&self.project, &mut d, &ids.iter().cloned().collect(), around)?;
+        Ok(Rc::new(d))
     }
 
     /// Forget the loaded database: an operation that changes it calls this so the next read sees the change.
@@ -802,8 +800,9 @@ fn op_find(cx: &Ctx, args: Value) -> Result<Value> {
 }
 
 fn op_node(cx: &Ctx, args: Value) -> Result<Value> {
-    let db = cx.exact_db()?;
-    let n = db.resolve(&str_arg(&args, 0, "name")?)?;
+    let id = cx.db()?.resolve(&str_arg(&args, 0, "name")?)?.id.clone();
+    let db = cx.exact_around(std::slice::from_ref(&id), index::Around::NEAR)?;
+    let n = db.resolve(&id)?;
     let src = std::fs::read_to_string(cx.project.root.join(&n.file))
         .with_context(|| format!("reading {}", n.file))?;
     let body = src.get(n.span.start_byte..n.span.end_byte).unwrap_or("");
@@ -811,14 +810,16 @@ fn op_node(cx: &Ctx, args: Value) -> Result<Value> {
 }
 
 fn op_callers(cx: &Ctx, args: Value) -> Result<Value> {
-    let db = cx.exact_db()?;
-    let n = db.resolve(&str_arg(&args, 0, "node")?)?;
+    let id = cx.db()?.resolve(&str_arg(&args, 0, "node")?)?.id.clone();
+    let db = cx.exact_around(std::slice::from_ref(&id), index::Around { up: 1, down: 0 })?;
+    let n = db.resolve(&id)?;
     Ok(serde_json::to_value(db.callers(&n.id))?)
 }
 
 fn op_callees(cx: &Ctx, args: Value) -> Result<Value> {
-    let db = cx.exact_db()?;
-    let n = db.resolve(&str_arg(&args, 0, "node")?)?;
+    let id = cx.db()?.resolve(&str_arg(&args, 0, "node")?)?.id.clone();
+    let db = cx.exact_around(std::slice::from_ref(&id), index::Around { up: 0, down: 1 })?;
+    let n = db.resolve(&id)?;
     Ok(serde_json::to_value(db.callees(&n.id))?)
 }
 

@@ -1,7 +1,9 @@
-//! The project's own tests (`#[test]` functions): which a change reaches, and their run. rust-analyzer
-//! says which there are and what each reaches (`reach.rs`); one whose reach is as it was when it last passed is not
-//! run again (`.nodewise/tests.json`). Nothing is chosen on a guess: without rust-analyzer, every test of the
-//! crates the change reaches runs, and so does a test that uses something rust-analyzer cannot resolve.
+//! The project's own tests (`#[test]` functions): which a change reaches, and their run. The items a change
+//! touched (`reach.rs`), and since the last run any file that differs, are asked of rust-analyzer: who uses
+//! them, and who uses those, as far as it goes; the tests among them run, and rust-analyzer lists the tests
+//! of their files only. A test that passed and that no change reached since is not run again
+//! (`.nodewise/tests.json`). Nothing is chosen on a guess: without rust-analyzer no test is taken as passed
+//! or not reached, and a use rust-analyzer cannot place (in a macro's body) runs the tests of its package.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,7 +15,7 @@ use nodewise_core::db::{Db, Node};
 
 use crate::check::{CheckResult, Status};
 use crate::lsp::FoundTest;
-use crate::reach::{Graph, loose_id, scan, unit_at};
+use crate::reach::{loose_id, scan, unit_at};
 
 /// Which tests to look at.
 #[derive(Clone, Copy, PartialEq)]
@@ -31,9 +33,12 @@ pub enum Ask<'a> {
 /// What a test's last run said.
 #[derive(Clone, Serialize, Deserialize)]
 struct Last {
-    /// A hash of all it reaches; empty: run it again.
+    /// What every test depends on at its last run ([`env_key`]); empty: run it again.
     key: String,
     passed: bool,
+    /// The file it is in.
+    #[serde(default)]
+    file: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -44,6 +49,12 @@ struct Records {
     owed: BTreeSet<String>,
     /// Packages with tests rust-analyzer does not list.
     unlisted: BTreeSet<String>,
+    /// The Rust files as at the last choice (path -> hash): one that differs changed since.
+    #[serde(default)]
+    hashes: BTreeMap<String, String>,
+    /// Each package's files that are no Rust (by its folder), as one hash, as at the last choice.
+    #[serde(default)]
+    data: BTreeMap<String, String>,
 }
 
 /// A Cargo package of the project.
@@ -106,7 +117,18 @@ pub fn run(project: &Project, db: &Db, ask: Ask) -> (Vec<CheckResult>, Option<St
             match crate::timing::part("test choice", || {
                 choose(project, db, ask, files.as_ref(), &packages, &reached, &rec)
             }) {
-                Ok(choice) => run_chosen(project, db, &packages, choice, &mut rec),
+                Ok(choice) => {
+                    rec.hashes = choice.hashes.clone();
+                    let env = choice.env.clone();
+                    let out = run_chosen(project, db, &packages, choice, &mut rec);
+                    // As the run left them: a first `cargo test` writes `Cargo.lock`, which is no change.
+                    rec.data = data_keys(project, &packages);
+                    let now = env_key(project);
+                    for l in rec.tests.values_mut().filter(|l| l.key == env) {
+                        l.key = now.clone();
+                    }
+                    out
+                }
                 // No test is taken as passed or as not reached without rust-analyzer's answer: the
                 // tests fail to run, and the change's files stay owed to the next run.
                 Err(why) => {
@@ -227,13 +249,17 @@ fn packages(project: &Project, db: &Db) -> Vec<Package> {
 /// What to run, and why the rest is not.
 struct Choice {
     tests: Vec<Test>,
-    /// By the test's index: what it reaches, as a hash (empty: not known).
+    /// By the test's index: what it depends on beyond the code ([`env_key`]).
     keys: Vec<String>,
     run: BTreeSet<usize>,
     unchanged: usize,
     apart: usize,
     unknown: usize,
     reached: BTreeSet<String>,
+    /// The Rust files as they are now: the next choice starts from them.
+    hashes: BTreeMap<String, String>,
+    /// What every test depends on beyond the code, now ([`env_key`]).
+    env: String,
 }
 
 fn choose(
@@ -248,9 +274,64 @@ fn choose(
     let rules = &project.rules.checks;
     crate::lsp::require(project).map_err(|e| format!("{e:#}"))?;
     let env = env_key(project);
-    let graph = Graph::now(project, db)?;
-    let found =
-        crate::lsp::tests(project).map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
+    let hashes: BTreeMap<String, String> =
+        db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+    let data = data_keys(project, packages);
+    // What changed: the files the change names, and those that differ from the last choice.
+    let mut since: BTreeSet<String> = files.cloned().unwrap_or_default();
+    if !rec.hashes.is_empty() {
+        since.extend(hashes.iter().filter(|(f, h)| rec.hashes.get(*f) != Some(*h)).map(|(f, _)| f.clone()));
+        since.extend(rec.hashes.keys().filter(|f| !hashes.contains_key(*f)).cloned());
+    }
+    let was = crate::journal::originals();
+    let changed = changed(project, db, &since, &rec.owed, packages, &rec.hashes, &was);
+    // Packages a change reaches as a whole (an item gone, an `impl`, a `pub use`, files that are no Rust).
+    let mut wide: BTreeSet<String> = changed.packages.clone();
+    for (dir, h) in &data {
+        if rec.data.get(dir).is_some_and(|o| o != h) {
+            wide.insert(dir.clone());
+        }
+    }
+    let wide: BTreeSet<&str> = wide.iter().map(String::as_str).collect();
+    // Who uses what changed, and who uses those, as far as it goes: rust-analyzer's answer.
+    let start: Vec<usize> =
+        (0..db.nodes.len()).filter(|&i| changed.units.contains(&db.nodes[i].id)).collect();
+    let (up, loose) = crate::links::users_up(project, db, &start)
+        .map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
+    let up_ids: BTreeSet<&str> = up.iter().map(|&i| db.nodes[i].id.as_str()).collect();
+    // Packages where what reaches the change is not all known: a use rust-analyzer cannot place (a
+    // macro's body), a change in a procedural macro's package.
+    let mut unsure: BTreeSet<&str> =
+        loose.iter().filter_map(|f| package_of(packages, f)).map(|p| p.dir.as_str()).collect();
+    for f in &since {
+        if let Some(p) = package_of(packages, f).filter(|p| p.proc_macro) {
+            unsure.insert(p.dir.as_str());
+        }
+    }
+    let uses_any = |p: &Package, dirs: &BTreeSet<&str>| {
+        closure(packages, p).iter().any(|c| dirs.contains(c.dir.as_str()))
+    };
+    // The files whose tests rust-analyzer lists: those the change reaches, those that failed, those of
+    // the packages reached as a whole; every one for a run of all.
+    let every = !matches!(ask, Ask::Change(_)) || changed.all || rec.tests.values().any(|l| l.key != env);
+    let mut listed: BTreeSet<String> = BTreeSet::new();
+    let has_tests = |f: &str| {
+        std::fs::read_to_string(project.root.join(f)).is_ok_and(|t| t.contains("#[") && t.contains("test"))
+    };
+    for f in &db.files {
+        let p = package_of(packages, &f.path);
+        let whole =
+            p.is_some_and(|p| uses_any(p, &wide) || uses_any(p, &unsure) && reached.contains(&p.name));
+        if (every || whole) && has_tests(&f.path) {
+            listed.insert(f.path.clone());
+        }
+    }
+    listed.extend(up.iter().map(|&i| db.nodes[i].file.clone()).filter(|f| has_tests(f)));
+    listed.extend(rec.tests.values().filter(|l| !l.passed && !l.file.is_empty()).map(|l| l.file.clone()));
+    listed.retain(|f| hashes.contains_key(f));
+    let listed: Vec<String> = listed.into_iter().collect();
+    let found = crate::lsp::tests(project, &listed)
+        .map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
     let mut by_file: HashMap<&str, Vec<&Node>> = HashMap::new();
     for n in &db.nodes {
         by_file.entry(n.file.as_str()).or_default().push(n);
@@ -276,8 +357,6 @@ fn choose(
         (&a.found.package, &a.found.path, &a.found.target, &a.at)
             == (&b.found.package, &b.found.path, &b.found.target, &b.at)
     });
-    let keys = Keys::new(project, db, &graph, packages, &env);
-    let changed = files.map(|files| changed(project, db, files, &rec.owed, packages));
     let mut c = Choice {
         tests: vec![],
         keys: vec![],
@@ -286,49 +365,20 @@ fn choose(
         apart: 0,
         unknown: 0,
         reached: reached.clone(),
+        hashes,
+        env: env.clone(),
     };
     for (i, t) in tests.iter().enumerate() {
-        let seen = graph.from(&t.at);
         let package = packages.iter().find(|p| p.name == t.found.package);
-        // Not all it reaches is known: a name rust-analyzer does not resolve, code a project's own
-        // procedural macro writes, a program an integration test may start.
-        let unknown = package.is_none_or(|p| t.integration() && p.bins)
-            || !graph.units.contains_key(&t.at)
-            || seen.iter().any(|u| {
-                graph
-                    .units
-                    .get(*u)
-                    .is_some_and(|x| x.unknown || package_of(packages, &x.file).is_some_and(|p| p.proc_macro))
-            });
-        // What it reaches not all known: all its package and those it uses may be.
-        let mine: BTreeSet<&str> = if unknown {
-            let dirs: Vec<&str> = package
-                .map(|p| closure(packages, p))
-                .unwrap_or_default()
-                .iter()
-                .map(|p| p.dir.as_str())
-                .collect();
-            graph
-                .units
-                .iter()
-                .filter(|(_, u)| {
-                    package_of(packages, &u.file).is_some_and(|p| dirs.contains(&p.dir.as_str()))
-                })
-                .map(|(id, _)| id.as_str())
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-        let key = if unknown && package.is_none() {
-            String::new()
-        } else {
-            keys.of(t, package, if unknown { &mine } else { &seen })
-        };
+        let reached_pkg = reached.contains(&t.found.package);
+        // An integration test of a package with programs may start them: what it reaches is not known.
+        let unknown = package.is_none_or(|p| t.integration() && p.bins || uses_any(p, &unsure));
+        let touched =
+            changed.all || up_ids.contains(t.at.as_str()) || package.is_none_or(|p| uses_any(p, &wide));
         let last = rec.tests.get(&t.id());
-        let same = !key.is_empty() && last.is_some_and(|l| l.key == key);
-        c.keys.push(key);
-        let touched = || changed.as_ref().is_some_and(|c| c.reaches(&seen, &graph, packages, package));
-        match pick(ask, same, last.map(|l| l.passed), unknown, reached.contains(&t.found.package), touched) {
+        let same = last.is_some_and(|l| !l.key.is_empty() && l.key == env);
+        c.keys.push(env.clone());
+        match pick(ask, same, last.map(|l| l.passed), unknown, reached_pkg, touched) {
             Pick::Run => {
                 c.run.insert(i);
             }
@@ -356,24 +406,19 @@ enum Pick {
     Apart,
 }
 
-/// Whether a test runs. `same`: what it reaches is as at its last run; `last`: whether that run passed;
-/// `reached`: the change reaches its package; `touched`: the change reaches the test.
-fn pick(
-    ask: Ask,
-    same: bool,
-    last: Option<bool>,
-    unknown: bool,
-    reached: bool,
-    touched: impl Fn() -> bool,
-) -> Pick {
+/// Whether a test runs. `same`: what it depends on beyond the code is as at its last run; `last`: whether
+/// that run passed; `unknown`: what it reaches is not all known; `reached`: the change reaches its package;
+/// `touched`: the change (or a change since its last run) reaches the test.
+fn pick(ask: Ask, same: bool, last: Option<bool>, unknown: bool, reached: bool, touched: bool) -> Pick {
+    let as_was = same && !touched && !(unknown && reached);
     match ask {
         Ask::Fresh => Pick::Run,
-        _ if same && last == Some(true) => Pick::Unchanged,
+        _ if as_was && last == Some(true) => Pick::Unchanged,
         // A test that failed runs until it passes: a failure is never taken from the record.
         Ask::All => Pick::Run,
-        _ if same => Pick::Run,
+        _ if as_was => Pick::Run,
         _ if unknown && reached => Pick::Unknown,
-        _ if !unknown && (last.is_some() || touched()) => Pick::Run,
+        _ if !unknown && (touched || last.is_some() && !same) => Pick::Run,
         _ => Pick::Apart,
     }
 }
@@ -427,16 +472,16 @@ fn run_chosen(
             let last = match said.get(&t.found.path) {
                 Some(Some(passed)) => {
                     ran += 1;
-                    Last { key, passed: *passed }
+                    Last { key, passed: *passed, file: t.found.file.clone() }
                 }
                 Some(None) => {
                     ignored += 1;
-                    Last { key, passed: true }
+                    Last { key, passed: true, file: t.found.file.clone() }
                 }
                 // It runs next time, whatever changes.
                 None => {
                     absent += 1;
-                    Last { key: String::new(), passed: false }
+                    Last { key: String::new(), passed: false, file: t.found.file.clone() }
                 }
             };
             rec.tests.insert(t.id(), last);
@@ -608,35 +653,107 @@ struct Changed {
     all: bool,
 }
 
-impl Changed {
-    fn reaches(
-        &self,
-        seen: &BTreeSet<&str>,
-        graph: &Graph,
-        packages: &[Package],
-        own: Option<&Package>,
-    ) -> bool {
-        let touched = |p: Option<&Package>| p.is_none_or(|p| self.packages.contains(&p.dir));
-        self.all
-            || seen.iter().any(|u| self.units.contains(*u))
-            || !self.packages.is_empty()
-                && (touched(own)
-                    || seen
-                        .iter()
-                        .filter_map(|u| graph.units.get(*u))
-                        .any(|u| touched(package_of(packages, &u.file))))
+/// What the changes since a run may reach: the nodes that use what changed, as far as it goes (None:
+/// all of them), and the names of the items that changed (a contract that writes one may mean another
+/// item now).
+pub(crate) struct Since {
+    pub nodes: Option<BTreeSet<String>>,
+    pub names: BTreeSet<String>,
+}
+
+/// Who uses some nodes (by index), as far as it goes, and the files with a use that cannot be placed:
+/// [`crate::links::users_up`] in use.
+pub(crate) type UsersUp<'a> = &'a dyn Fn(&[usize]) -> anyhow::Result<(BTreeSet<usize>, BTreeSet<String>)>;
+
+/// What the changes since a run may reach. `before`: each Rust file's hash at that run (empty: not
+/// known, so all); `was`: what the last change wrote over ([`crate::journal::originals`]). Every node of a package a change reaches as a whole (an item gone, an `impl`, a
+/// `pub use`, a procedural macro), or where a use cannot be placed, is reached.
+pub(crate) fn since(
+    project: &Project,
+    db: &Db,
+    before: &BTreeMap<String, String>,
+    was: &BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+    users_up: UsersUp,
+) -> anyhow::Result<Since> {
+    let mut out = Since { nodes: None, names: BTreeSet::new() };
+    if before.is_empty() {
+        return Ok(out);
     }
+    let mut files: BTreeSet<String> =
+        db.files.iter().filter(|f| before.get(&f.path) != Some(&f.hash)).map(|f| f.path.clone()).collect();
+    files.extend(before.keys().filter(|f| !db.files.iter().any(|x| &x.path == *f)).cloned());
+    if files.is_empty() {
+        out.nodes = Some(BTreeSet::new());
+        return Ok(out);
+    }
+    let packages = packages(project, db);
+    let changed = changed(project, db, &files, &BTreeSet::new(), &packages, before, was);
+    if changed.all {
+        return Ok(out);
+    }
+    let start: Vec<usize> =
+        (0..db.nodes.len()).filter(|&i| changed.units.contains(&db.nodes[i].id)).collect();
+    out.names = start
+        .iter()
+        .map(|&i| db.nodes[i].name.rsplit(['.', ':']).next().unwrap_or(&db.nodes[i].name).to_string())
+        .collect();
+    let (up, loose) = users_up(&start)?;
+    let mut wide: BTreeSet<&str> = changed.packages.iter().map(String::as_str).collect();
+    for f in loose.iter().chain(&files) {
+        match package_of(&packages, f) {
+            Some(p) if loose.contains(f) || p.proc_macro => {
+                wide.insert(p.dir.as_str());
+            }
+            _ => {}
+        }
+    }
+    let mut nodes: BTreeSet<String> = up.iter().map(|&i| db.nodes[i].id.clone()).collect();
+    if !wide.is_empty() {
+        for n in &db.nodes {
+            let reached = package_of(&packages, &n.file)
+                .is_none_or(|p| closure(&packages, p).iter().any(|c| wide.contains(c.dir.as_str())));
+            if reached {
+                nodes.insert(n.id.clone());
+            }
+        }
+    }
+    out.nodes = Some(nodes);
+    Ok(out)
+}
+
+/// The names the `use` and `mod` lines that differ between two texts of them bring in or took away;
+/// None for a glob (`*`): any name may.
+fn use_names(old: &str, now: &str) -> Option<BTreeSet<String>> {
+    let a: BTreeSet<&str> = old.lines().map(str::trim).collect();
+    let b: BTreeSet<&str> = now.lines().map(str::trim).collect();
+    let mut out = BTreeSet::new();
+    for line in a.symmetric_difference(&b) {
+        if line.contains('*') {
+            return None;
+        }
+        out.extend(
+            line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|w| {
+                    !w.is_empty() && !["use", "mod", "pub", "crate", "self", "super", "as", "in"].contains(w)
+                })
+                .map(str::to_string),
+        );
+    }
+    Some(out)
 }
 
 /// What a change of `files` touched: where a file's text before it is known, what differs.
+/// `before`: each file's hash at the last run (empty: not known); a file's text before the last change
+/// is its text then only if it has that hash, else it is not known.
 fn changed(
     project: &Project,
     db: &Db,
     files: &BTreeSet<String>,
     owed: &BTreeSet<String>,
     packages: &[Package],
+    before_run: &BTreeMap<String, String>,
+    before: &BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
 ) -> Changed {
-    let before = crate::journal::originals();
     let mut out = Changed::default();
     for f in files {
         let package = package_of(packages, f);
@@ -652,7 +769,11 @@ fn changed(
         let old = if owed.contains(f) {
             None
         } else {
-            before.get(&project.root.join(f)).and_then(|b| String::from_utf8(b.clone()?).ok())
+            before
+                .get(&project.root.join(f))
+                .and_then(|b| b.clone())
+                .filter(|b| before_run.get(f).is_none_or(|h| *h == nodewise_core::db::hash_hex(b)))
+                .and_then(|b| String::from_utf8(b).ok())
         };
         let old = old.map(|old| {
             let read = nodewise_core::rust::read_file(&old, f, &info.krate, &info.module, &project.rules);
@@ -665,13 +786,29 @@ fn changed(
             }
         }
         out.units.extend(whole.then(|| loose_id(f)));
-        // A module's `use` reaches those below it.
+        // A module's `use` reaches those below it that write a name it brings or took away (all of them
+        // for a glob, or when the file's text before is not known).
         if whole {
             let below = |x: &&Node| {
                 x.krate == info.krate
-                    && (info.module.is_empty() || x.module.starts_with(&format!("{}::", info.module)))
+                    && (x.module == info.module
+                        || info.module.is_empty()
+                        || x.module.starts_with(&format!("{}::", info.module)))
             };
-            out.units.extend(db.nodes.iter().filter(below).map(|n| n.id.clone()));
+            let names = old.as_ref().and_then(|o| use_names(&o.uses, &now.uses));
+            let mut texts: HashMap<&str, String> = HashMap::new();
+            for n in db.nodes.iter().filter(below) {
+                let named = names.as_ref().is_none_or(|names| {
+                    let src = texts.entry(n.file.as_str()).or_insert_with(|| {
+                        std::fs::read_to_string(project.root.join(&n.file)).unwrap_or_default()
+                    });
+                    let code = src.get(n.span.start_byte..n.span.end_byte.min(src.len())).unwrap_or("");
+                    code.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| names.contains(w))
+                });
+                if named {
+                    out.units.insert(n.id.clone());
+                }
+            }
         }
         // An item gone, an `impl`, a `pub use`: what other names mean may have changed.
         let wide = old.as_ref().is_none_or(|o| {
@@ -686,83 +823,24 @@ fn changed(
     out
 }
 
-/// The hashes of what tests reach.
-struct Keys<'a> {
-    graph: &'a Graph,
-    packages: &'a [Package],
-    env: &'a str,
-    /// By a file's path: its package's folder, and the files of its module's ancestors.
-    above: HashMap<&'a str, Vec<&'a str>>,
-    around: HashMap<&'a str, String>,
-    /// By a package's folder: its code outside items, and its files that are no Rust nodewise reads.
-    whole: HashMap<&'a str, String>,
-    outside: String,
-}
-
-impl<'a> Keys<'a> {
-    fn new(project: &Project, db: &'a Db, graph: &'a Graph, packages: &'a [Package], env: &'a str) -> Self {
-        let known: BTreeSet<&str> = db.files.iter().map(|f| f.path.as_str()).collect();
-        let mut above: HashMap<&str, Vec<&str>> = HashMap::new();
-        for f in &db.files {
-            let up = db.files.iter().filter(|o| {
-                o.krate == f.krate
-                    && (o.module.is_empty()
-                        || f.module == o.module
-                        || f.module.starts_with(&format!("{}::", o.module)))
-            });
-            above.insert(&f.path, up.map(|o| o.path.as_str()).collect());
-        }
-        let around = db.files.iter().map(|f| (f.path.as_str(), graph.around(&f.path).0)).collect();
-        let dirs: Vec<&str> = packages.iter().map(|p| p.dir.as_str()).collect();
-        let data = |dir: &Path| -> blake3::Hasher {
-            let mut h = blake3::Hasher::new();
-            let dir = dir.strip_prefix(&project.root).unwrap_or(dir).to_string_lossy().to_string();
-            for rel in data_files(project, &dir, &dirs) {
-                if !known.contains(rel.as_str()) {
-                    h.update(rel.as_bytes());
-                    h.update(content(&project.root.join(&rel)).as_bytes());
-                }
-            }
-            h
-        };
-        let mut whole = HashMap::new();
-        for p in packages {
-            let mut h = data(&project.root.join(&p.dir));
-            for f in db.files.iter().filter(|f| package_of(packages, &f.path).is_some_and(|x| x.dir == p.dir))
-            {
-                h.update(graph.around(&f.path).1.as_bytes());
-            }
-            whole.insert(p.dir.as_str(), h.finalize().to_hex().to_string());
-        }
-        let outside = if packages.iter().any(|p| p.dir.is_empty()) {
-            String::new()
-        } else {
-            data(&project.root).finalize().to_hex().to_string()
-        };
-        Keys { graph, packages, env, above, around, whole, outside }
-    }
-
-    /// A hash of all a test's result depends on.
-    fn of(&self, t: &Test, package: Option<&Package>, seen: &BTreeSet<&str>) -> String {
+/// Each package's files that are no Rust nodewise reads (fixtures, data), as one hash by the package's
+/// folder; the project's own when no package is at its root (as `""`).
+fn data_keys(project: &Project, packages: &[Package]) -> BTreeMap<String, String> {
+    let dirs: Vec<&str> = packages.iter().map(|p| p.dir.as_str()).collect();
+    let rust = |rel: &str| rel.ends_with(".rs");
+    let key = |dir: &str| {
         let mut h = blake3::Hasher::new();
-        h.update(self.env.as_bytes());
-        h.update(self.outside.as_bytes());
-        h.update(t.id().as_bytes());
-        let mut files: BTreeSet<&str> = BTreeSet::new();
-        for id in seen {
-            let Some(u) = self.graph.units.get(*id) else { continue };
-            h.update(id.as_bytes());
-            h.update(u.hash.as_bytes());
-            files.extend(self.above.get(u.file.as_str()).into_iter().flatten());
+        for rel in data_files(project, dir, &dirs).into_iter().filter(|r| !rust(r)) {
+            h.update(rel.as_bytes());
+            h.update(content(&project.root.join(&rel)).as_bytes());
         }
-        for f in files {
-            h.update(self.around.get(f).map_or("", String::as_str).as_bytes());
-        }
-        for p in package.map(|p| closure(self.packages, p)).unwrap_or_default() {
-            h.update(self.whole.get(p.dir.as_str()).map_or("", String::as_str).as_bytes());
-        }
-        h.finalize().to_hex()[..32].to_string()
+        h.finalize().to_hex().to_string()
+    };
+    let mut out: BTreeMap<String, String> = packages.iter().map(|p| (p.dir.clone(), key(&p.dir))).collect();
+    if !packages.iter().any(|p| p.dir.is_empty()) {
+        out.insert(String::new(), key(""));
     }
+    out
 }
 
 /// The files under `dir` (from the project's root; empty: the root) that are no other package's
@@ -865,17 +943,27 @@ mod tests {
     #[test]
     fn a_test_that_failed_runs_again_though_nothing_it_reaches_changed() {
         let change = Ask::Change(&[]);
-        assert_eq!(pick(change, true, Some(false), false, true, || false), Pick::Run);
-        assert_eq!(pick(change, true, Some(false), false, false, || false), Pick::Run);
-        assert_eq!(pick(Ask::All, true, Some(false), false, true, || false), Pick::Run);
+        assert_eq!(pick(change, true, Some(false), false, true, false), Pick::Run);
+        assert_eq!(pick(change, true, Some(false), false, false, false), Pick::Run);
+        assert_eq!(pick(Ask::All, true, Some(false), false, true, false), Pick::Run);
     }
 
     #[test]
     fn only_a_test_that_passed_is_skipped_as_unchanged() {
         let change = Ask::Change(&[]);
-        assert_eq!(pick(change, true, Some(true), false, true, || true), Pick::Unchanged);
-        assert_eq!(pick(Ask::All, true, Some(true), false, true, || false), Pick::Unchanged);
-        assert_eq!(pick(Ask::Fresh, true, Some(true), false, true, || false), Pick::Run);
-        assert_eq!(pick(change, false, None, false, true, || false), Pick::Apart);
+        assert_eq!(pick(change, true, Some(true), false, true, false), Pick::Unchanged);
+        assert_eq!(pick(Ask::All, true, Some(true), false, true, false), Pick::Unchanged);
+        assert_eq!(pick(Ask::Fresh, true, Some(true), false, true, false), Pick::Run);
+        assert_eq!(pick(change, false, None, false, true, false), Pick::Apart);
+    }
+
+    #[test]
+    fn a_test_the_change_reaches_runs_though_it_passed() {
+        let change = Ask::Change(&[]);
+        assert_eq!(pick(change, true, Some(true), false, true, true), Pick::Run);
+        assert_eq!(pick(change, false, None, false, true, true), Pick::Run);
+        // What it reaches is not all known: it runs when the change reaches its package.
+        assert_eq!(pick(change, true, Some(true), true, true, false), Pick::Unknown);
+        assert_eq!(pick(change, true, Some(true), true, false, false), Pick::Unchanged);
     }
 }

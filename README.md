@@ -44,8 +44,15 @@ it. nodewise waits while it loads a project (at most `NODEWISE_RA_WAIT_SECS`, 30
 it does not answer, the command does nothing and says so: nodewise never guesses links from names.
 
 One rust-analyzer runs per project: nodewise starts it with the first command and keeps it loaded while
-it is in use (it stops after 300 s idle, `NODEWISE_DAEMON_IDLE_SECS`). It is told of every changed file,
-so a change asks it only about what changed and never starts a second one. With `NODEWISE_NO_DAEMON=1`
+it is in use (it stops after 300 s idle, `NODEWISE_DAEMON_IDLE_SECS`). It is used as an editor uses it:
+nodewise asks it about the items a command or a change names when it needs them (who uses this, what does
+this use, level by level only as far as the command goes), keeps the answers for the session and drops
+those a change may make stale. Only `nodewise unused`, which needs who uses every item, asks about
+all of them. It is told of every changed
+file and never starts a second one. While it loads, a command waits and says every 15 s how far it is; a
+command given up (or `nodewise daemon --stop`) stops what it asked. `nodewise daemon --status` says what
+was asked so far. Its settings cost no answer: no warming of its caches at start, no `cargo check` on save;
+build scripts and procedural macros stay on. With `NODEWISE_NO_DAEMON=1`
 none stays loaded: the index's links then come from one `rust-analyzer scip` run, and what needs the
 loaded one (the tests a change reaches, renames) is refused.
 
@@ -107,7 +114,9 @@ has a contract or not. `nodewise check --all` runs all of them. A test is not ru
 depends on has changed since it passed (`--fresh` runs it all the same); a test that failed always runs.
 Files git ignores (what tests write into an ignored `tmp/`) are never something a test depends on.
 
-rust-analyzer says which tests there are and what each depends on. When it does not answer (it is not
+rust-analyzer says which tests there are and what depends on what: nodewise asks who uses the items that
+changed since the last run, and who uses those, as far as it goes; the tests among them run, and
+rust-analyzer lists the tests of their files only. When it does not answer (it is not
 installed, or another project's keeps the machine's room: `NODEWISE_RESIDENT`), no test is run or taken
 as passed: the check fails and says why. A test that uses something rust-analyzer cannot resolve (the names in a
 `macro_rules!` body) depends on all its package and the packages it uses. `nodewise.toml` says which tests run:

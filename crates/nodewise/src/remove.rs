@@ -918,67 +918,44 @@ fn node_remove_core(
         }
     }
 
-    // Who uses what, from rust-analyzer only. While its links lag behind the files: asked of the
-    // resident one for the targets alone (and, with `with_used`, their callees), else its links
-    // brought up to date first. Without its answer the removal is refused.
-    let mut lsp_callers: Option<std::collections::HashMap<String, BTreeSet<String>>> = None;
-    let stale = !nodes.is_empty() && !db.js && (!db.scip_ran || !db.scip_stale.is_empty());
-    let fast = stale && !with_callers && crate::lsp::require(project).is_ok();
+    // Who uses what, from rust-analyzer only, asked about the nodes removed (and, with `with_callers`,
+    // their users level by level; with `with_used`, what they use): never the whole project. Without
+    // its answer the removal is refused.
+    let stale = !nodes.is_empty() && !db.js && !(db.scip_ran && db.scip_stale.is_empty());
+    // No resident one (`NODEWISE_NO_DAEMON`): one `rust-analyzer scip` run gives all the links.
+    let asked = stale && !crate::lsp::disabled();
     let current: Db;
-    let db = if stale && !fast {
+    let db = if stale && (with_callers || !asked) {
         let mut d = db.clone();
-        crate::index::exact(project, &mut d)?;
+        if asked {
+            let around = crate::index::Around { up: crate::index::Around::ALL, down: 0 };
+            crate::index::exact_around(project, &mut d, &nodes, around)?;
+        } else {
+            crate::index::exact(project, &mut d)?;
+        }
         current = d;
         &current
     } else {
         db
     };
-    if fast {
-        let initial: Vec<String> = nodes.iter().cloned().collect();
-        let mut callers_map = crate::lsp::exact_callers_for(project, db, &initial)?;
-        if with_used {
-            let roots = crate::query::roots(&project.root, db);
-            let mut checked: BTreeSet<String> = initial.into_iter().collect();
-            loop {
-                let mut cands: Vec<String> = vec![];
-                for id in &nodes {
-                    for l in db.links.iter().chain(&db.name_links).filter(|l| l.from == *id) {
-                        if !nodes.contains(&l.to)
-                            && !roots.contains(&l.to)
-                            && !checked.contains(&l.to)
-                            && !cands.contains(&l.to)
-                        {
-                            cands.push(l.to.clone());
-                        }
-                    }
-                }
-                if cands.is_empty() {
-                    break;
-                }
-                let more = crate::lsp::exact_callers_for(project, db, &cands)?;
-                let mut grew = false;
-                for c in cands {
-                    checked.insert(c.clone());
-                    if let Some(by) = more.get(&c) {
-                        if !by.is_empty() && by.iter().all(|u| nodes.contains(u)) {
-                            nodes.insert(c.clone());
-                            grew = true;
-                        }
-                        callers_map.insert(c, by.clone());
-                    }
-                }
-                if !grew {
-                    break;
-                }
-            }
-        }
-        lsp_callers = Some(callers_map);
-    }
-
     if with_callers {
         for id in nodes.clone() {
             nodes.extend(db.callers_transitive(&id));
         }
+    }
+    let mut lsp_callers: Option<std::collections::HashMap<String, BTreeSet<String>>> = None;
+    if asked {
+        crate::lsp::require(project)?;
+        let callers_map = if with_used {
+            let roots = crate::query::roots(&project.root, db);
+            let (only, users) = crate::links::only_used_by(project, db, &nodes, &roots)?;
+            nodes.extend(only);
+            users
+        } else {
+            let initial: Vec<String> = nodes.iter().cloned().collect();
+            crate::links::callers_of(project, db, &initial)?
+        };
+        lsp_callers = Some(callers_map);
     }
     if with_used && lsp_callers.is_none() {
         let roots = crate::query::roots(&project.root, db);
@@ -1385,6 +1362,9 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
         }
     }
 
+    // Who uses the moved nodes, from rust-analyzer, asked before anything moves.
+    let ids: Vec<String> = resolved.iter().map(|n| n.id.clone()).collect();
+    let users = crate::index::around(project, db, &ids, crate::index::Around { up: 1, down: 0 })?;
     let mut chunks: Vec<String> = vec![];
     for n in &resolved {
         let src = read(project, &n.file)?;
@@ -1397,7 +1377,7 @@ pub fn node_move_many(project: &Project, db: &Db, names: &[String], module: &str
         }
         // Used from outside the moved batch and private: promote to `pub(crate)`.
         let sig = n.signature.trim_start();
-        let external_caller = db.callers(&n.id).iter().any(|l| !moved_ids.contains(&l.from));
+        let external_caller = users.callers(&n.id).iter().any(|l| !moved_ids.contains(&l.from));
         if !(sig.starts_with("pub ") || sig.starts_with("pub(")) && external_caller {
             let head_end = text.find(n.signature.split_whitespace().next().unwrap_or("fn")).unwrap_or(0);
             let at = line_start(&text, head_end);
@@ -1815,7 +1795,7 @@ pub fn target() -> u8 {
 
         // 1. Dead protocol marker detected by only_markers and node_remove with_used=true.
         let db = index::open(&p).unwrap();
-        let only_out = crate::query::only_text(&p.root, &db, &["target".into()]).unwrap();
+        let only_out = crate::query::only_text(&p, &db, &["target".into()]).unwrap();
         assert!(only_out.contains("PROTO_MARKER"), "expected dead marker in nodewise only:\n{only_out}");
 
         // 2. node_remove before body_replace in one script succeeds when caller drops the call.

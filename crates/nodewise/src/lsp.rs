@@ -11,10 +11,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use nodewise_core::config::Project;
-use nodewise_core::db::{Db, Kind, Link, LinkKind, hash_hex};
+use nodewise_core::db::hash_hex;
 
 /// Short socket path under `/tmp` (avoids the 108-byte Unix socket path limit on deep worktrees).
 pub fn sock_path(project: &Project) -> PathBuf {
@@ -31,7 +31,7 @@ pub fn sock_path(project: &Project) -> PathBuf {
     PathBuf::from(format!("/tmp/nodewise-ra-{key}.sock"))
 }
 
-fn pid_path(project: &Project) -> PathBuf {
+pub(crate) fn pid_path(project: &Project) -> PathBuf {
     project.state_dir().join("ra.pid")
 }
 
@@ -46,28 +46,31 @@ pub fn is_running(project: &Project) -> bool {
     sock.exists() && UnixStream::connect(&sock).is_ok()
 }
 
+/// What the live daemon says of itself (non-blocking, <5 ms): None when none answers.
+fn status_data(project: &Project) -> Option<Value> {
+    if disabled() {
+        return None;
+    }
+    let mut stream = UnixStream::connect(sock_path(project)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let mut line = serde_json::to_string(&Req::Status).ok()?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).ok()?;
+    stream.flush().ok()?;
+    let mut resp_line = String::new();
+    BufReader::new(stream).read_line(&mut resp_line).ok()?;
+    serde_json::from_str::<Resp>(&resp_line).ok().filter(|r| r.ok).map(|r| r.data)
+}
+
+/// What the live daemon says of itself, for `nodewise daemon --status --json` (null when none runs).
+pub fn status_json(project: &Project) -> Value {
+    status_data(project).unwrap_or(Value::Null)
+}
+
 /// Whether a live daemon is running AND rust-analyzer has finished loading (non-blocking, <5 ms).
 pub fn is_ready(project: &Project) -> bool {
-    if disabled() {
-        return false;
-    }
-    let sock = sock_path(project);
-    let Ok(mut stream) = UnixStream::connect(&sock) else { return false };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-    let Ok(mut line) = serde_json::to_string(&Req::Status) else { return false };
-    line.push('\n');
-    if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
-        return false;
-    }
-    let mut reader = BufReader::new(stream);
-    let mut resp_line = String::new();
-    if reader.read_line(&mut resp_line).is_err() {
-        return false;
-    }
-    serde_json::from_str::<Resp>(&resp_line)
-        .ok()
-        .is_some_and(|r| r.ok && r.data["ready"].as_bool().unwrap_or(false))
+    status_data(project).is_some_and(|d| d["ready"].as_bool().unwrap_or(false))
 }
 
 /// Starts the background daemon if it is not already running (returns immediately, non-blocking).
@@ -124,7 +127,7 @@ fn spawn(project: &Project) {
 
 /// The longest a command waits for rust-analyzer to load the project (a first load builds the build
 /// scripts and procedural macros): `NODEWISE_RA_WAIT_SECS`, else 300 s.
-fn ready_limit() -> Duration {
+pub(crate) fn ready_limit() -> Duration {
     Duration::from_secs(
         std::env::var("NODEWISE_RA_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300),
     )
@@ -202,13 +205,20 @@ pub fn require(project: &Project) -> Result<()> {
                 format!("it did not start within {secs} s")
             }));
         }
-        // A line when the wait starts, then one every 15 s: a load can take minutes.
+        // A line when the wait starts, then one every 15 s with what it says it is doing: a load can
+        // take minutes.
         let waited = started.elapsed();
         if said.is_zero() {
             eprintln!("nodewise: waiting for rust-analyzer to load the project");
             said = Duration::from_millis(1);
         } else if waited >= said + Duration::from_secs(15) {
-            eprintln!("nodewise: rust-analyzer still loading the project ({} s)", waited.as_secs());
+            let doing = status_data(project)
+                .and_then(|d| {
+                    let p: Vec<String> = serde_json::from_value(d["progress"].clone()).ok()?;
+                    (!p.is_empty()).then(|| format!(": {}", p.join("; ")))
+                })
+                .unwrap_or_default();
+            eprintln!("nodewise: rust-analyzer still loading the project ({} s){doing}", waited.as_secs());
             said = waited;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -336,24 +346,38 @@ fn connect(project: &Project) -> Result<UnixStream> {
     bail!("nodewise daemon at {} is starting", sock.display())
 }
 
-#[derive(Serialize, Deserialize)]
+/// A question to the resident rust-analyzer.
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum Req {
+pub(crate) enum Req {
     Status,
     Stop,
-    References { file: String, line: usize, col: usize },
-    BatchReferences { queries: Vec<(String, usize, usize)> },
-    Definitions { queries: Vec<(String, usize)> },
-    Tests,
+    /// Where each name (file, line from 1, byte column) is used, its own place included.
+    References {
+        queries: Vec<(String, usize, usize)>,
+    },
+    /// Where what each place (file, byte) names is defined.
+    Definitions {
+        queries: Vec<(String, usize)>,
+    },
+    /// The tests in these files (None: in every file).
+    Tests {
+        files: Option<Vec<String>>,
+    },
+    /// `req`, asked with these files' texts in place of those on disk (as they were before a change).
+    WithTexts {
+        texts: Vec<(String, String)>,
+        req: Box<Req>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
-struct Resp {
-    ok: bool,
+pub(crate) struct Resp {
+    pub(crate) ok: bool,
     #[serde(default)]
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     #[serde(default)]
-    data: Value,
+    pub(crate) data: Value,
 }
 
 fn rpc(project: &Project, req: &Req, timeout_secs: u64) -> Result<Value> {
@@ -384,13 +408,22 @@ pub fn status(project: &Project) -> String {
         return "daemon: not running".into();
     }
     match rpc(project, &Req::Status, 5) {
-        Ok(v) => format!(
-            "daemon: running (pid {}, ready={}, synced_files={}, idle={}s)",
-            v["pid"].as_u64().unwrap_or(0),
-            v["ready"].as_bool().unwrap_or(false),
-            v["files"].as_u64().unwrap_or(0),
-            v["idle_secs"].as_u64().unwrap_or(0),
-        ),
+        Ok(v) => {
+            let progress: Vec<String> = serde_json::from_value(v["progress"].clone()).unwrap_or_default();
+            format!(
+                "daemon: running (pid {}, ready={}, busy={}, idle={}s){}\n  asked: {} references, {} definitions, {} test lists; {} answered from the {} kept",
+                v["pid"].as_u64().unwrap_or(0),
+                v["ready"].as_bool().unwrap_or(false),
+                v["busy"].as_u64().unwrap_or(0),
+                v["idle_secs"].as_u64().unwrap_or(0),
+                if progress.is_empty() { String::new() } else { format!(": {}", progress.join("; ")) },
+                v["asked"]["references"].as_u64().unwrap_or(0),
+                v["asked"]["definitions"].as_u64().unwrap_or(0),
+                v["asked"]["runnables"].as_u64().unwrap_or(0),
+                v["asked"]["cached"].as_u64().unwrap_or(0),
+                v["cached"].as_u64().unwrap_or(0),
+            )
+        }
         Err(_) => "daemon: not running (stale socket)".into(),
     }
 }
@@ -406,33 +439,27 @@ pub fn stop(project: &Project) -> String {
     "daemon: was not running".into()
 }
 
-/// Queries exact symbol occurrences `(rel_file, start_byte, end_byte)` via the warm LSP daemon.
-pub fn references(
-    project: &Project,
-    file: &str,
-    line: usize,
-    col: usize,
-) -> Result<Vec<(String, usize, usize)>> {
-    let data = crate::timing::part("lsp", || {
-        rpc(project, &Req::References { file: file.to_string(), line, col }, 90)
-    })?;
-    let occ: Vec<(String, usize, usize)> = serde_json::from_value(data)?;
-    Ok(occ)
+/// A place rust-analyzer found a name: the file, and the name's first byte and the byte after it.
+pub type Occurrence = (String, usize, usize);
+
+/// How long a question may take: a part of a minute for each name asked about, after a load.
+fn question_secs(n: usize) -> u64 {
+    ready_limit().as_secs() + 120 + n as u64
 }
 
-/// Queries exact symbol occurrences for many positions in one round-trip.
-pub fn batch_references(
-    project: &Project,
-    queries: &[(String, usize, usize)],
-) -> Result<Vec<Vec<(String, usize, usize)>>> {
+/// Where each name (file, line from 1, byte column) is used, its own place included.
+pub fn references(project: &Project, queries: &[(String, usize, usize)]) -> Result<Vec<Vec<Occurrence>>> {
     if queries.is_empty() {
         return Ok(vec![]);
     }
-    let data = crate::timing::part("lsp", || {
-        rpc(project, &Req::BatchReferences { queries: queries.to_vec() }, 120)
-    })?;
-    let occ: Vec<Vec<(String, usize, usize)>> = serde_json::from_value(data)?;
-    Ok(occ)
+    let req = Req::References { queries: queries.to_vec() };
+    let data = crate::timing::part("lsp", || rpc(project, &req, question_secs(queries.len())))?;
+    Ok(serde_json::from_value(data)?)
+}
+
+/// Where the name at one place is used: [`references`] for one name.
+pub fn references_at(project: &Project, file: &str, line: usize, col: usize) -> Result<Vec<Occurrence>> {
+    Ok(references(project, &[(file.to_string(), line, col)])?.pop().unwrap_or_default())
 }
 
 /// A test rust-analyzer finds: where its name is, and how cargo runs it.
@@ -447,408 +474,78 @@ pub struct FoundTest {
     pub target: Vec<String>,
 }
 
-/// Every test of the project, as rust-analyzer lists them.
-pub fn tests(project: &Project) -> Result<Vec<FoundTest>> {
-    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc(project, &Req::Tests, 60))?)?)
+/// The tests rust-analyzer finds in these files.
+pub fn tests(project: &Project, files: &[String]) -> Result<Vec<FoundTest>> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    let req = Req::Tests { files: Some(files.to_vec()) };
+    Ok(serde_json::from_value(crate::timing::part("lsp", || {
+        rpc(project, &req, question_secs(files.len()))
+    })?)?)
 }
 
 /// Where what each place (file, byte) names is defined; a file outside the project is an empty
 /// path. No place: nothing rust-analyzer can tell.
 pub fn definitions(project: &Project, queries: Vec<(String, usize)>) -> Result<Vec<Vec<(String, usize)>>> {
+    if queries.is_empty() {
+        return Ok(vec![]);
+    }
+    let n = queries.len();
+    let req = Req::Definitions { queries };
+    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc(project, &req, question_secs(n)))?)?)
+}
+
+/// [`references`] and [`definitions`] asked of the files as `texts` has them (as they were before a
+/// change) instead of as they are on disk; the server has them as on disk again after.
+pub fn references_in(
+    project: &Project,
+    texts: &[(String, String)],
+    queries: &[(String, usize, usize)],
+) -> Result<Vec<Vec<Occurrence>>> {
+    if queries.is_empty() {
+        return Ok(vec![]);
+    }
+    let req = Req::WithTexts {
+        texts: texts.to_vec(),
+        req: Box::new(Req::References { queries: queries.to_vec() }),
+    };
     Ok(serde_json::from_value(crate::timing::part("lsp", || {
-        rpc(project, &Req::Definitions { queries }, 120)
+        rpc(project, &req, question_secs(queries.len()))
     })?)?)
 }
 
-/// Queries exact callers `(target_id -> set of caller node ids)` for a specific set of target
-/// nodes via one warm LSP `batch_references` round-trip. Used by `node_remove` and `nodewise only` so
-/// removing a node after editing a large file (like `main.rs`) never triggers a 10+ s full SCIP run.
-pub fn exact_callers_for(
+/// [`definitions`] of the files as `texts` has them: see [`references_in`].
+pub fn definitions_in(
     project: &Project,
-    db: &Db,
-    target_ids: &[String],
-) -> Result<HashMap<String, BTreeSet<String>>> {
-    require(project)?;
-    let mut queries = Vec::with_capacity(target_ids.len());
-    let mut valid_ids = Vec::with_capacity(target_ids.len());
-    for id in target_ids {
-        if let Some(n) = db.node(id)
-            && !matches!(n.kind, Kind::Manifest | Kind::BuildScript)
-        {
-            queries.push((n.file.clone(), n.name_at.0, n.name_at.1));
-            valid_ids.push(id.clone());
-        }
+    texts: &[(String, String)],
+    queries: Vec<(String, usize)>,
+) -> Result<Vec<Vec<(String, usize)>>> {
+    if queries.is_empty() {
+        return Ok(vec![]);
     }
-    let all_refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
-    let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, n) in db.nodes.iter().enumerate() {
-        by_file.entry(n.file.as_str()).or_default().push(i);
-    }
-    let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for (to_id, occs) in valid_ids.into_iter().zip(all_refs) {
-        let entry = out.entry(to_id.clone()).or_default();
-        for (file, start_byte, _) in occs {
-            let Some(here) = by_file.get(file.as_str()) else { continue };
-            let from = here
-                .iter()
-                .map(|&i| &db.nodes[i])
-                .filter(|n| n.span.start_byte <= start_byte && start_byte < n.span.end_byte)
-                .min_by_key(|n| n.span.end_byte - n.span.start_byte);
-            if let Some(from) = from
-                && from.id != to_id
-            {
-                entry.insert(from.id.clone());
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Brings `db.scip_links` up to the resident rust-analyzer's answer for the files in `db.scip_stale` (all of
-/// them when it never answered), whatever their number: it was given the files as they are (didChange). The
-/// error ([`refused`]) when it cannot be asked or does not answer.
-pub fn refresh_stale_links(project: &Project, db: &mut Db) -> Result<()> {
-    if db.scip_ran && db.scip_stale.is_empty() {
-        return Ok(());
-    }
-    require(project)?;
-    let stale_files: BTreeSet<String> = db.scip_stale.clone();
-    // Collect all words appearing in stale files so we catch any new call from a stale file to
-    // any node in the project.
-    let mut stale_words: BTreeSet<String> = BTreeSet::new();
-    for f in &stale_files {
-        if let Ok(src) = std::fs::read_to_string(project.root.join(f)) {
-            for w in src.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-                if !w.is_empty() {
-                    stale_words.insert(w.to_string());
-                }
-            }
-        }
-    }
-    with_renamed(project, db, &mut stale_words);
-    // Nodes that previously had a link from or to a stale file.
-    let stale_node_ids: BTreeSet<&str> =
-        db.nodes.iter().filter(|n| stale_files.contains(&n.file)).map(|n| n.id.as_str()).collect();
-    let mut previously_linked: BTreeSet<&str> = BTreeSet::new();
-    for l in &db.scip_links {
-        if stale_node_ids.contains(l.from.as_str()) || stale_node_ids.contains(l.to.as_str()) {
-            previously_linked.insert(l.to.as_str());
-        }
-    }
-    // Candidate target nodes to query via LSP references:
-    // 1) every code node defined in a stale file,
-    // 2) every code node previously targeted by a stale file,
-    // 3) every code node whose short name appears in a stale file.
-    let mut targets: Vec<usize> = vec![];
-    for (idx, n) in db.nodes.iter().enumerate() {
-        if matches!(n.kind, Kind::Manifest | Kind::BuildScript) {
-            continue;
-        }
-        let short = n.name.rsplit('.').next().unwrap_or(&n.name);
-        if stale_files.contains(&n.file)
-            || previously_linked.contains(n.id.as_str())
-            || stale_words.contains(short)
-        {
-            targets.push(idx);
-        }
-    }
-    let all_refs = references_of(project, db, &targets)?;
-    let queried_ids: BTreeSet<String> = targets.iter().map(|&i| db.nodes[i].id.clone()).collect();
-    let mut new_links: BTreeSet<Link> = db
-        .scip_links
-        .iter()
-        .filter(|l| !queried_ids.contains(&l.to) && !stale_node_ids.contains(l.from.as_str()))
-        .cloned()
-        .collect();
-    new_links.extend(reference_links(project, db, &targets, &all_refs));
-    db.scip_links = new_links.into_iter().collect();
-    for f in &db.files {
-        db.scip_hashes.insert(f.path.clone(), f.hash.clone());
-    }
-    db.scip_stale.clear();
-    db.scip_ran = true;
-    db.merge_links();
-    db.save(&crate::index::db_path(project))
-}
-
-/// The exact links of some nodes (who uses them and what they use), from the project's rust-analyzer
-/// as the files are now: the error ([`refused`]) when it cannot be asked or does not answer.
-pub fn links_touching(project: &Project, db: &Db, ids: &BTreeSet<String>) -> Result<BTreeSet<Link>> {
-    if ids.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    require(project)?;
-    // The names each node's code mentions: what it may use.
-    let mut words: BTreeSet<String> = BTreeSet::new();
-    for n in db.nodes.iter().filter(|n| ids.contains(&n.id)) {
-        let src = std::fs::read_to_string(project.root.join(&n.file))
-            .with_context(|| format!("reading {}", n.file))?;
-        let body = src.get(n.span.start_byte..n.span.end_byte.min(src.len())).unwrap_or("");
-        words.extend(
-            body.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .filter(|w| !w.is_empty())
-                .map(str::to_string),
-        );
-    }
-    with_renamed(project, db, &mut words);
-    let targets: Vec<usize> = db
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| !matches!(n.kind, Kind::Manifest | Kind::BuildScript))
-        .filter(|(_, n)| ids.contains(&n.id) || words.contains(n.name.rsplit('.').next().unwrap_or(&n.name)))
-        .map(|(i, _)| i)
-        .collect();
-    let refs = references_of(project, db, &targets)?;
-    Ok(reference_links(project, db, &targets, &refs)
-        .into_iter()
-        .filter(|l| ids.contains(&l.from) || ids.contains(&l.to))
-        .collect())
-}
-
-/// A place rust-analyzer found a name: the file, and the name's first byte and the byte after it.
-type Occurrence = (String, usize, usize);
-
-/// Every place rust-analyzer finds each target node used, as `rust-analyzer scip` gives them. A
-/// `references` request looks for the item's own name, so a use through a new name (`use a::b as c`,
-/// `pub use a::b as c`) comes only as the `use` line: each place the new name is written is then asked
-/// where it leads (`textDocument/definition`), and kept when it leads to the target; and so on for a name
-/// given to that one.
-fn references_of(project: &Project, db: &Db, targets: &[usize]) -> Result<Vec<Vec<Occurrence>>> {
-    let queries: Vec<(String, usize, usize)> = targets
-        .iter()
-        .map(|&i| (db.nodes[i].file.clone(), db.nodes[i].name_at.0, db.nodes[i].name_at.1))
-        .collect();
-    let mut refs = batch_references(project, &queries).map_err(|e| refused(&format!("{e:#}")))?;
-    let mut sources = Sources::new(project);
-    let mut searched = BTreeSet::new();
-    let mut pending = vec![];
-    for (t, occs) in refs.iter().enumerate() {
-        renames_in(&mut sources, &mut searched, t, occs, &mut pending);
-    }
-    while !pending.is_empty() {
-        // Each place a new name is written, asked where it leads: a use of the target when it leads
-        // to the target's own name.
-        let mut places: Vec<(usize, String, usize, usize)> = vec![];
-        for (t, name) in &pending {
-            for f in db.files.iter().filter(|f| f.path.ends_with(".rs")) {
-                let Some(src) = sources.text(&f.path) else { continue };
-                for at in word_places(src, name) {
-                    places.push((*t, f.path.clone(), at, at + name.len()));
-                }
-            }
-        }
-        let answers = definitions(project, places.iter().map(|(_, f, at, _)| (f.clone(), *at)).collect())
-            .map_err(|e| refused(&format!("{e:#}")))?;
-        let mut found: Vec<Vec<Occurrence>> = vec![vec![]; refs.len()];
-        for ((t, file, at, end), leads) in places.into_iter().zip(answers) {
-            let n = &db.nodes[targets[t]];
-            let Some(name) = sources.byte_at(&n.file, n.name_at) else { continue };
-            if leads.iter().any(|(f, b)| *f == n.file && *b == name) {
-                found[t].push((file, at, end));
-            }
-        }
-        let mut next = vec![];
-        for (t, occs) in found.into_iter().enumerate() {
-            renames_in(&mut sources, &mut searched, t, &occs, &mut next);
-            refs[t].extend(occs);
-        }
-        pending = next;
-    }
-    Ok(refs)
-}
-
-/// The new names that the `use ... as` lines holding the occurrences give the target (its place in the
-/// list), each searched for once.
-fn renames_in(
-    sources: &mut Sources,
-    searched: &mut BTreeSet<(usize, String)>,
-    t: usize,
-    occs: &[Occurrence],
-    out: &mut Vec<(usize, String)>,
-) {
-    for (file, at, end) in occs {
-        let Some(name) = sources.renamed_at(file, *at, *end) else { continue };
-        if searched.insert((t, name.clone())) {
-            out.push((t, name));
-        }
-    }
-}
-
-/// Where `name` is written in `src` as a whole word: its first bytes.
-fn word_places(src: &str, name: &str) -> Vec<usize> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    src.match_indices(name)
-        .map(|(at, _)| at)
-        .filter(|&at| {
-            !src[..at].chars().next_back().is_some_and(word)
-                && !src[at + name.len()..].chars().next().is_some_and(word)
-        })
-        .collect()
-}
-
-/// The links the occurrences make: from the smallest node each is in, to its target. Not a use, as
-/// `rust-analyzer scip` has it: the `Self` keyword, and another node's own name (a trait method's
-/// implementation, which a `references` request gives with the method's uses).
-fn reference_links(
-    project: &Project,
-    db: &Db,
-    targets: &[usize],
-    refs: &[Vec<Occurrence>],
-) -> BTreeSet<Link> {
-    let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, n) in db.nodes.iter().enumerate() {
-        by_file.entry(n.file.as_str()).or_default().push(i);
-    }
-    let mut texts = Sources::new(project);
-    let mut out = BTreeSet::new();
-    for (&t, occs) in targets.iter().zip(refs) {
-        let to = &db.nodes[t];
-        let kind = match to.kind {
-            Kind::Function | Kind::Method | Kind::Component | Kind::Test => LinkKind::Calls,
-            _ => LinkKind::Uses,
-        };
-        for (file, at, end) in occs {
-            let Some(here) = by_file.get(file.as_str()) else { continue };
-            let from = here
-                .iter()
-                .map(|&i| &db.nodes[i])
-                .filter(|n| n.span.start_byte <= *at && *at < n.span.end_byte)
-                .min_by_key(|n| n.span.end_byte - n.span.start_byte);
-            let Some(from) = from else { continue };
-            if from.id == to.id {
-                continue;
-            }
-            let Some(src) = texts.text(file) else { continue };
-            let word = src.get(*at..*end).unwrap_or("");
-            if word == "Self" {
-                continue;
-            }
-            if word == from.name.rsplit('.').next().unwrap_or(&from.name) {
-                let line_start = src[..*at].rfind('\n').map_or(0, |i| i + 1);
-                if (src[..*at].matches('\n').count() + 1, *at - line_start) == from.name_at {
-                    continue;
-                }
-            }
-            out.insert(Link { from: from.id.clone(), to: to.id.clone(), kind });
-        }
-    }
-    out
-}
-
-/// Adds to `words` the names that a `use ... as` anywhere in the project gives a new name in `words`
-/// (`number`, for `format_number` after `pub use print::number as format_number`), until none is new:
-/// code that names only the new name uses the item.
-fn with_renamed(project: &Project, db: &Db, words: &mut BTreeSet<String>) {
-    let mut renames: Vec<(String, String)> = vec![];
-    let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
-        return;
-    }
-    for f in db.files.iter().filter(|f| f.path.ends_with(".rs")) {
-        let Ok(src) = std::fs::read_to_string(project.root.join(&f.path)) else { continue };
-        if !(src.contains("use ") && src.contains(" as ")) {
-            continue;
-        }
-        let Some(tree) = parser.parse(&src, None) else { continue };
-        let mut stack = vec![tree.root_node()];
-        while let Some(n) = stack.pop() {
-            if n.kind() == "use_as_clause" {
-                if let (Some(path), Some(alias)) =
-                    (n.child_by_field_name("path"), n.child_by_field_name("alias"))
-                {
-                    let old = path.utf8_text(src.as_bytes()).unwrap_or("").rsplit("::").next().unwrap_or("");
-                    let new = alias.utf8_text(src.as_bytes()).unwrap_or("");
-                    renames.push((new.to_string(), old.to_string()));
-                }
-                continue;
-            }
-            let mut c = n.walk();
-            stack.extend(n.children(&mut c));
-        }
-    }
-    loop {
-        let before = words.len();
-        for (new, old) in &renames {
-            if words.contains(new) {
-                words.insert(old.clone());
-            }
-        }
-        if words.len() == before {
-            break;
-        }
-    }
-}
-
-/// The project's files, each read (and parsed, when needed) once.
-struct Sources<'a> {
-    root: &'a Path,
-    files: HashMap<String, Option<(String, Option<tree_sitter::Tree>)>>,
-}
-
-impl<'a> Sources<'a> {
-    fn new(project: &'a Project) -> Self {
-        Sources { root: &project.root, files: HashMap::new() }
-    }
-
-    fn entry(&mut self, file: &str) -> Option<&mut (String, Option<tree_sitter::Tree>)> {
-        let root = self.root;
-        self.files
-            .entry(file.to_string())
-            .or_insert_with(|| std::fs::read_to_string(root.join(file)).ok().map(|t| (t, None)))
-            .as_mut()
-    }
-
-    fn text(&mut self, file: &str) -> Option<&str> {
-        Some(self.entry(file)?.0.as_str())
-    }
-
-    /// The new name when the occurrence `at..end` ends the path of a `use ... as <name>`.
-    fn renamed_at(&mut self, file: &str, at: usize, end: usize) -> Option<String> {
-        let (src, tree) = self.entry(file)?;
-        // Most occurrences are no import: the text after them says so before any parse.
-        let rest = src.get(end..)?.trim_start().strip_prefix("as")?;
-        if !rest.starts_with(char::is_whitespace) {
-            return None;
-        }
-        if tree.is_none() {
-            let mut parser = tree_sitter::Parser::new();
-            parser.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
-            *tree = parser.parse(src.as_str(), None);
-        }
-        let mut node = tree.as_ref()?.root_node().descendant_for_byte_range(at, end)?;
-        loop {
-            let parent = node.parent()?;
-            if parent.kind() == "use_as_clause" {
-                let path = parent.child_by_field_name("path")?;
-                let alias = parent.child_by_field_name("alias")?;
-                if path.end_byte() != end {
-                    return None;
-                }
-                return Some(alias.utf8_text(src.as_bytes()).ok()?.to_string());
-            }
-            if !matches!(parent.kind(), "scoped_identifier" | "identifier") {
-                return None;
-            }
-            node = parent;
-        }
-    }
-
-    /// The byte a name starts at, from its line (from 1) and column.
-    fn byte_at(&mut self, file: &str, (line, col): (usize, usize)) -> Option<usize> {
-        let src = self.text(file)?;
-        let start: usize = src.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
-        Some(start + col)
-    }
+    let n = queries.len();
+    let req = Req::WithTexts { texts: texts.to_vec(), req: Box::new(Req::Definitions { queries }) };
+    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc(project, &req, question_secs(n)))?)?)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Daemon server process (`nodewise daemon --run`).
 
+#[derive(Default)]
 struct LspState {
-    ready: bool,
+    /// Since when it says it is quiescent (has loaded the project); None while it loads.
+    quiet_since: Option<Instant>,
+    /// What it says it is doing (`$/progress`): its title and last message, by token.
+    progress: std::collections::BTreeMap<String, (String, String)>,
     pending: HashMap<u64, Value>,
     closed: bool,
+}
+
+impl LspState {
+    fn ready(&self) -> bool {
+        self.quiet_since.is_some_and(|t| t.elapsed() >= SETTLE)
+    }
 }
 
 /// How a server says it has read the project.
@@ -893,7 +590,7 @@ fn rust_command(project: &Project) -> Result<Command> {
     Ok(cmd)
 }
 
-fn rust_files(project: &Project) -> Vec<String> {
+pub(crate) fn rust_files(project: &Project) -> Vec<String> {
     crate::index::source_files(project).map(|v| v.into_iter().map(|f| f.rel).collect()).unwrap_or_default()
 }
 
@@ -902,7 +599,9 @@ fn rust_init() -> Value {
         "checkOnSave": false,
         "cargo": { "buildScripts": { "enable": true } },
         "procMacro": { "enable": true },
-        "cachePriming": { "enable": true }
+        // Like an IDE that opened no file yet: what a question needs is read when it is asked, not the
+        // whole workspace and its dependencies first.
+        "cachePriming": { "enable": false }
     })
 }
 
@@ -1132,8 +831,8 @@ fn answer_inner(
     decls: &[(String, usize)],
     names: &[(String, usize)],
 ) -> Result<()> {
-    let mut srv = Server::start(project, lang)?;
-    srv.wait_ready(Duration::from_secs(120))?;
+    let srv = Server::start(project, lang)?;
+    srv.wait_ready(Duration::from_secs(120), &|| false)?;
     srv.sync_files(project)?;
     let root = std::fs::canonicalize(&project.root)?;
     let at = |rel: &str, b: usize| -> Value {
@@ -1213,7 +912,7 @@ fn read_lsp(r: &mut BufReader<impl Read>) -> Option<Value> {
     serde_json::from_slice(&buf).ok()
 }
 
-fn file_uri(path: &Path) -> String {
+pub(crate) fn file_uri(path: &Path) -> String {
     format!("file://{}", path.to_string_lossy())
 }
 
@@ -1258,20 +957,20 @@ fn utf16_col_to_byte(line: &str, utf16_col: usize) -> usize {
 }
 
 /// The project's files as text, to turn a server's places into bytes and back.
-struct Texts {
+pub(crate) struct Texts {
     roots: [PathBuf; 2],
     read: HashMap<String, (String, Vec<usize>)>,
 }
 
 impl Texts {
-    fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path) -> Self {
         Texts {
             roots: [root.to_path_buf(), std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())],
             read: HashMap::new(),
         }
     }
 
-    fn get(&mut self, rel: &str) -> &(String, Vec<usize>) {
+    pub(crate) fn get(&mut self, rel: &str) -> &(String, Vec<usize>) {
         let root = &self.roots[0];
         self.read.entry(rel.to_string()).or_insert_with(|| {
             let text = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
@@ -1281,14 +980,14 @@ impl Texts {
     }
 
     /// Line and UTF-16 column of a byte.
-    fn position(&mut self, rel: &str, byte: usize) -> (usize, usize) {
+    pub(crate) fn position(&mut self, rel: &str, byte: usize) -> (usize, usize) {
         let (text, starts) = self.get(rel);
         let line = starts.partition_point(|&s| s <= byte).saturating_sub(1);
         (line, byte_col_to_utf16(&text[starts[line]..], byte - starts[line]))
     }
 
     /// The file and byte of a `Location` or a `LocationLink`; an empty path outside the project.
-    fn place(&mut self, v: &Value) -> Option<(String, usize)> {
+    pub(crate) fn place(&mut self, v: &Value) -> Option<(String, usize)> {
         let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
         let range = v.get("range").or_else(|| v.get("targetSelectionRange"))?;
         let path = uri_to_path(uri)?;
@@ -1309,21 +1008,35 @@ impl Texts {
     }
 }
 
-struct Server {
-    lang: &'static Lang,
-    child: Child,
-    stdin: Arc<Mutex<ChildStdin>>,
-    state: Arc<(Mutex<LspState>, Condvar)>,
-    next_id: u64,
-    root: PathBuf,
-    /// Last known on-disk hash of every `.rs` file (populated on first sync without spurious didOpen).
-    known_hashes: HashMap<String, String>,
-    /// Files we have opened in LSP: rel_path -> version.
+/// A server's file: its hash as the server last read it, and its version once opened.
+#[derive(Default)]
+struct Files {
+    hashes: HashMap<String, String>,
     opened: HashMap<String, i32>,
 }
 
+/// What changed when the server was given the files as they are: each file with its text now (None:
+/// gone).
+pub(crate) type Synced = Vec<(String, Option<String>)>;
+
+/// How long rust-analyzer must stay quiescent before it counts as loaded: it says it is quiescent for
+/// a moment between reading the workspace and building its build scripts.
+const SETTLE: Duration = Duration::from_secs(2);
+
+pub(crate) struct Server {
+    lang: &'static Lang,
+    child: Mutex<Child>,
+    stdin: Arc<Mutex<ChildStdin>>,
+    state: Arc<(Mutex<LspState>, Condvar)>,
+    next_id: AtomicU64,
+    pub(crate) root: PathBuf,
+    /// The files as the server has them; held while they are given to it, so that a request
+    /// never sees a file half given.
+    files: Mutex<Files>,
+}
+
 impl Server {
-    fn start(project: &Project, lang: &'static Lang) -> Result<Self> {
+    pub(crate) fn start(project: &Project, lang: &'static Lang) -> Result<Self> {
         if nodewise_core::db::read_only() {
             anyhow::bail!("read-only: no {} started", lang.name);
         }
@@ -1353,10 +1066,7 @@ impl Server {
         let mut child = cmd.spawn().with_context(|| format!("spawning {}", lang.name))?;
         let stdin = Arc::new(Mutex::new(child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?));
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
-        let state = Arc::new((
-            Mutex::new(LspState { ready: false, pending: HashMap::new(), closed: false }),
-            Condvar::new(),
-        ));
+        let state = Arc::new((Mutex::new(LspState::default()), Condvar::new()));
         let reader_state = state.clone();
         let reader_stdin = stdin.clone();
         std::thread::spawn(move || {
@@ -1369,15 +1079,39 @@ impl Server {
                             let _ = write_lsp(&mut *w, &reply);
                         }
                     }
-                    if method == "experimental/serverStatus" {
-                        if let Some(q) = msg["params"]["quiescent"].as_bool() {
-                            let (lock, cv) = &*reader_state;
-                            if let Ok(mut st) = lock.lock() {
-                                st.ready = q;
-                                cv.notify_all();
+                    let (lock, cv) = &*reader_state;
+                    let Ok(mut st) = lock.lock() else { continue };
+                    match method {
+                        "experimental/serverStatus" => {
+                            if let Some(q) = msg["params"]["quiescent"].as_bool() {
+                                st.quiet_since =
+                                    if q { st.quiet_since.or(Some(Instant::now())) } else { None };
                             }
                         }
+                        "$/progress" => {
+                            let token = msg["params"]["token"].to_string();
+                            let v = &msg["params"]["value"];
+                            match v["kind"].as_str() {
+                                Some("end") => {
+                                    st.progress.remove(&token);
+                                }
+                                Some(kind) => {
+                                    let e = st.progress.entry(token).or_default();
+                                    if kind == "begin" {
+                                        e.0 = v["title"].as_str().unwrap_or("").to_string();
+                                    }
+                                    let mut said = v["message"].as_str().unwrap_or("").to_string();
+                                    if let Some(p) = v["percentage"].as_u64() {
+                                        said = format!("{said} {p}%").trim().to_string();
+                                    }
+                                    e.1 = said;
+                                }
+                                None => {}
+                            }
+                        }
+                        _ => {}
                     }
+                    cv.notify_all();
                 } else if let Some(id) = msg.get("id").and_then(Value::as_u64) {
                     let (lock, cv) = &*reader_state;
                     if let Ok(mut st) = lock.lock() {
@@ -1394,23 +1128,22 @@ impl Server {
         });
 
         // A server that reads the files from disk is given only those that change after it starts.
-        let mut known_hashes = HashMap::new();
+        let mut files = Files::default();
         if !lang.open_all {
             for rel in (lang.files)(project) {
                 if let Ok(bytes) = std::fs::read(project.root.join(&rel)) {
-                    known_hashes.insert(rel, hash_hex(&bytes));
+                    files.hashes.insert(rel, hash_hex(&bytes));
                 }
             }
         }
-        let mut srv = Server {
+        let srv = Server {
             lang,
-            child,
+            child: Mutex::new(child),
             stdin,
             state,
-            next_id: 1,
+            next_id: AtomicU64::new(1),
             root: project.root.clone(),
-            known_hashes,
-            opened: HashMap::new(),
+            files: Mutex::new(files),
         };
         let init_params = json!({
             "processId": std::process::id(),
@@ -1427,7 +1160,7 @@ impl Server {
         if lang.ready == Ready::Initialized {
             let (lock, cv) = &*srv.state;
             if let Ok(mut st) = lock.lock() {
-                st.ready = true;
+                st.quiet_since = Some(Instant::now() - SETTLE);
                 cv.notify_all();
             }
         }
@@ -1443,39 +1176,16 @@ impl Server {
         self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }
 
-    fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
-        let (lock, cv) = &*self.state;
-        let deadline = Instant::now() + timeout;
-        let mut st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
-        loop {
-            if let Some(msg) = st.pending.remove(&id) {
-                if let Some(err) = msg.get("error") {
-                    bail!("{} error: {err}", self.lang.name);
-                }
-                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
-            }
-            if st.closed {
-                bail!("{} exited unexpectedly", self.lang.name);
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                bail!("{} timed out on {method}", self.lang.name);
-            }
-            let (guard, _) = cv.wait_timeout(st, left).map_err(|_| anyhow!("condvar poisoned"))?;
-            st = guard;
-        }
+    fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let mut answers = self.request_many(vec![(method, params)], timeout)?;
+        Ok(answers.pop().unwrap_or(Value::Null))
     }
 
     /// Sends every request at once, then waits for all the answers (in order).
-    fn request_many(&mut self, reqs: Vec<(&str, Value)>, timeout: Duration) -> Result<Vec<Value>> {
-        let first = self.next_id;
-        for (m, p) in &reqs {
-            let id = self.next_id;
-            self.next_id += 1;
-            self.send(&json!({"jsonrpc": "2.0", "id": id, "method": m, "params": p}))?;
+    fn request_many(&self, reqs: Vec<(&str, Value)>, timeout: Duration) -> Result<Vec<Value>> {
+        let first = self.next_id.fetch_add(reqs.len() as u64, Ordering::Relaxed);
+        for (k, (m, p)) in reqs.iter().enumerate() {
+            self.send(&json!({"jsonrpc": "2.0", "id": first + k as u64, "method": m, "params": p}))?;
         }
         let (lock, cv) = &*self.state;
         let deadline = Instant::now() + timeout;
@@ -1485,6 +1195,9 @@ impl Server {
         while left > 0 {
             for (k, slot) in out.iter_mut().enumerate() {
                 if let Some(msg) = st.pending.remove(&(first + k as u64)) {
+                    if let Some(err) = msg.get("error") {
+                        bail!("{} error: {err}", self.lang.name);
+                    }
                     *slot = msg.get("result").cloned().unwrap_or(Value::Null);
                     left -= 1;
                 }
@@ -1505,168 +1218,165 @@ impl Server {
         Ok(out)
     }
 
-    fn is_ready(&self) -> bool {
+    /// Whether it has loaded the project: quiescent, and so for [`SETTLE`].
+    pub(crate) fn is_ready(&self) -> bool {
         let (lock, _) = &*self.state;
-        lock.lock().map(|s| s.ready).unwrap_or(false)
+        lock.lock().map(|s| s.ready()).unwrap_or(false)
     }
 
-    fn wait_ready(&self, timeout: Duration) -> Result<()> {
+    /// What it says it is doing while it loads (`Building build-artifacts 12/40`), each once.
+    pub(crate) fn progress(&self) -> Vec<String> {
+        let (lock, _) = &*self.state;
+        let Ok(st) = lock.lock() else { return vec![] };
+        let mut out: Vec<String> = st
+            .progress
+            .values()
+            .map(|(t, m)| if m.is_empty() { t.clone() } else { format!("{t} {m}") })
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        out.dedup();
+        out
+    }
+
+    /// Waits until it has loaded the project, for at most `timeout`, or until `cancel` says to stop.
+    pub(crate) fn wait_ready(&self, timeout: Duration, cancel: &dyn Fn() -> bool) -> Result<()> {
         let (lock, cv) = &*self.state;
         let deadline = Instant::now() + timeout;
         let mut st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
-        while !st.ready {
+        while !st.ready() {
             if st.closed {
                 bail!("{} exited while loading", self.lang.name);
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                bail!("{} did not become ready within {}s", self.lang.name, timeout.as_secs());
+                bail!("{} did not finish loading the project within {}s", self.lang.name, timeout.as_secs());
             }
-            let (guard, _) = cv.wait_timeout(st, left).map_err(|_| anyhow!("condvar poisoned"))?;
+            drop(st);
+            if cancel() {
+                bail!("cancelled");
+            }
+            st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+            let (guard, _) = cv
+                .wait_timeout(st, left.min(Duration::from_millis(250)))
+                .map_err(|_| anyhow!("condvar poisoned"))?;
             st = guard;
         }
         Ok(())
     }
 
-    /// Syncs any added, changed, or removed `.rs` files into rust-analyzer's VFS.
-    fn sync_files(&mut self, project: &Project) -> Result<()> {
+    /// Gives it every added, changed or removed file, and says which changed and how.
+    pub(crate) fn sync_files(&self, project: &Project) -> Result<Synced> {
+        let mut fs = self.files.lock().map_err(|_| anyhow!("files lock poisoned"))?;
         let files: Vec<String> = (self.lang.files)(project)
             .into_iter()
             .filter(|f| self.lang.endings.iter().any(|e| f.ends_with(e)))
             .collect();
         let mut current: BTreeSet<String> = BTreeSet::new();
         let mut watched_changes: Vec<Value> = vec![];
+        let mut synced: Synced = vec![];
         for rel in files.iter().cloned() {
             current.insert(rel.clone());
             let abs = project.root.join(&rel);
             let Ok(bytes) = std::fs::read(&abs) else { continue };
             let h = hash_hex(&bytes);
-            if self.known_hashes.get(&rel).is_some_and(|old| *old == h) {
+            if fs.hashes.get(&rel).is_some_and(|old| *old == h) {
                 continue;
             }
-            let is_new = !self.known_hashes.contains_key(&rel);
-            self.known_hashes.insert(rel.clone(), h);
+            let is_new = !fs.hashes.contains_key(&rel);
+            fs.hashes.insert(rel.clone(), h);
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            let uri = file_uri(&abs);
-            if let Some(&ver) = self.opened.get(&rel) {
-                let next_ver = ver + 1;
-                self.notify(
-                    "textDocument/didChange",
-                    json!({
-                        "textDocument": { "uri": uri, "version": next_ver },
-                        "contentChanges": [{ "text": text }]
-                    }),
-                )?;
-                self.opened.insert(rel.clone(), next_ver);
-            } else {
-                if is_new {
-                    watched_changes.push(json!({ "uri": uri, "type": 1 }));
-                }
-                self.notify(
-                    "textDocument/didOpen",
-                    json!({
-                        "textDocument": { "uri": uri, "languageId": self.lang.language_id, "version": 1, "text": text }
-                    }),
-                )?;
-                self.opened.insert(rel.clone(), 1);
+            synced.push((rel.clone(), Some(text.clone())));
+            if is_new {
+                watched_changes.push(json!({ "uri": file_uri(&abs), "type": 1 }));
             }
+            self.give(&mut fs, &rel, text)?;
         }
-        let gone: Vec<String> = self.known_hashes.keys().filter(|k| !current.contains(*k)).cloned().collect();
+        let gone: Vec<String> = fs.hashes.keys().filter(|k| !current.contains(*k)).cloned().collect();
         for g in gone {
-            let abs = project.root.join(&g);
-            let uri = file_uri(&abs);
-            if self.opened.remove(&g).is_some() {
+            let uri = file_uri(&project.root.join(&g));
+            if fs.opened.remove(&g).is_some() {
                 let _ = self.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }));
             }
             watched_changes.push(json!({ "uri": uri, "type": 3 }));
-            self.known_hashes.remove(&g);
+            fs.hashes.remove(&g);
+            synced.push((g, None));
         }
         if !watched_changes.is_empty() {
             let _ = self.notify("workspace/didChangeWatchedFiles", json!({ "changes": watched_changes }));
         }
+        Ok(synced)
+    }
+
+    /// Gives it a file's text (opened the first time).
+    fn give(&self, fs: &mut Files, rel: &str, text: String) -> Result<()> {
+        let uri = file_uri(&self.root.join(rel));
+        if let Some(&ver) = fs.opened.get(rel) {
+            self.notify(
+                "textDocument/didChange",
+                json!({"textDocument": { "uri": uri, "version": ver + 1 }, "contentChanges": [{ "text": text }]}),
+            )?;
+            fs.opened.insert(rel.to_string(), ver + 1);
+        } else {
+            self.notify(
+                "textDocument/didOpen",
+                json!({"textDocument": { "uri": uri, "languageId": self.lang.language_id, "version": 1, "text": text }}),
+            )?;
+            fs.opened.insert(rel.to_string(), 1);
+        }
         Ok(())
     }
 
-    fn query_references(
-        &mut self,
-        file: &str,
-        line: usize,
-        col: usize,
-    ) -> Result<Vec<(String, usize, usize)>> {
-        let abs = self.root.join(file);
-        let src = std::fs::read_to_string(&abs).with_context(|| format!("reading {file}"))?;
-        let line0 = line.saturating_sub(1);
-        let line_str = src.lines().nth(line0).unwrap_or("");
-        let utf16_col = byte_col_to_utf16(line_str, col);
-        let res = self.request(
-            "textDocument/references",
-            json!({
-                "textDocument": { "uri": file_uri(&abs) },
-                "position": { "line": line0, "character": utf16_col },
-                "context": { "includeDeclaration": true }
-            }),
-            Duration::from_secs(60),
-        )?;
-        let Some(arr) = res.as_array() else {
-            return Ok(vec![]);
-        };
-        let mut cache: HashMap<String, (String, Vec<usize>)> = HashMap::new();
-        let mut out = vec![];
-        for loc in arr {
-            let Some(uri) = loc["uri"].as_str() else { continue };
-            let Some(path) = uri_to_path(uri) else { continue };
-            let Ok(rel) = path.strip_prefix(&self.root) else { continue };
-            let rel_s = rel.to_string_lossy().replace('\\', "/");
-            let r = &loc["range"];
-            let (Some(l0), Some(c0), Some(l1), Some(c1)) = (
-                r["start"]["line"].as_u64(),
-                r["start"]["character"].as_u64(),
-                r["end"]["line"].as_u64(),
-                r["end"]["character"].as_u64(),
-            ) else {
-                continue;
-            };
-            let entry = cache.entry(rel_s.clone()).or_insert_with(|| {
-                let text = std::fs::read_to_string(self.root.join(&rel_s)).unwrap_or_default();
-                let starts: Vec<usize> =
-                    std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
-                (text, starts)
-            });
-            let (text, starts) = (&entry.0, &entry.1);
-            let (Some(&a_line), Some(&b_line)) = (starts.get(l0 as usize), starts.get(l1 as usize)) else {
-                continue;
-            };
-            let line_a = text[a_line..].split('\n').next().unwrap_or("");
-            let line_b = text[b_line..].split('\n').next().unwrap_or("");
-            let sb = a_line + utf16_col_to_byte(line_a, c0 as usize);
-            let eb = b_line + utf16_col_to_byte(line_b, c1 as usize);
-            out.push((rel_s, sb, eb));
+    /// Runs `ask` with some files as `texts` gives them instead of as they are on disk (what a change
+    /// replaced), then gives the server the files as they are again. No other request sees those
+    /// texts: the files are held meanwhile.
+    pub(crate) fn with_texts<T>(
+        &self,
+        texts: &[(String, String)],
+        ask: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let mut fs = self.files.lock().map_err(|_| anyhow!("files lock poisoned"))?;
+        for (rel, text) in texts {
+            self.give(&mut fs, rel, text.clone())?;
         }
-        out.sort();
-        out.dedup();
-        Ok(out)
+        let out = ask();
+        for (rel, _) in texts {
+            let now = std::fs::read(self.root.join(rel)).map(|b| String::from_utf8_lossy(&b).into_owned());
+            match now {
+                Ok(t) => self.give(&mut fs, rel, t)?,
+                // Not on disk now: the server is told it is gone.
+                Err(_) => {
+                    if fs.opened.remove(rel).is_some() {
+                        let uri = file_uri(&self.root.join(rel));
+                        let _ =
+                            self.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }));
+                    }
+                }
+            }
+        }
+        out
     }
 
-    /// The answers to many requests, in order: an error is an error, after a retry of those it dropped
-    /// as the files changed.
-    fn ask(&mut self, reqs: &[(&str, Value)]) -> Result<Vec<Value>> {
+    /// The answers to many requests, in order, a part at a time: an error is an error, after a retry
+    /// of those it dropped as the files changed. Stops when `cancel` says so, and tells the server.
+    pub(crate) fn ask(&self, reqs: &[(&str, Value)], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>> {
         let mut out = vec![];
-        for part in reqs.chunks(400) {
+        for part in reqs.chunks(64) {
             let mut got: Vec<Option<Value>> = vec![None; part.len()];
             for _ in 0..20 {
                 let todo: Vec<usize> = (0..part.len()).filter(|&i| got[i].is_none()).collect();
                 if todo.is_empty() {
                     break;
                 }
-                let first = self.next_id;
-                for &i in &todo {
-                    let id = self.next_id;
-                    self.next_id += 1;
+                if cancel() {
+                    bail!("cancelled");
+                }
+                let first = self.next_id.fetch_add(todo.len() as u64, Ordering::Relaxed);
+                for (k, &i) in todo.iter().enumerate() {
                     self.send(
-                        &json!({"jsonrpc": "2.0", "id": id, "method": part[i].0, "params": part[i].1}),
+                        &json!({"jsonrpc": "2.0", "id": first + k as u64, "method": part[i].0, "params": part[i].1}),
                     )?;
                 }
-                let deadline = Instant::now() + Duration::from_secs(60);
+                let deadline = Instant::now() + Duration::from_secs(120);
                 let (lock, cv) = &*self.state;
                 let mut st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
                 let mut dropped = false;
@@ -1680,7 +1390,26 @@ impl Server {
                         if st.closed || left.is_zero() {
                             bail!("{} gave no answer", self.lang.name);
                         }
-                        st = cv.wait_timeout(st, left).map_err(|_| anyhow!("condvar poisoned"))?.0;
+                        st = cv
+                            .wait_timeout(st, left.min(Duration::from_millis(250)))
+                            .map_err(|_| anyhow!("condvar poisoned"))?
+                            .0;
+                        if !st.pending.contains_key(&id) {
+                            drop(st);
+                            if cancel() {
+                                // The server stops working on what is left of this part.
+                                for kk in k..todo.len() {
+                                    let _ = self.notify("$/cancelRequest", json!({"id": first + kk as u64}));
+                                }
+                                if let Ok(mut s) = lock.lock() {
+                                    for kk in 0..todo.len() {
+                                        s.pending.remove(&(first + kk as u64));
+                                    }
+                                }
+                                bail!("cancelled");
+                            }
+                            st = lock.lock().map_err(|_| anyhow!("state lock poisoned"))?;
+                        }
                     };
                     match msg.get("error").map(|e| e["code"].as_i64().unwrap_or(0)) {
                         None => got[i] = Some(msg.get("result").cloned().unwrap_or(Value::Null)),
@@ -1701,222 +1430,17 @@ impl Server {
         Ok(out)
     }
 
-    fn query_definitions(&mut self, queries: &[(String, usize)]) -> Result<Vec<Vec<(String, usize)>>> {
-        let mut texts = Texts::new(&self.root);
-        let reqs: Vec<(&str, Value)> = queries
-            .iter()
-            .map(|(f, b)| {
-                let (line, col) = texts.position(f, *b);
-                ("textDocument/definition", json!({"textDocument": {"uri": file_uri(&self.root.join(f))}, "position": {"line": line, "character": col}}))
-            })
-            .collect();
-        let answers = self.ask(&reqs)?;
-        Ok(answers
-            .iter()
-            .map(|a| match a {
-                Value::Array(v) => v.iter().filter_map(|l| texts.place(l)).collect(),
-                Value::Null => vec![],
-                v => texts.place(v).into_iter().collect(),
-            })
-            .collect())
+    /// Whether the server is still running.
+    pub(crate) fn alive(&self) -> bool {
+        self.child.lock().map(|mut c| matches!(c.try_wait(), Ok(None))).unwrap_or(false)
     }
 
-    fn query_tests(&mut self, project: &Project) -> Result<Vec<FoundTest>> {
-        let files = (self.lang.files)(project);
-        let reqs: Vec<(&str, Value)> = files
-            .iter()
-            .map(|f| {
-                ("experimental/runnables", json!({"textDocument": {"uri": file_uri(&self.root.join(f))}}))
-            })
-            .collect();
-        let answers = self.ask(&reqs)?;
-        let mut texts = Texts::new(&self.root);
-        let mut out = vec![];
-        for r in answers.iter().filter_map(Value::as_array).flatten() {
-            let text = |v: &Value| -> Vec<String> {
-                v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
-            };
-            let (cargo, exe) = (text(&r["args"]["cargoArgs"]), text(&r["args"]["executableArgs"]));
-            let Some((file, byte)) = r["label"]
-                .as_str()
-                .filter(|l| l.starts_with("test "))
-                .and_then(|_| texts.place(&r["location"]))
-            else {
-                continue;
-            };
-            if !exe.iter().any(|a| a == "--exact") || file.is_empty() {
-                continue;
-            }
-            let Some(package) = cargo.iter().position(|a| a == "--package").and_then(|i| cargo.get(i + 1))
-            else {
-                continue;
-            };
-            let target: Vec<String> =
-                match cargo.iter().position(|a| matches!(a.as_str(), "--lib" | "--bin" | "--test")) {
-                    Some(i) if cargo[i] == "--lib" => vec!["--lib".into()],
-                    Some(i) => cargo[i..(i + 2).min(cargo.len())].to_vec(),
-                    // An example's, a benchmark's.
-                    None => continue,
-                };
-            out.push(FoundTest { file, byte, path: exe[0].clone(), package: package.clone(), target });
-        }
-        Ok(out)
-    }
-
-    fn shutdown(&mut self) {
+    pub(crate) fn shutdown(&self) {
         let _ = self.request("shutdown", Value::Null, Duration::from_secs(2));
         let _ = self.notify("exit", Value::Null);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Runs the daemon loop (invoked by `nodewise daemon --run`).
-pub fn serve(project: &Project) -> Result<()> {
-    let sock = sock_path(project);
-    // If another daemon is already healthy on this socket, exit quietly.
-    if sock.exists() && UnixStream::connect(&sock).is_ok() {
-        return Ok(());
-    }
-    let _ = std::fs::remove_file(&sock);
-    let _ = std::fs::create_dir_all(project.state_dir());
-    let listener = UnixListener::bind(&sock).with_context(|| format!("binding {}", sock.display()))?;
-    listener.set_nonblocking(true)?;
-    let _ = std::fs::write(pid_path(project), std::process::id().to_string());
-    let _ = std::fs::remove_file(project.state_dir().join("ra.starting"));
-
-    let mut ra = match Server::start(project, &RUST) {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = std::fs::remove_file(&sock);
-            let _ = std::fs::remove_file(pid_path(project));
-            return Err(e);
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
-    };
-
-    let idle_secs: u64 =
-        std::env::var("NODEWISE_DAEMON_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-    let mut last_activity = Instant::now();
-    let stop_flag = AtomicBool::new(false);
-
-    while !stop_flag.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-                handle_client(project, &mut ra, stream, &stop_flag, &mut last_activity);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if last_activity.elapsed() >= Duration::from_secs(idle_secs) {
-                    break;
-                }
-                // Check if rust-analyzer died.
-                if let Ok(Some(_)) = ra.child.try_wait() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(_) => break,
-        }
-    }
-
-    ra.shutdown();
-    let _ = std::fs::remove_file(&sock);
-    let _ = std::fs::remove_file(pid_path(project));
-    Ok(())
-}
-
-fn handle_client(
-    project: &Project,
-    ra: &mut Server,
-    mut stream: UnixStream,
-    stop_flag: &AtomicBool,
-    last_activity: &mut Instant,
-) {
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
-        return;
-    }
-    // Work keeps it resident; a question about its state does not.
-    if !matches!(serde_json::from_str::<Req>(&line), Ok(Req::Status)) {
-        *last_activity = Instant::now();
-    }
-    let resp = match serde_json::from_str::<Req>(&line) {
-        Err(e) => Resp { ok: false, error: Some(format!("bad request: {e}")), data: Value::Null },
-        Ok(Req::Status) => Resp {
-            ok: true,
-            error: None,
-            data: json!({
-                "pid": std::process::id(),
-                "ready": ra.is_ready(),
-                "files": ra.opened.len(),
-                "idle_secs": last_activity.elapsed().as_secs(),
-                "root": project.root.to_string_lossy(),
-            }),
-        },
-        Ok(Req::Stop) => {
-            stop_flag.store(true, Ordering::Relaxed);
-            Resp { ok: true, error: None, data: json!("stopping") }
-        }
-        Ok(Req::References { file, line, col }) => {
-            match ra
-                .wait_ready(Duration::from_secs(1))
-                .and_then(|_| ra.sync_files(project))
-                .and_then(|_| ra.query_references(&file, line, col))
-            {
-                Ok(occ) => Resp { ok: true, error: None, data: json!(occ) },
-                Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
-            }
-        }
-        Ok(Req::Definitions { queries }) => {
-            match ra
-                .wait_ready(Duration::from_secs(1))
-                .and_then(|_| ra.sync_files(project))
-                .and_then(|_| ra.query_definitions(&queries))
-            {
-                Ok(v) => Resp { ok: true, error: None, data: json!(v) },
-                Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
-            }
-        }
-        Ok(Req::Tests) => match ra
-            .wait_ready(Duration::from_secs(1))
-            .and_then(|_| ra.sync_files(project))
-            .and_then(|_| ra.query_tests(project))
-        {
-            Ok(v) => Resp { ok: true, error: None, data: json!(v) },
-            Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
-        },
-        Ok(Req::BatchReferences { queries }) => {
-            match ra.wait_ready(Duration::from_secs(1)).and_then(|_| ra.sync_files(project)) {
-                Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
-                Ok(()) => {
-                    let mut all = Vec::with_capacity(queries.len());
-                    let mut err: Option<String> = None;
-                    for (file, line, col) in queries {
-                        match ra.query_references(&file, line, col) {
-                            Ok(occ) => all.push(occ),
-                            Err(e) => {
-                                err = Some(format!("{e:#}"));
-                                break;
-                            }
-                        }
-                    }
-                    match err {
-                        Some(e) => Resp { ok: false, error: Some(e), data: Value::Null },
-                        None => Resp { ok: true, error: None, data: json!(all) },
-                    }
-                }
-            }
-        }
-    };
-    if let Ok(mut out) = serde_json::to_string(&resp) {
-        out.push('\n');
-        let _ = stream.write_all(out.as_bytes());
-        let _ = stream.flush();
     }
 }

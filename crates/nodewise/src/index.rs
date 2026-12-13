@@ -188,8 +188,96 @@ pub fn open_exact(project: &Project) -> Result<Db> {
     Ok(db)
 }
 
+/// How far from the nodes a command points at it asks who uses what: who uses them, and who uses
+/// those, to `up` levels; what they use, and what that uses, to `down` levels (`ALL`: as far as it goes).
+#[derive(Clone, Copy, Debug)]
+pub struct Around {
+    pub up: usize,
+    pub down: usize,
+}
+
+impl Around {
+    pub const ALL: usize = usize::MAX;
+    /// Who uses the nodes, and what they use: one level each way.
+    pub const NEAR: Around = Around { up: 1, down: 1 };
+}
+
+/// Puts in `db.links` rust-analyzer's links around `ids` as far as `around` says, for the files as they
+/// are now, asked of the project's resident rust-analyzer about those nodes only (and level by level about
+/// their users or what they use): what answers who uses what for some nodes. The links of other nodes
+/// are then not all there: a command reads only those it asked for. The error ([`crate::lsp::refused`])
+/// when rust-analyzer does not answer.
+pub fn exact_around(project: &Project, db: &mut Db, ids: &BTreeSet<String>, around: Around) -> Result<()> {
+    if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
+        return Ok(());
+    }
+    if ids.is_empty() {
+        db.links.clear();
+        return Ok(());
+    }
+    if crate::lsp::disabled() {
+        // No resident one: one `rust-analyzer scip` run gives all the links.
+        return exact(project, db);
+    }
+    crate::lsp::require(project)?;
+    let index: HashMap<&str, usize> = db.nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect();
+    let start: BTreeSet<usize> = ids.iter().filter_map(|id| index.get(id.as_str()).copied()).collect();
+    let mut links: BTreeSet<Link> = BTreeSet::new();
+    for (levels, up) in [(around.up, true), (around.down, false)] {
+        let mut asked: BTreeSet<usize> = BTreeSet::new();
+        let mut next: BTreeSet<usize> = start.clone();
+        let mut level = 0;
+        while level < levels && !next.is_empty() {
+            let now: Vec<usize> = next.iter().copied().filter(|i| asked.insert(*i)).collect();
+            let found = if up {
+                crate::links::dependants(project, db, &now, crate::links::Texts::Disk)?
+            } else {
+                crate::links::dependencies(project, db, &now, crate::links::Texts::Disk)?
+            };
+            next = found
+                .iter()
+                .filter_map(|l| index.get(if up { l.from.as_str() } else { l.to.as_str() }).copied())
+                .filter(|i| !asked.contains(i))
+                .collect();
+            links.extend(found);
+            level += 1;
+        }
+    }
+    db.links = links.into_iter().collect();
+    Ok(())
+}
+
+/// A node and the methods it overrides, up the chain: who uses those may reach it.
+pub fn with_bases(db: &Db, n: &Node) -> Vec<String> {
+    let mut out = vec![n.id.clone()];
+    let mut cur = n;
+    for _ in 0..32 {
+        let Some(b) = db.overridden(cur) else { break };
+        out.push(b.id.clone());
+        cur = b;
+    }
+    out
+}
+
+/// `db` when its links are all rust-analyzer's (or the TypeScript server's), else a copy with
+/// rust-analyzer's links around `ids` ([`exact_around`]).
+pub fn around<'a>(
+    project: &Project,
+    db: &'a Db,
+    ids: &[String],
+    a: Around,
+) -> Result<std::borrow::Cow<'a, Db>> {
+    if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
+        return Ok(std::borrow::Cow::Borrowed(db));
+    }
+    let mut d = db.clone();
+    exact_around(project, &mut d, &ids.iter().cloned().collect(), a)?;
+    Ok(std::borrow::Cow::Owned(d))
+}
+
 /// Brings the index's links up to rust-analyzer's answer for every file as it is now, from the project's
-/// resident rust-analyzer, which follows the changed files: waited for while it loads, and never a second
+/// resident rust-analyzer: who uses every node, so only for what needs all of them (`nodewise unused`);
+/// a command about some nodes asks about those ([`exact_around`]). From the resident rust-analyzer, which follows the changed files: waited for while it loads, and never a second
 /// rust-analyzer beside it (`rust-analyzer scip` only when the resident one is turned off). The error
 /// ([`crate::lsp::refused`]) when rust-analyzer does not answer: the links are then never taken from names.
 pub fn exact(project: &Project, db: &mut Db) -> Result<()> {
@@ -216,7 +304,7 @@ pub fn exact(project: &Project, db: &mut Db) -> Result<()> {
         db.scip_links.clear();
         db.scip_stale = db.files.iter().map(|f| f.path.clone()).collect();
     }
-    crate::lsp::refresh_stale_links(project, db)
+    crate::links::refresh_stale_links(project, db)
 }
 
 /// Runs `rust-analyzer scip` now and takes its links into `db` (kept where a background run keeps
@@ -782,7 +870,7 @@ pub fn symbol_occurrences_at(
     what: &str,
 ) -> Result<Vec<(String, usize, usize)>> {
     crate::lsp::require(project)?;
-    let occ = crate::lsp::references(project, file, line, col)
+    let occ = crate::lsp::references_at(project, file, line, col)
         .map_err(|e| crate::lsp::refused(&format!("{e:#}")))?;
     if occ.is_empty() {
         anyhow::bail!("rust-analyzer has no symbol at {what}'s name ({file}:{line})");

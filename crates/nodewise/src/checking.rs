@@ -45,6 +45,98 @@ pub fn check_after_change(project: &Project, db: &Db) -> Result<(check::Scope, V
     check_inner(project, db, &[], false, false, false)
 }
 
+/// The Rust files as at the last check (path -> hash), and the nodes a change since reached that it did
+/// not check (`.nodewise/checks-seen.json`).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Seen {
+    hashes: BTreeMap<String, String>,
+    owed: BTreeSet<String>,
+}
+
+fn load_seen(project: &Project) -> Seen {
+    std::fs::read(project.state_dir().join("checks-seen.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_seen(project: &Project, seen: &Seen) -> Result<()> {
+    std::fs::create_dir_all(project.state_dir())?;
+    std::fs::write(project.state_dir().join("checks-seen.json"), serde_json::to_vec(seen)?)?;
+    Ok(())
+}
+
+/// Whether a node is checked: it has a contract, or overrides a method that has one (it inherits it).
+fn contracted(db: &Db, n: &nodewise_core::db::Node) -> bool {
+    let mut cur = n;
+    for _ in 0..33 {
+        if cur.contract.is_some() {
+            return true;
+        }
+        let Some(b) = db.overridden(cur) else { return false };
+        cur = b;
+    }
+    false
+}
+
+/// `db` with rust-analyzer's links a check needs: who calls, as far as it goes, each node whose contract
+/// changed (its checked callers run again), and what each node that may be checked runs, as far as it goes
+/// (a narrow check reruns a node when that changed).
+fn with_check_links<'a>(
+    project: &Project,
+    db: &'a Db,
+    records: &check::Records,
+    asked: &[String],
+    all: bool,
+) -> Result<std::borrow::Cow<'a, Db>> {
+    use crate::index::Around;
+    if db.js || (db.scip_ran && db.scip_stale.is_empty()) {
+        return Ok(std::borrow::Cow::Borrowed(db));
+    }
+    let candidates: Vec<&nodewise_core::db::Node> = if asked.is_empty() || all {
+        db.nodes.iter().filter(|n| contracted(db, n)).collect()
+    } else {
+        asked.iter().filter_map(|a| db.resolve(a).ok()).collect()
+    };
+    if crate::lsp::disabled() && !candidates.is_empty() {
+        let mut d = db.clone();
+        crate::index::exact(project, &mut d)?;
+        return Ok(std::borrow::Cow::Owned(d));
+    }
+    let changed: Vec<String> = candidates
+        .iter()
+        .filter(|n| {
+            let fp = n.contract.as_ref().map(|c| c.fingerprint.as_str()).unwrap_or("");
+            records.get(&n.id).is_none_or(|r| r.contract != fp)
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    // (Asked about nothing: no link.)
+    let around = |ids: &[String], a: Around| -> Result<Db> {
+        let mut d = db.clone();
+        d.links.clear();
+        crate::index::exact_around(project, &mut d, &ids.iter().cloned().collect(), a)?;
+        Ok(d)
+    };
+    let up = around(&changed, Around { up: Around::ALL, down: 0 })?;
+    // A node with UI examples: its pictures are of the components it reaches.
+    let ui: Vec<String> = candidates
+        .iter()
+        .filter(|n| {
+            n.contract
+                .as_ref()
+                .and_then(|c| nodewise_contract::parse_contract(&c.text).ok())
+                .is_some_and(|c| !c.ui.is_empty() || c.size.is_some())
+        })
+        .map(|n| n.id.clone())
+        .collect();
+    let down = around(&ui, Around { up: 0, down: Around::ALL })?;
+    let mut d = db.clone();
+    let links: BTreeSet<nodewise_core::db::Link> = up.links.iter().chain(&down.links).cloned().collect();
+    d.links = links.into_iter().collect();
+    Ok(std::borrow::Cow::Owned(d))
+}
+
 /// Whether a node's last results stand for this run: its key is the same, and they passed (a failure
 /// is never taken from the record: the check runs until it passes).
 fn reusable(r: &check::Record, key: &str) -> bool {
@@ -231,22 +323,50 @@ fn check_inner(
     fresh: bool,
 ) -> Result<(check::Scope, Vec<CheckResult>)> {
     crate::warm::yield_to_change(project);
-    // Who calls what (the scope, and what each result depends on) from rust-analyzer's links for the
-    // files as they are: the check is refused without them.
-    let current: Db;
-    let db = if !db.js && (!db.scip_ran || !db.scip_stale.is_empty()) {
-        let mut d = db.clone();
-        crate::index::exact(project, &mut d)?;
-        current = d;
-        &current
-    } else {
-        db
-    };
     let _lock = CheckLock::take(project);
     let mut records = check::load_records(project);
-    let keys = Keys::new(project, db);
+    // Who calls what (the scope, and what each result depends on) from rust-analyzer for the files as
+    // they are, asked about the nodes checked: the check is refused without its answer.
+    let current = with_check_links(project, db, &records, nodes, all)?;
+    let db = current.as_ref();
+    // What changed since the last check, and who uses it, as far as it goes: the nodes it reaches run
+    // again. (Links that are all known, a JavaScript project's, say it themselves.)
+    let mut seen = load_seen(project);
+    let asks = !db.js && !crate::lsp::disabled();
+    let keys = if !asks {
+        Keys::new(project, db)
+    } else if all {
+        Keys::since(
+            project,
+            db,
+            crate::own_tests::Since { nodes: Some(BTreeSet::new()), names: BTreeSet::new() },
+        )
+    } else {
+        let was = crate::journal::originals();
+        let mut since = crate::own_tests::since(project, db, &seen.hashes, &was, &|start| {
+            crate::links::users_up(project, db, start)
+        })?;
+        if let Some(n) = since.nodes.as_mut() {
+            n.extend(seen.owed.iter().cloned());
+        }
+        Keys::since(project, db, since)
+    };
     let mut scope = check::scope(db, &records, nodes, all, &|id| keys.reach(id))?;
+    if asks {
+        // The snapshot moves on; what a change reached and this check left out stays owed.
+        let checked: BTreeSet<&String> = scope.nodes.iter().collect();
+        seen.owed = db
+            .nodes
+            .iter()
+            .filter(|n| contracted(db, n) && !checked.contains(&n.id) && keys.touched(&n.id))
+            .map(|n| n.id.clone())
+            .collect();
+        seen.hashes = db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+    }
+    // (Kept once the results are: a check that stops keeps what it owes.)
+    let keep_seen = || if asks { save_seen(project, &seen) } else { Ok(()) };
     if scope.nodes.is_empty() {
+        keep_seen()?;
         return Ok((scope, vec![]));
     }
     let t0 = std::time::Instant::now();
@@ -268,6 +388,7 @@ fn check_inner(
         }
     }
     if to_run.is_empty() {
+        keep_seen()?;
         one_timing_each(&mut results);
         return Ok((scope, results));
     }
@@ -314,7 +435,7 @@ fn check_inner(
                     fingerprint: n.fingerprint.clone(),
                     contract: n.contract.as_ref().map(|c| c.fingerprint.clone()).unwrap_or_default(),
                     key: reuse[id].clone(),
-                    reach: keys.reach(id),
+                    reach: keys.kept_reach(id),
                     // An approval happened in this run; reused later, the picture is the approved one.
                     results: results
                         .iter()
@@ -334,6 +455,7 @@ fn check_inner(
     // Records of nodes that are gone (renamed, removed) go too.
     records.retain(|id, _| db.node(id).is_some());
     check::save_records(project, &records)?;
+    keep_seen()?;
     one_timing_each(&mut results);
     let count = |st: Status| results.iter().filter(|r| r.status == st).count();
     log::record(
@@ -417,6 +539,9 @@ pub struct Keys<'a> {
     reach: RefCell<BTreeMap<String, String>>,
     /// Every node by its last name (`new` for `Modes.new`), for the names a contract uses.
     names: OnceCell<BTreeMap<String, Vec<String>>>,
+    /// What changed since the last check may reach (rust-analyzer's answer); None: what a node reaches
+    /// is all in `db`'s links.
+    since: Option<crate::own_tests::Since>,
 }
 
 impl<'a> Keys<'a> {
@@ -429,7 +554,33 @@ impl<'a> Keys<'a> {
             crates: Default::default(),
             reach: Default::default(),
             names: OnceCell::new(),
+            since: None,
         }
+    }
+
+    /// Keys where what a node reaches is not in `db`'s links: a node runs again when a change since the
+    /// last check reaches it.
+    pub fn since(project: &'a Project, db: &'a Db, since: crate::own_tests::Since) -> Self {
+        Keys { since: Some(since), ..Keys::new(project, db) }
+    }
+
+    /// Whether a change since the last check reaches the node (with [`Keys::since`]): it uses what
+    /// changed, or its contract writes the name of an item that changed.
+    pub fn touched(&self, id: &str) -> bool {
+        let Some(s) = &self.since else { return false };
+        s.nodes.as_ref().is_none_or(|n| n.contains(id))
+            || self
+                .db
+                .node(id)
+                .and_then(|n| n.contract.as_ref())
+                .is_some_and(|c| contract_words(&c.text).iter().any(|w| s.names.contains(w)))
+    }
+
+    /// What a node's results depend on beyond the code: as [`Keys::reach`] gives it, with what a change
+    /// since the last check reaches left out; it is what a record keeps.
+    pub fn kept_reach(&self, id: &str) -> String {
+        let k = self.reach(id);
+        k.strip_suffix(" changed").map(str::to_string).unwrap_or(k)
     }
 
     /// What a node runs: its code and contract, those of everything it calls (helpers without a
@@ -439,7 +590,8 @@ impl<'a> Keys<'a> {
         if let Some(k) = self.reach.borrow().get(id) {
             return k.clone();
         }
-        let seen = reached(self.db, id);
+        // (With what changed since the last check, the node's own key; what reaches it is asked.)
+        let seen = if self.since.is_some() { BTreeSet::from([id.to_string()]) } else { reached(self.db, id) };
         let mut h = blake3::Hasher::new();
         h.update(self.env.as_bytes());
         let mut files = BTreeSet::new();
@@ -477,7 +629,10 @@ impl<'a> Keys<'a> {
                 }
             }
         }
-        let k = h.finalize().to_hex().to_string();
+        let mut k = h.finalize().to_hex().to_string();
+        if self.touched(id) {
+            k.push_str(" changed");
+        }
         self.reach.borrow_mut().insert(id.to_string(), k.clone());
         k
     }
@@ -888,5 +1043,66 @@ impl T {
             let scope = check::scope(&db, &records, &[], false, &|i| keys.reach(i)).unwrap();
             assert_eq!(scope.nodes.contains(&id), reruns, "{name}");
         }
+    }
+
+    /// With what changed since the last check (the files' hashes then) and who uses it, as far as it
+    /// goes (here by the index's name links, rust-analyzer in use): whether each node runs again.
+    fn since_scope(name: &str, file: &str, change: impl Fn(&str) -> String, ids: &[&str]) -> Vec<bool> {
+        let p = fixture(name);
+        let lib = p.root.join("crates/a/src/lib.rs");
+        let src = std::fs::read_to_string(&lib).unwrap();
+        let src = src
+            .replace("pub mod other;", "pub mod other;\npub mod third;")
+            .replace("write!(out, \"{s}!\")", "write!(out, \"{s}{}\", other::tail())");
+        std::fs::write(&lib, src).unwrap();
+        std::fs::write(
+            p.root.join("crates/a/src/other.rs"),
+            "//! Another file.\n\npub fn tail() -> &'static str {\n    \"!\"\n}\n",
+        )
+        .unwrap();
+        std::fs::write(p.root.join("crates/a/src/third.rs"), "pub fn unrelated() -> u8 {\n    1\n}\n")
+            .unwrap();
+        let db = index(&p);
+        let nothing = crate::own_tests::Since { nodes: Some(BTreeSet::new()), names: BTreeSet::new() };
+        let keys = Keys::since(&p, &db, nothing);
+        let mut records = checked(&p, &db);
+        for (id, r) in records.iter_mut() {
+            r.reach = keys.kept_reach(id);
+        }
+        let hashes: BTreeMap<String, String> =
+            db.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+        let path = p.root.join(file);
+        // As a change writes it: its text before is known.
+        let was = std::fs::read(&path).unwrap();
+        std::fs::write(&path, change(&String::from_utf8_lossy(&was))).unwrap();
+        let was = BTreeMap::from([(path.clone(), Some(was))]);
+        let db = index(&p);
+        let up = |start: &[usize]| -> anyhow::Result<(BTreeSet<usize>, BTreeSet<String>)> {
+            let mut seen = BTreeSet::new();
+            let mut todo = start.to_vec();
+            while let Some(i) = todo.pop() {
+                if seen.insert(i) {
+                    for l in db.callers(&db.nodes[i].id) {
+                        todo.extend(db.nodes.iter().position(|n| n.id == l.from));
+                    }
+                }
+            }
+            Ok((seen, BTreeSet::new()))
+        };
+        let since = crate::own_tests::since(&p, &db, &hashes, &was, &up).unwrap();
+        let keys = Keys::since(&p, &db, since);
+        let scope = check::scope(&db, &records, &[], false, &|i| keys.reach(i)).unwrap();
+        ids.iter().map(|i| scope.nodes.contains(&db.resolve(i).unwrap().id)).collect()
+    }
+
+    #[test]
+    fn a_change_reruns_the_checked_nodes_that_use_it_and_only_those() {
+        let ids = ["shout", "up", "T.get"];
+        let tail = since_scope("since-tail", "crates/a/src/other.rs", |s| s.replace("\"!\"", "\"!!\""), &ids);
+        assert_eq!(tail, [true, false, false], "shout uses bang, which uses tail");
+        let apart = since_scope("since-apart", "crates/a/src/third.rs", |s| s.replace('1', "2"), &ids);
+        assert_eq!(apart, [false, false, false], "nothing uses unrelated");
+        let same = since_scope("since-same", "crates/a/src/third.rs", |s| s.to_string(), &ids);
+        assert_eq!(same, [false, false, false]);
     }
 }

@@ -38,10 +38,12 @@ use nodewise_core::db;
 mod index;
 mod js;
 use nodewise_core::log;
+mod links;
 mod lsp;
 mod middleware;
 mod query;
 mod record;
+mod resident;
 use nodewise_core::rust;
 mod semantic;
 mod sessions_cmd;
@@ -330,6 +332,10 @@ enum Command {
     /// nodewise's reads as tools for an agent's client (the Model Context Protocol, on stdin and stdout):
     /// `nodewise_context`, `nodewise_map`, `nodewise_find`, `nodewise_show`, `nodewise_callers`.
     Mcp,
+    /// Every node's links as rust-analyzer gives them asked node by node: who uses each (`references`)
+    /// and what each uses (definitions), apart, as JSON. For comparing with the full map.
+    #[command(hide = true)]
+    RaLinks,
     /// Dead code: the nodes nothing reaches from the entry points, public ones too (those with no
     /// caller, then those used only by such code).
     Unused,
@@ -1131,7 +1137,13 @@ fn run(cli: Cli) -> Result<()> {
         Command::Show { nodes, body, r#match, lines, full, no_body } => {
             let _ = no_body;
             let p = project(&cli)?;
-            let db = index::open_exact(&p)?;
+            let db = index::open(&p)?;
+            // Who uses each node shown and what it uses, asked about those nodes.
+            let ids: Vec<String> = nodes
+                .iter()
+                .filter_map(|raw| db.resolve(showing::split_node_range(raw).0).ok().map(|n| n.id.clone()))
+                .collect();
+            let db = index::around(&p, &db, &ids, index::Around::NEAR)?;
             let parsed_lines = lines.as_deref().and_then(showing::parse_lines_range);
             for (idx, raw) in nodes.iter().enumerate() {
                 if idx > 0 && !cli.json {
@@ -1238,7 +1250,12 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Callers { node, all, lines } => {
             let p = project(&cli)?;
-            let db = index::open_exact(&p)?;
+            let db = index::open(&p)?;
+            // Who uses it (and, with --all, who uses those, level by level), and who uses the methods it
+            // overrides.
+            let ids = db.resolve(node).map(|n| index::with_bases(&db, n)).unwrap_or_default();
+            let up = if *all { index::Around::ALL } else { 1 };
+            let db = index::around(&p, &db, &ids, index::Around { up, down: 0 })?;
             if db.resolve(node).is_err()
                 && let Some((ty, m, _)) = showing::resolve_member(&db, node)
             {
@@ -1304,7 +1321,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Callees { node } => {
             let p = project(&cli)?;
-            let db = index::open_exact(&p)?;
+            let db = index::open(&p)?;
+            let ids = db.resolve(node).map(|n| vec![n.id.clone()]).unwrap_or_default();
+            let db = index::around(&p, &db, &ids, index::Around { up: 0, down: 1 })?;
             let n = db.resolve(node)?;
             let ls = db.callees(&n.id);
             if cli.json {
@@ -1656,6 +1675,19 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Help { topic } => print!("{}", help::text(topic.as_deref())?),
         Command::Mcp => mcp::serve()?,
+        Command::RaLinks => {
+            let p = project(&cli)?;
+            let db = index::open(&p)?;
+            lsp::require(&p)?;
+            let all: Vec<usize> = (0..db.nodes.len()).collect();
+            let mut dependants = std::collections::BTreeSet::new();
+            let mut dependencies = std::collections::BTreeSet::new();
+            for part in all.chunks(200) {
+                dependants.extend(links::dependants(&p, &db, part, links::Texts::Disk)?);
+                dependencies.extend(links::dependencies(&p, &db, part, links::Texts::Disk)?);
+            }
+            print_json(&serde_json::json!({"dependants": dependants, "dependencies": dependencies}))?;
+        }
         Command::Unused => {
             let p = project(&cli)?;
             let db = index::open_exact(&p)?;
@@ -1666,8 +1698,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Only { nodes } => {
             let p = project(&cli)?;
-            let db = index::open_exact(&p)?;
-            print!("{}", timing::part("only", || query::only_text(&p.root, &db, nodes))?);
+            let db = index::open(&p)?;
+            print!("{}", timing::part("only", || query::only_text(&p, &db, nodes))?);
         }
         Command::Map { budget } => {
             let p = project(&cli)?;
@@ -1676,8 +1708,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Context { terms, budget, full } => {
             let p = project(&cli)?;
-            let db = index::open_exact(&p)?;
-            print!("{}", timing::part("context", || query::context(&p, &db, terms, *budget, *full)));
+            let db = index::open(&p)?;
+            print!("{}", timing::part("context", || query::context(&p, &db, terms, *budget, *full))?);
         }
         Command::Run { script, code, all, bin } => {
             // A change never waits behind nodewise's own background work (warm-up checks, the index).
@@ -1723,9 +1755,12 @@ fn run(cli: Cli) -> Result<()> {
             Some(l) => println!("{l}"),
             None => println!("{}", warm::status(&project(&cli)?)),
         },
+        Command::Daemon { status: true, .. } if cli.json => {
+            print_json(&lsp::status_json(&project(&cli)?))?;
+        }
         Command::Daemon { status: true, .. } => println!("{}", lsp::status(&project(&cli)?)),
         Command::Daemon { stop: true, .. } => println!("{}", lsp::stop(&project(&cli)?)),
-        Command::Daemon { run: true, .. } => lsp::serve(&Project::find(cli.project.as_deref())?)?,
+        Command::Daemon { run: true, .. } => resident::serve(&Project::find(cli.project.as_deref())?)?,
         Command::Daemon { .. } => {
             let p = project(&cli)?;
             // Asked: also for a project in a temporary folder.
