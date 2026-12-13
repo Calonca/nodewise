@@ -324,20 +324,21 @@ pub fn leading_comments(body: &str) -> (&str, &str) {
     (body[..at].trim_end(), body[at..].trim_start())
 }
 
-/// A block (`{ ... }`) with `comments` put first inside it, at the depth of its statements.
-pub fn comments_into_block(comments: &str, block: &str) -> String {
+/// A block (`{ ... }`) with `comments` put first inside it, at the depth of its statements (`unit`
+/// in when it has none).
+pub fn comments_into_block(comments: &str, block: &str, unit: &str) -> String {
     let after = block[1..].trim_start_matches([' ', '\t']);
     let after = match after.strip_prefix('\n') {
         Some(a) => a.to_string(),
         // `{ return 1; }` on one line: its statements on their own line.
         None => {
             let inner = after.trim_end().strip_suffix('}').unwrap_or(after).trim_end();
-            if inner.is_empty() { "}".to_string() } else { format!("  {inner}\n}}") }
+            if inner.is_empty() { "}".to_string() } else { format!("{unit}{inner}\n}}") }
         }
     };
     let first = after.lines().next().unwrap_or("");
     let ind = if first.trim_start().starts_with('}') {
-        "  ".to_string()
+        unit.to_string()
     } else {
         first[..first.len() - first.trim_start().len()].to_string()
     };

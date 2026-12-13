@@ -324,6 +324,8 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
     let src = read(project, &n.file)?;
     let body = body.trim();
     let js = n.file.ends_with(".js") || n.file.ends_with(".mjs");
+    // Comments to put above the item (given before a whole Rust fn).
+    let mut above: Option<String> = None;
     let class = if js && matches!(n.kind, Kind::Type | Kind::Component) {
         crate::ecma::class_body_set(&src, n, body)?
     } else {
@@ -350,12 +352,19 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
         let head = crate::work::head_start(&src, n);
         (head, n.span.end_byte, body.to_string())
     } else {
-        // Comments before a JavaScript block or whole function go first inside its block.
-        let (comments, rest) = if js { crate::ecma::leading_comments(body) } else { ("", body) };
-        let whole = if js { crate::ecma::whole_js_body(rest, n)? } else { whole_fn_body(body, n)? };
+        // Comments the text begins with: before a block they go first inside it, and before a
+        // whole JavaScript function too; before a whole Rust fn, above it.
+        let (comments, rest) = crate::ecma::leading_comments(body);
+        let whole = if js { crate::ecma::whole_js_body(rest, n)? } else { whole_fn_body(rest, n)? };
+        let unit = if js { "  " } else { "    " };
+        if !js && whole.is_some() && !comments.is_empty() {
+            above = Some(comments.to_string());
+        }
         let block = whole.as_deref().or(Some(rest).filter(|r| r.starts_with('{')));
         let moved = match block {
-            Some(b) if !comments.is_empty() => Some(crate::ecma::comments_into_block(comments, b)),
+            Some(b) if above.is_none() && !comments.is_empty() => {
+                Some(crate::ecma::comments_into_block(comments, b, unit))
+            }
             _ => None,
         };
         let body = moved.as_deref().or(whole.as_deref()).unwrap_or(body);
@@ -379,6 +388,11 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
     }
     let mut new = src.clone();
     new.replace_range(start..end, &text);
+    // Above the item: before the body, so its place stays.
+    if let Some(c) = above {
+        let (s, e, t) = comments_above(&src, n, &c);
+        new.replace_range(s..e, &t);
+    }
     write_checked(project, &n.file, &new, "the body", start)?;
     Ok(Change {
         op: "body_set".into(),
@@ -386,6 +400,31 @@ pub fn body_set(project: &Project, db: &Db, node: &str, body: &str) -> Result<Ch
         files: vec![n.file.clone()],
         note: format!("body replaced. `nodewise check {}` runs its checks", n.name),
     })
+}
+
+/// The lines above a Rust item (from its contract to its own line) with `comments` put in: a doc
+/// (`///`, `/**`) in place of the item's doc, the others before its attributes; a line it has
+/// already is not put in again.
+fn comments_above(src: &str, n: &Node, comments: &str) -> (usize, usize, String) {
+    let item = line_start(src, crate::work::head_start(src, n));
+    let top = with_head(src, item);
+    let indent = indent_of(src, item);
+    let is_doc = |l: &str| {
+        let t = l.trim_start();
+        t.starts_with("///") || t.starts_with("/**")
+    };
+    let doc_given = comments.lines().any(is_doc);
+    let mut kept: Vec<String> =
+        src[top..item].lines().filter(|l| !(doc_given && is_doc(l))).map(str::to_string).collect();
+    let have: BTreeSet<String> = kept.iter().map(|l| l.trim().to_string()).collect();
+    let add: Vec<String> = comments
+        .lines()
+        .filter(|l| !have.contains(l.trim()))
+        .map(|l| if l.trim().is_empty() { String::new() } else { format!("{indent}{}", l.trim_end()) })
+        .collect();
+    let at = kept.iter().position(|l| l.trim_start().starts_with("#[")).unwrap_or(kept.len());
+    kept.splice(at..at, add);
+    (top, item, kept.iter().map(|l| format!("{l}\n")).collect())
 }
 
 // contract matches_loose
@@ -3036,6 +3075,68 @@ mod tests {
             crate::journal::commit();
             assert_eq!(read("crates/a/src/fresh.rs"), code);
         }
+    }
+
+    /// Comments a Rust body or whole fn is given with stay: before its braces they go first inside
+    /// them (no second pair of braces); before a whole fn they go above it, once, a doc in place of
+    /// its doc; a fn is never put inside itself.
+    #[test]
+    fn body_set_keeps_the_comments_a_rust_body_or_fn_is_given_with() {
+        let _one = crate::journal::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (root, p) = rust_fixture("body-set-rust-comments");
+        let read = || std::fs::read_to_string(root.join("crates/a/src/shapes.rs")).unwrap();
+        let inc = |c: &str| format!("/// Adds one.\npub fn inc(x: i32) -> i32 {{\n{c}    x + 2\n}}\n");
+        let cases = [
+            ("a::shapes::inc", "// Keep.\n{\n    x + 2\n}", inc("    // Keep.\n"), None),
+            ("a::shapes::inc", "/* Keep. */\n{\n    x + 2\n}", inc("    /* Keep. */\n"), None),
+            ("a::shapes::inc", "// Keep.\n{ x + 2 }", inc("    // Keep.\n"), None),
+            (
+                "a::shapes::inc",
+                "// Keep.\npub fn inc(x: i32) -> i32 {\n    x + 2\n}",
+                "/// Adds one.\n// Keep.\npub fn inc(x: i32) -> i32 {\n    x + 2\n}\n".to_string(),
+                None,
+            ),
+            (
+                "a::shapes::inc",
+                "/* Keep. */\npub fn inc(x: i32) -> i32 {\n    x + 2\n}",
+                "/// Adds one.\n/* Keep. */\npub fn inc(x: i32) -> i32 {\n    x + 2\n}\n".to_string(),
+                None,
+            ),
+            (
+                "a::shapes::inc",
+                "/// Adds two.\npub fn inc(x: i32) -> i32 {\n    x + 2\n}",
+                "\n/// Adds two.\npub fn inc(x: i32) -> i32 {\n    x + 2\n}\n".to_string(),
+                Some("Adds one"),
+            ),
+            (
+                "a::shapes::Point.new",
+                "// Keep.\n{\n    Point { x: x + 1 }\n}",
+                "    /// Makes one.\n    pub fn new(x: i32) -> Self {\n        // Keep.\n        Point { x: x + 1 }\n    }\n"
+                    .to_string(),
+                None,
+            ),
+            (
+                "a::shapes::Point.new",
+                "/// Makes two.\npub fn new(x: i32) -> Self {\n    Point { x: x + 2 }\n}",
+                "    /// Makes two.\n    pub fn new(x: i32) -> Self {\n        Point { x: x + 2 }\n    }\n".to_string(),
+                Some("Makes one"),
+            ),
+        ];
+        for (node, code, want, gone) in cases {
+            std::fs::write(root.join("crates/a/src/shapes.rs"), SHAPES).unwrap();
+            let db = index::open(&p).unwrap();
+            body_set(&p, &db, node, code).unwrap_or_else(|e| panic!("{node} `{code}`: {e:#}"));
+            assert!(read().contains(&want), "{node} `{code}`:\n{}", read());
+            assert!(gone.is_none_or(|g| !read().contains(g)), "{node} `{code}`:\n{}", read());
+        }
+        // Given twice, a comment above the fn is there once.
+        std::fs::write(root.join("crates/a/src/shapes.rs"), SHAPES).unwrap();
+        for _ in 0..2 {
+            let db = index::open(&p).unwrap();
+            body_set(&p, &db, "a::shapes::inc", "// Keep.\npub fn inc(x: i32) -> i32 {\n    x + 2\n}")
+                .unwrap();
+        }
+        assert_eq!(read().matches("// Keep.").count(), 1, "{}", read());
     }
 }
 
