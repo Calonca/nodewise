@@ -206,6 +206,29 @@ pub fn serve(project: &Project) -> Result<()> {
         std::env::var("NODEWISE_DAEMON_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
 
     std::thread::scope(|s| {
+        // Looked at beside the clients: one that fills the memory does so while it answers.
+        s.spawn(|| {
+            while !sh.stop.load(Ordering::Relaxed) && ra.alive() {
+                if let Some(why) = crate::memory::must_stop(crate::lsp::tree_rss_kb(ra.pid()) / 1024) {
+                    crate::memory::stopped(project, &why);
+                    ra.kill();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        // The names its first question needs take the longest (a minute on a large workspace): read ahead for
+        // the file last edited, the likeliest to be asked about.
+        s.spawn(|| {
+            let stop = || sh.stop.load(Ordering::Relaxed);
+            if ra.wait_ready(crate::lsp::ready_limit(), &stop).is_ok()
+                && let Some(f) = last_edited(project)
+            {
+                sh.busy.fetch_add(1, Ordering::Relaxed);
+                let _ = errors(&ra, &[f], &stop);
+                sh.busy.fetch_sub(1, Ordering::Relaxed);
+            }
+        });
         while !sh.stop.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
@@ -232,6 +255,15 @@ pub fn serve(project: &Project) -> Result<()> {
     });
     let _ = std::fs::remove_file(crate::lsp::pid_path(project));
     Ok(())
+}
+
+/// The project's Rust file written last.
+fn last_edited(project: &Project) -> Option<String> {
+    crate::lsp::rust_files(project)
+        .into_iter()
+        .filter_map(|f| Some((std::fs::metadata(project.root.join(&f)).ok()?.modified().ok()?, f)))
+        .max()
+        .map(|(_, f)| f)
 }
 
 fn handle(project: &Project, ra: &Server, sh: &Shared, mut stream: UnixStream) {
@@ -274,7 +306,15 @@ fn handle(project: &Project, ra: &Server, sh: &Shared, mut stream: UnixStream) {
             }
             match r {
                 Ok(v) => Resp { ok: true, error: None, data: v },
-                Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
+                Err(e) => {
+                    // Stopped for memory while it answered: that is why.
+                    let why = crate::memory::resting(project).filter(|_| !ra.alive());
+                    Resp {
+                        ok: false,
+                        error: Some(why.unwrap_or_else(|| format!("{e:#}"))),
+                        data: Value::Null,
+                    }
+                }
             }
         }
     };

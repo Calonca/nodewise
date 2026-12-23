@@ -41,6 +41,7 @@ mod js;
 use nodewise_core::log;
 mod links;
 mod lsp;
+mod memory;
 mod middleware;
 mod query;
 mod record;
@@ -1773,6 +1774,7 @@ fn run(cli: Cli) -> Result<()> {
             let p = project(&cli)?;
             // Asked: also for a project in a temporary folder.
             unsafe { std::env::set_var("NODEWISE_DAEMON", "1") };
+            memory::forget(&p);
             lsp::ensure_running(&p);
             println!("{}", lsp::status(&p));
         }

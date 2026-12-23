@@ -80,6 +80,7 @@ pub fn ensure_running(project: &Project) {
         || nodewise_core::db::read_only()
         || crate::index::change_running(project)
         || is_running(project)
+        || crate::memory::resting(project).is_some()
     {
         return;
     }
@@ -168,6 +169,10 @@ pub fn require(project: &Project) -> Result<()> {
         return Ok(());
     }
     startable(project).map_err(|why| refused(&why))?;
+    let resting = || crate::memory::resting(project).filter(|_| !is_running(project));
+    if let Some(why) = resting() {
+        return Err(refused(&why));
+    }
     let until = Instant::now() + ready_limit();
     let starting = project.state_dir().join("ra.starting");
     let started = Instant::now();
@@ -175,6 +180,10 @@ pub fn require(project: &Project) -> Result<()> {
     loop {
         if is_ready(project) {
             return Ok(());
+        }
+        // Stopped for memory while this waited for it.
+        if let Some(why) = resting() {
+            return Err(refused(&why));
         }
         let starts = std::fs::metadata(&starting)
             .and_then(|m| m.modified())
@@ -258,7 +267,7 @@ pub fn residents() -> Vec<Value> {
 }
 
 /// The resident memory of a process and all it started, in kB.
-fn tree_rss_kb(pid: u32) -> u64 {
+pub(crate) fn tree_rss_kb(pid: u32) -> u64 {
     let rss = std::fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
         .and_then(|s| {
@@ -1492,6 +1501,18 @@ impl Server {
             }
         }
         Ok(out)
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.lock().map(|c| c.id()).unwrap_or(0)
+    }
+
+    /// Ends it at once, with what it started asked nothing more.
+    pub(crate) fn kill(&self) {
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 
     /// Whether the server is still running.

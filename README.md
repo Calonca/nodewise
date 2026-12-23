@@ -51,8 +51,10 @@ those a change may make stale. Only `nodewise unused`, which needs who uses ever
 all of them. It is told of every changed
 file and never starts a second one. While it loads, a command waits and says every 15 s how far it is; a
 command given up (or `nodewise daemon --stop`) stops what it asked. `nodewise daemon --status` says what
-was asked so far. Its settings cost no answer: no warming of its caches at start, no `cargo check` on save;
-build scripts and procedural macros stay on. With `NODEWISE_NO_DAEMON=1`
+was asked so far. Its settings cost no answer: at start it reads ahead only what the file edited last needs, no `cargo check` on save;
+build scripts and procedural macros stay on. It may use half the machine's memory, or
+what `NODEWISE_RA_MEMORY` says (`12G`): over that, or when the machine has almost none left, nodewise stops it,
+says so, and does not start it again for ten minutes (`nodewise daemon` does at once). With `NODEWISE_NO_DAEMON=1`
 none stays loaded: the index's links then come from one `rust-analyzer scip` run, and what needs the
 loaded one (the tests a change reaches, renames) is refused.
 
