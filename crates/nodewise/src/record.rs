@@ -543,10 +543,10 @@ fn exact_links(
             continue;
         }
         let was = was.as_deref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
-        old.nodes.retain(|n| n.file != rel);
+        std::sync::Arc::make_mut(&mut old.nodes).retain(|n| n.file != rel);
         if let Some(info) = db.files.iter().find(|f| f.path == rel) {
             let read = nodewise_core::rust::read_file(&was, &rel, &info.krate, &info.module, &p.rules);
-            old.nodes.extend(read.nodes);
+            std::sync::Arc::make_mut(&mut old.nodes).extend(read.nodes);
         }
         old_texts.push((rel, was));
     }
@@ -664,7 +664,7 @@ fn model_change(b: &Snap, a: &Snap, db: &Db, ops: &[rec::Op]) -> rec::Model {
         c.lines = None;
         nodes.push(c);
     }
-    for (id, n) in &a.nodes {
+    for (id, n) in a.nodes.iter() {
         if let Some(o) = b.nodes.get(id) {
             let w = what(o, n);
             if !w.is_empty() {

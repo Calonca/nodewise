@@ -247,7 +247,7 @@ pub fn build(project: &Project, db: &Db, base: Option<&str>) -> Result<View> {
     };
     let mut contract_changed: Vec<String> = vec![];
     let mut listed: BTreeSet<String> = BTreeSet::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         let o = old.get(n.id.as_str()).copied();
         let c_new = n.contract.as_ref().map(|c| c.fingerprint.as_str());
         let c_old = o.and_then(|o| o.contract.as_ref()).map(|c| c.fingerprint.as_str());

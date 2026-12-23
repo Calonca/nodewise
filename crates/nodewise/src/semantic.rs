@@ -72,7 +72,7 @@ pub fn ensure_summaries(project: &Project, db: &Db) -> Vec<NodeSummary> {
 
     let mut dirty = false;
     let mut keep: BTreeSet<String> = BTreeSet::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if matches!(n.kind, Kind::Test | Kind::Manifest | Kind::BuildScript) {
             continue;
         }

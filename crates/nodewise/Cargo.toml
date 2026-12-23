@@ -12,6 +12,7 @@ nodewise-contract = { path = "../nodewise-contract" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+postcard.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"

@@ -291,7 +291,7 @@ pub fn base_edits(project: &Project, db: &Db) -> Result<Vec<Edit>> {
         }
         unprintable.extend(more);
     }
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         let Some(src) = sources.get(n.file.as_str()) else { continue };
         if n.trait_impl.is_some()
             || n.name == "main"

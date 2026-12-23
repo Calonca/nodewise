@@ -3,6 +3,7 @@
 //! so it is never unused, whatever the project's own code says.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use nodewise_core::db::{Db, Kind, Node, Reexport};
 use nodewise_core::rust::FileRead;
@@ -34,7 +35,7 @@ fn module_key(krate: &str, module: &str) -> Module {
 
 /// Sets the database's re-exports, and adds a library's public interface to its roots: every public item
 /// reached by a public path from the library's root.
-pub fn set(db: &mut Db, reads: &[(SourceFile, FileRead)]) {
+pub fn set(db: &mut Db, reads: &[(SourceFile, Arc<FileRead>)]) {
     let mut names = Names { modules: BTreeSet::new(), items: HashMap::new(), uses: BTreeMap::new() };
     let mut children: BTreeMap<Module, Vec<Module>> = BTreeMap::new();
     for (f, read) in reads {
@@ -213,16 +214,16 @@ mod tests {
 
     /// The database of these files: (path, crate, module, text).
     fn db(files: &[(&str, &str, &str, &str)]) -> Db {
-        let reads: Vec<(SourceFile, FileRead)> = files
+        let reads: Vec<(SourceFile, Arc<FileRead>)> = files
             .iter()
             .map(|(rel, krate, module, src)| {
                 let f =
                     SourceFile { rel: rel.to_string(), krate: krate.to_string(), module: module.to_string() };
-                (f, nodewise_core::rust::read_file(src, rel, krate, module, &Rules::default()))
+                (f, Arc::new(nodewise_core::rust::read_file(src, rel, krate, module, &Rules::default())))
             })
             .collect();
-        let mut db =
-            Db { nodes: reads.iter().flat_map(|(_, r)| r.nodes.clone()).collect(), ..Default::default() };
+        let nodes: Vec<Node> = reads.iter().flat_map(|(_, r)| r.nodes.clone()).collect();
+        let mut db = Db { nodes: Arc::new(nodes), ..Default::default() };
         set(&mut db, &reads);
         db
     }

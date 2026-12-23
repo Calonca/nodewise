@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use nodewise_core::config::Project;
 
-use crate::lsp::{FoundTest, Req, Resp, Server, Synced};
+use crate::lsp::{FoundError, FoundTest, Req, Resp, Server, Synced};
 
 /// What the daemon shares between its clients.
 struct Shared {
@@ -315,6 +315,7 @@ fn answer(
         Req::References { queries } => Ok(json!(references(ra, sh, &queries, keep, cancel)?)),
         Req::Definitions { queries } => Ok(json!(definitions(ra, sh, &queries, keep, cancel)?)),
         Req::Tests { files } => Ok(json!(tests(project, ra, sh, files, cancel)?)),
+        Req::Errors { files } => Ok(json!(errors(ra, &files, cancel)?)),
         _ => Err(anyhow!("not a question for rust-analyzer")),
     }
 }
@@ -447,6 +448,30 @@ fn definitions(
         }
     }
     got.into_iter().map(|g| Ok(serde_json::from_value(g.unwrap_or(Value::Null))?)).collect()
+}
+
+/// The errors rust-analyzer finds in these files (its warnings and hints left out).
+fn errors(ra: &Server, files: &[String], cancel: &dyn Fn() -> bool) -> Result<Vec<FoundError>> {
+    let reqs: Vec<(&str, Value)> = files
+        .iter()
+        .map(|f| {
+            let uri = crate::lsp::file_uri(&ra.root.join(f));
+            ("textDocument/diagnostic", json!({"textDocument": {"uri": uri}}))
+        })
+        .collect();
+    let answers = ra.ask(&reqs, cancel)?;
+    let mut out = vec![];
+    for (file, a) in files.iter().zip(&answers) {
+        for d in a["items"].as_array().into_iter().flatten().filter(|d| d["severity"] == 1) {
+            out.push(FoundError {
+                file: file.clone(),
+                line: d["range"]["start"]["line"].as_u64().unwrap_or(0) as usize + 1,
+                code: d["code"].as_str().unwrap_or("").to_string(),
+                message: d["message"].as_str().unwrap_or("").to_string(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The tests rust-analyzer finds in these files (every file of the project: None).

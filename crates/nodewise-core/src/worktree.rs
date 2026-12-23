@@ -101,7 +101,7 @@ fn source(project: &Project) -> Option<PathBuf> {
         .enumerate()
         .filter(|(_, (w, _))| canon(w) != here)
         .map(|(i, (w, h))| (rank(i, w, h), w.join(&rel)))
-        .filter(|(_, p)| p.join(".nodewise").join("db.json").is_file())
+        .filter(|(_, p)| p.join(".nodewise").join("db.bin").is_file())
         .filter(|(_, p)| ours.is_empty() || packages(&p.to_string_lossy()) == ours)
         .collect();
     found.sort_by_key(|(r, _)| *r);

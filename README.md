@@ -89,7 +89,11 @@ EOF
 ```
 
 The script is applied in full or not at all, then the checks it reaches run and one verdict is
-printed. `nodewise api` lists every operation a script can call, and `nodewise undo` puts back the
+printed. Before it, within about a second when rust-analyzer is loaded, comes a **first answer**: the
+errors rust-analyzer finds in the files the change wrote and in those that use an item whose interface
+it changed. It says what it is and what it looked at, and it is never the verdict: rust-analyzer does not
+know every error the compiler does, and runs no test. The compiler follows: the changed crates, and, unless
+the change stays inside the bodies of plain functions, every crate of the project that depends on them. `nodewise api` lists every operation a script can call, and `nodewise undo` puts back the
 files the last script wrote.
 
 nodewise builds dependencies and runs the first checks in the background, so later commands answer

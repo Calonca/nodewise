@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -119,7 +120,7 @@ fn module_of(rel_in_src: &str) -> String {
 }
 
 pub fn db_path(project: &Project) -> PathBuf {
-    project.state_dir().join("db.json")
+    project.state_dir().join("db.bin")
 }
 
 /// The database, current with the files on disk. Files changed since the last run (by a person's
@@ -132,7 +133,7 @@ pub fn open(project: &Project) -> Result<Db> {
     open_after(project, "changed outside nodewise")
 }
 
-/// The index as the files are now, read-only: it never writes in `.nodewise/` (no `db.json`, parse
+/// The index as the files are now, read-only: it never writes in `.nodewise/` (no `db.bin`, parse
 /// cache, shared record or log line) and never starts rust-analyzer or the TypeScript server.
 /// For viewers, and for any read made while a change runs.
 pub fn open_read(project: &Project) -> Result<Db> {
@@ -212,7 +213,7 @@ pub fn exact_around(project: &Project, db: &mut Db, ids: &BTreeSet<String>, arou
         return Ok(());
     }
     if ids.is_empty() {
-        db.links.clear();
+        db.links = Default::default();
         return Ok(());
     }
     if crate::lsp::disabled() {
@@ -243,7 +244,7 @@ pub fn exact_around(project: &Project, db: &mut Db, ids: &BTreeSet<String>, arou
             level += 1;
         }
     }
-    db.links = links.into_iter().collect();
+    db.links = Arc::new(links.into_iter().collect());
     Ok(())
 }
 
@@ -301,7 +302,7 @@ pub fn exact(project: &Project, db: &mut Db) -> Result<()> {
     crate::lsp::require(project)?;
     if !db.scip_ran {
         // No links from rust-analyzer yet: every file is asked about.
-        db.scip_links.clear();
+        db.scip_links = Default::default();
         db.scip_stale = db.files.iter().map(|f| f.path.clone()).collect();
     }
     crate::links::refresh_stale_links(project, db)
@@ -322,7 +323,7 @@ fn scip_now(project: &Project, db: &mut Db) -> Result<()> {
     std::fs::rename(&tmp, scip_file(project))?;
     db.scip_stamp = stamp;
     db.scip_hashes = hashes;
-    db.scip_links = links;
+    db.scip_links = links.into();
     db.scip_stale.clear();
     db.scip_ran = true;
     Ok(())
@@ -349,7 +350,7 @@ fn take_scip(project: &Project, db: &mut Db) -> Result<bool> {
         return Ok(false);
     }
     let links: Vec<Link> = serde_json::from_value(v["links"].clone())?;
-    db.scip_links = links;
+    db.scip_links = links.into();
     db.scip_ran = true;
     db.scip_stamp = stamp;
     db.scip_hashes = hashes;
@@ -373,19 +374,27 @@ fn open_after_inner(project: &Project, why: &str) -> Result<Db> {
     };
     let mut changed = vec![];
     let known: HashMap<&str, &str> = db.files.iter().map(|f| (f.path.as_str(), f.hash.as_str())).collect();
-    for f in &files {
-        let bytes = std::fs::read(project.root.join(&f.rel))?;
-        if known.get(f.rel.as_str()) != Some(&hash_hex(&bytes).as_str()) {
+    let hashes = in_parallel(&files, |f| Ok(hash_hex(&std::fs::read(project.root.join(&f.rel))?)))?;
+    for (f, hash) in files.iter().zip(&hashes) {
+        if known.get(f.rel.as_str()) != Some(&hash.as_str()) {
             changed.push(f.rel.clone());
         }
     }
+    let there: BTreeSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
     let gone: Vec<String> =
-        db.files.iter().filter(|k| !files.iter().any(|f| f.rel == k.path)).map(|k| k.path.clone()).collect();
+        db.files.iter().filter(|k| !there.contains(k.path.as_str())).map(|k| k.path.clone()).collect();
     if changed.is_empty() && gone.is_empty() {
         // The manifests and build scripts are read each time: they are few and small.
         let scip = take_scip(project, &mut db)?;
         if refresh_file_nodes(project, &mut db) || scip {
             db.save(&path)?;
+        }
+        return Ok(db);
+    }
+    if gone.is_empty() && patch(project, &mut db, &files, &changed)? {
+        db.save(&path)?;
+        for f in &changed {
+            log::record(project, "reread", serde_json::json!({"file": f, "why": why}))?;
         }
         return Ok(db);
     }
@@ -426,7 +435,117 @@ fn open_after_inner(project: &Project, why: &str) -> Result<Db> {
     Ok(fresh)
 }
 
-const PARSE_CACHE_VERSION: u32 = 6;
+/// Reads only the changed files again and puts what they hold in the index in place of what they held: when
+/// each still has the same nodes (by id, name, kind, order and visibility) and gives the project the same
+/// modules and re-exports, so that no name written elsewhere can mean another node than before. False,
+/// and nothing done, when one does not (or no rust-analyzer answer is kept to be merged: `scip_ran`).
+fn patch(project: &Project, db: &mut Db, files: &[SourceFile], changed: &[String]) -> Result<bool> {
+    if db.scip_ran || changed.len() > 64 {
+        return Ok(false);
+    }
+    let mut places: HashMap<&str, Vec<usize>> = changed.iter().map(|f| (f.as_str(), vec![])).collect();
+    for (i, n) in db.nodes.iter().enumerate() {
+        if let Some(v) = places.get_mut(n.file.as_str()) {
+            v.push(i);
+        }
+    }
+    let of = |i: usize| -> &Node { &db.nodes[i] };
+    let same = |a: &Node, b: &Node| {
+        a.id == b.id
+            && a.name == b.name
+            && a.kind == b.kind
+            && a.public == b.public
+            && a.owner == b.owner
+            && a.trait_impl == b.trait_impl
+    };
+    let mut reads: Vec<(SourceFile, Arc<FileRead>)> = vec![];
+    let mut hashes = vec![];
+    for rel in changed {
+        let (Some(f), Some(at)) =
+            (files.iter().find(|f| &f.rel == rel), db.files.iter().position(|f| &f.path == rel))
+        else {
+            return Ok(false);
+        };
+        let bytes = std::fs::read(project.root.join(rel)).with_context(|| rel.clone())?;
+        let hash = hash_hex(&bytes);
+        let src = String::from_utf8(bytes).with_context(|| format!("{rel} is not UTF-8"))?;
+        let read = rust::read_file(&src, rel, &f.krate, &f.module, &project.rules);
+        let was = &places[rel.as_str()];
+        let info = &db.files[at];
+        if info.krate != f.krate
+            || info.module != f.module
+            || info.gives != gives(&read)
+            || was.len() != read.nodes.len()
+            || !was.iter().zip(&read.nodes).all(|(&i, n)| same(of(i), n))
+        {
+            return Ok(false);
+        }
+        hashes.push((at, hash));
+        reads.push((f.clone(), Arc::new(read)));
+    }
+    let places: Vec<Vec<usize>> = changed.iter().map(|f| places[f.as_str()].clone()).collect();
+    let nodes = Arc::make_mut(&mut db.nodes);
+    for (was, (_, read)) in places.iter().zip(&reads) {
+        for (&i, n) in was.iter().zip(&read.nodes) {
+            nodes[i] = n.clone();
+        }
+    }
+    for (at, hash) in hashes {
+        db.files[at].hash = hash;
+    }
+    let paths: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
+    db.orphans.retain(|(_, f, _)| !paths.contains(f.as_str()));
+    for (f, read) in &reads {
+        db.orphans.extend(read.orphans.iter().map(|(name, line)| (name.clone(), f.rel.clone(), *line)));
+    }
+    let ids: BTreeSet<&str> = reads.iter().flat_map(|(_, r)| r.nodes.iter().map(|n| n.id.as_str())).collect();
+    let mut links: Vec<Link> =
+        db.name_links.iter().filter(|l| !ids.contains(l.from.as_str())).cloned().collect();
+    links.extend(resolve_names(&db.nodes, &reads));
+    links.sort();
+    links.dedup();
+    db.name_links = Arc::new(links);
+    db.scip_stale.extend(changed.iter().cloned());
+    db.merge_links();
+    refresh_file_nodes(project, db);
+    Ok(true)
+}
+
+/// [`FileInfo::gives`] of a file.
+fn gives(read: &FileRead) -> String {
+    hash_hex(format!("{:?}{:?}{:?}", read.roots, read.reexports, read.mods).as_bytes())
+}
+
+/// `one` of each file, in their order: the files shared out between the processors.
+fn in_parallel<T: Send>(
+    files: &[SourceFile],
+    one: impl Fn(&SourceFile) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(files.len());
+    if threads < 2 {
+        return files.iter().map(one).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, Result<T>)> = std::thread::scope(|s| {
+        let work: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = vec![];
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(f) = files.get(i) else { return out };
+                        out.push((i, one(f)));
+                    }
+                })
+            })
+            .collect();
+        work.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
+const PARSE_CACHE_VERSION: u32 = 7;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct ParseCache {
@@ -466,8 +585,8 @@ fn write_parse_cache(path: &Path, cache: &ParseCache) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(bytes) = serde_json::to_vec(cache)
+    let tmp = path.with_extension("tmp");
+    if let Ok(bytes) = postcard::to_stdvec(cache)
         && std::fs::write(&tmp, bytes).is_ok()
     {
         let _ = std::fs::rename(&tmp, path);
@@ -479,11 +598,11 @@ struct CachedFile {
     hash: String,
     krate: String,
     module: String,
-    read: FileRead,
+    read: Arc<FileRead>,
 }
 
 fn parse_cache_path(project: &Project) -> PathBuf {
-    project.state_dir().join("parse-cache.json")
+    project.state_dir().join("parse-cache.bin")
 }
 
 fn rules_parse_hash(project: &Project) -> String {
@@ -491,17 +610,36 @@ fn rules_parse_hash(project: &Project) -> String {
     hash_hex(text.as_bytes())
 }
 
+/// Each file's hash, and what it holds when the cache does not have it as it is.
+fn read_changed(
+    project: &Project,
+    files: &[SourceFile],
+    cache: &ParseCache,
+) -> Result<Vec<(String, Option<FileRead>)>> {
+    in_parallel(files, |f| {
+        let bytes = std::fs::read(project.root.join(&f.rel)).with_context(|| f.rel.clone())?;
+        let hash = hash_hex(&bytes);
+        let known = cache
+            .files
+            .get(&f.rel)
+            .is_some_and(|c| c.hash == hash && c.krate == f.krate && c.module == f.module);
+        if known {
+            return Ok((hash, None));
+        }
+        let src = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", f.rel))?;
+        Ok((hash, Some(rust::read_file(&src, &f.rel, &f.krate, &f.module, &project.rules))))
+    })
+}
+
 /// Reads files incrementally with tree-sitter (reusing cached parses for unchanged files), links
-/// from names; not saved to db.json.
+/// from names; not saved to db.bin.
 fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
     let rhash = rules_parse_hash(project);
     let cache_path = parse_cache_path(project);
     let held =
         HELD_CACHE.lock().ok().and_then(|mut h| h.take()).filter(|(p, _)| *p == cache_path).map(|(_, c)| c);
     let mut cache: ParseCache = held
-        .or_else(|| {
-            std::fs::read(&cache_path).ok().and_then(|b| serde_json::from_slice::<ParseCache>(&b).ok())
-        })
+        .or_else(|| std::fs::read(&cache_path).ok().and_then(|b| postcard::from_bytes::<ParseCache>(&b).ok()))
         .filter(|c| c.version == PARSE_CACHE_VERSION && c.rules_hash == rhash)
         .unwrap_or_else(|| ParseCache {
             version: PARSE_CACHE_VERSION,
@@ -510,21 +648,16 @@ fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
         });
 
     let mut db = Db { version: DB_VERSION, ..Default::default() };
-    let mut reads: Vec<(SourceFile, FileRead)> = Vec::with_capacity(files.len());
+    let mut nodes: Vec<Node> = vec![];
+    let mut reads: Vec<(SourceFile, Arc<FileRead>)> = Vec::with_capacity(files.len());
+    let keep: BTreeSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+    let fresh = read_changed(project, files, &cache)?;
     let mut dirty = false;
-    let mut keep: BTreeSet<&str> = BTreeSet::new();
-
-    for f in files {
-        keep.insert(f.rel.as_str());
-        let bytes = std::fs::read(project.root.join(&f.rel)).with_context(|| f.rel.clone())?;
-        let hash = hash_hex(&bytes);
-        let hit =
-            cache.files.get(&f.rel).filter(|c| c.hash == hash && c.krate == f.krate && c.module == f.module);
-        let read = match hit {
-            Some(c) => c.read.clone(),
-            None => {
-                let src = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", f.rel))?;
-                let r = rust::read_file(&src, &f.rel, &f.krate, &f.module, &project.rules);
+    for (f, (hash, read)) in files.iter().zip(fresh) {
+        let read = match read {
+            None => cache.files[&f.rel].read.clone(),
+            Some(r) => {
+                let r = Arc::new(r);
                 cache.files.insert(
                     f.rel.clone(),
                     CachedFile {
@@ -543,18 +676,20 @@ fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
             krate: f.krate.clone(),
             module: f.module.clone(),
             hash,
+            gives: gives(&read),
         });
-        db.nodes.extend(read.nodes.iter().cloned());
+        nodes.extend(read.nodes.iter().cloned());
         db.roots.extend(read.roots.iter().cloned());
         db.orphans.extend(read.orphans.iter().map(|(name, line)| (name.clone(), f.rel.clone(), *line)));
         reads.push((f.clone(), read));
     }
+    db.nodes = Arc::new(nodes);
     let before = cache.files.len();
     cache.files.retain(|k, _| keep.contains(k.as_str()));
     if cache.files.len() != before {
         dirty = true;
     }
-    db.name_links = resolve_names(&db.nodes, &reads);
+    db.name_links = Arc::new(resolve_names(&db.nodes, &reads));
     crate::exports::set(&mut db, &reads);
     // A change running: kept in memory for its next operation, written when it commits.
     if crate::journal::is_open() {
@@ -564,7 +699,7 @@ fn build_names(project: &Project, files: &[SourceFile]) -> Result<Db> {
     } else if dirty {
         write_parse_cache(&cache_path, &cache);
     }
-    db.nodes.extend(build_file_nodes(project));
+    Arc::make_mut(&mut db.nodes).extend(build_file_nodes(project));
     db.merge_links();
     Ok(db)
 }
@@ -677,14 +812,15 @@ fn refresh_file_nodes(project: &Project, db: &mut Db) -> bool {
     if key(db.nodes.iter().filter(|n| is_file(n.kind)).collect()) == key(now.iter().collect()) {
         return false;
     }
-    db.nodes.retain(|n| !is_file(n.kind));
-    db.nodes.extend(now);
+    let nodes = Arc::make_mut(&mut db.nodes);
+    nodes.retain(|n| !is_file(n.kind));
+    nodes.extend(now);
     true
 }
 
 /// The tree-sitter name resolver: links from the names each body uses, resolved through the
 /// file's `use` lines, its module, its crate and then the project.
-fn resolve_names(nodes: &[Node], reads: &[(SourceFile, FileRead)]) -> Vec<Link> {
+fn resolve_names(nodes: &[Node], reads: &[(SourceFile, Arc<FileRead>)]) -> Vec<Link> {
     let by_id: HashMap<&str, &Node> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut by_name: HashMap<&str, Vec<&Node>> = HashMap::new();
     let mut non_methods: HashMap<&str, Vec<&Node>> = HashMap::new();
@@ -951,7 +1087,7 @@ fn run_scip_inner(project: &Project, db: &Db) -> Result<Vec<Link>> {
 fn scip_links(db: &Db, index: &scip::types::Index, rel_root: &Path) -> Vec<Link> {
     // Where each node's name is defined → the node.
     let mut at_name: HashMap<(String, usize, usize), &Node> = HashMap::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         at_name.insert((n.file.clone(), n.name_at.0, n.name_at.1), n);
     }
     let mut symbol_node: HashMap<&str, &Node> = HashMap::new();
@@ -969,7 +1105,7 @@ fn scip_links(db: &Db, index: &scip::types::Index, rel_root: &Path) -> Vec<Link>
         }
     }
     let mut by_file: BTreeMap<&str, Vec<&Node>> = BTreeMap::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         by_file.entry(n.file.as_str()).or_default().push(n);
     }
     let mut out = vec![];

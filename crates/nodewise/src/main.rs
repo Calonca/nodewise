@@ -32,6 +32,7 @@ mod cratecmd;
 mod edit;
 mod exceptions;
 mod exports;
+mod first;
 mod format;
 mod hook;
 use nodewise_core::db;
@@ -605,6 +606,13 @@ fn verdict(files: &[String]) -> Result<()> {
     // The links as they are: where a file changed since the precise ones, the check takes the whole
     // crate it is in (more checks to run, the same build), never a language-server wait here.
     let db = index::open(&p)?;
+    // What rust-analyzer says at once, before the compiler: said to be that, and no part of the verdict.
+    match timing::part("first answer", || first::answer(&p, &db, files)) {
+        Some(Ok(f)) => print!("{}", f.text()),
+        Some(Err(e)) => println!("first answer: none, {e:#}"),
+        None => {}
+    }
+    let _ = std::io::Write::flush(&mut std::io::stdout());
     let run_all = RUN_ALL.load(std::sync::atomic::Ordering::Relaxed);
     let (scope, results) = if run_all {
         checking::check_scoped_with(&p, &db, &[], true, false, false)?
@@ -650,7 +658,7 @@ fn verdict(files: &[String]) -> Result<()> {
         results.retain(|r| r.check != "body");
         let fresh = index::open(&p)?;
         let mut bare = vec![];
-        for n in &fresh.nodes {
+        for n in fresh.nodes.iter() {
             if let Some(e) = n.contract.as_ref().and_then(|c| c.error.as_ref()) {
                 spec_bad += 1;
                 println!("contract of {} does not parse: {e}", n.name);

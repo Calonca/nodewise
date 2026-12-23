@@ -1,5 +1,5 @@
 //! `nodewise web`: the viewer's server (crate `nodewise-view`), given what it reads of a project through
-//! nodewise's own functions. Read only: the index is taken as nodewise last stored it (`.nodewise/db.json`, or
+//! nodewise's own functions. Read only: the index is taken as nodewise last stored it (`.nodewise/db.bin`, or
 //! `.nodewise/js-index.json` for mods), never rebuilt here, so the viewer starts no language server and
 //! writes nothing in a project.
 
@@ -151,7 +151,7 @@ impl nodewise_view::server::Source for NodewiseSource {
             .collect();
         let mut modules: BTreeMap<String, (String, BTreeSet<String>, usize, usize, usize)> = BTreeMap::new();
         let mut nodes = vec![];
-        for n in &db.nodes {
+        for n in db.nodes.iter() {
             let key = module_key(n);
             let m = modules.entry(key.clone()).or_insert_with(|| (n.krate.clone(), BTreeSet::new(), 0, 0, 0));
             m.1.insert(n.file.clone());

@@ -878,7 +878,7 @@ fn node_remove_core(
     let unique = |t: &str, k: &str| {
         db.nodes.iter().filter(|m| m.kind == Kind::Type && m.name == t && m.krate == k).count() == 1
     };
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if n.kind == Kind::Method
             && types.iter().any(|(t, k, m)| {
                 n.owner.as_deref() == Some(t.as_str()) && &n.krate == k && (&n.module == m || unique(t, k))

@@ -625,7 +625,7 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> Result<()> {
     let stale_node_ids: BTreeSet<&str> =
         db.nodes.iter().filter(|n| stale_files.contains(&n.file)).map(|n| n.id.as_str()).collect();
     let mut previously_linked: BTreeSet<&str> = BTreeSet::new();
-    for l in &db.scip_links {
+    for l in db.scip_links.iter() {
         if stale_node_ids.contains(l.from.as_str()) || stale_node_ids.contains(l.to.as_str()) {
             previously_linked.insert(l.to.as_str());
         }
@@ -649,7 +649,7 @@ pub fn refresh_stale_links(project: &Project, db: &mut Db) -> Result<()> {
         .cloned()
         .collect();
     new_links.extend(found);
-    db.scip_links = new_links.into_iter().collect();
+    db.scip_links = std::sync::Arc::new(new_links.into_iter().collect());
     for f in &db.files {
         db.scip_hashes.insert(f.path.clone(), f.hash.clone());
     }

@@ -364,6 +364,10 @@ pub(crate) enum Req {
     Tests {
         files: Option<Vec<String>>,
     },
+    /// The errors it finds in these files.
+    Errors {
+        files: Vec<String>,
+    },
     /// `req`, asked with these files' texts in place of those on disk (as they were before a change).
     WithTexts {
         texts: Vec<(String, String)>,
@@ -381,8 +385,13 @@ pub(crate) struct Resp {
 }
 
 fn rpc(project: &Project, req: &Req, timeout_secs: u64) -> Result<Value> {
+    rpc_within(project, req, Duration::from_secs(timeout_secs))
+}
+
+/// [`rpc`] for at most `limit`: the question is dropped after it (the daemon sees its client gone).
+fn rpc_within(project: &Project, req: &Req, limit: Duration) -> Result<Value> {
     let mut stream = connect(project)?;
-    stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
+    stream.set_read_timeout(Some(limit))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
@@ -457,6 +466,20 @@ pub fn references(project: &Project, queries: &[(String, usize, usize)]) -> Resu
     Ok(serde_json::from_value(data)?)
 }
 
+/// [`references`], given up after `limit` (none then): for an answer that is of use only at once.
+pub fn references_within(
+    project: &Project,
+    queries: &[(String, usize, usize)],
+    limit: Duration,
+) -> Option<Vec<Vec<Occurrence>>> {
+    if queries.is_empty() {
+        return Some(vec![]);
+    }
+    let req = Req::References { queries: queries.to_vec() };
+    let data = crate::timing::part("lsp", || rpc_within(project, &req, limit)).ok()?;
+    serde_json::from_value(data).ok()
+}
+
 /// Where the name at one place is used: [`references`] for one name.
 pub fn references_at(project: &Project, file: &str, line: usize, col: usize) -> Result<Vec<Occurrence>> {
     Ok(references(project, &[(file.to_string(), line, col)])?.pop().unwrap_or_default())
@@ -483,6 +506,26 @@ pub fn tests(project: &Project, files: &[String]) -> Result<Vec<FoundTest>> {
     Ok(serde_json::from_value(crate::timing::part("lsp", || {
         rpc(project, &req, question_secs(files.len()))
     })?)?)
+}
+
+/// An error rust-analyzer finds: it does not know all the compiler does.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FoundError {
+    pub file: String,
+    /// From 1.
+    pub line: usize,
+    /// `E0308`.
+    pub code: String,
+    pub message: String,
+}
+
+/// The errors rust-analyzer finds in these files, given up after `limit`.
+pub fn errors(project: &Project, files: &[String], limit: Duration) -> Result<Vec<FoundError>> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    let req = Req::Errors { files: files.to_vec() };
+    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc_within(project, &req, limit))?)?)
 }
 
 /// Where what each place (file, byte) names is defined; a file outside the project is an empty
@@ -1151,6 +1194,8 @@ impl Server {
             "capabilities": {
                 "window": { "workDoneProgress": true },
                 "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": false } },
+                // Errors are asked for, not sent after every change.
+                "textDocument": { "diagnostic": {} },
                 "experimental": { "serverStatusNotification": true }
             },
             "initializationOptions": (lang.init_options)()

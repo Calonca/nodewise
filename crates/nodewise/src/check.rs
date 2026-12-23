@@ -1236,7 +1236,7 @@ pub fn run_with(
         .filter_map(|n| work::package_of(project, &n.file).ok().map(|p| p.0))
         .collect();
     let mut universe: Vec<String> = nodes.to_vec();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if n.contract.is_some()
             && !wanted.contains(&n.id)
             && work::package_of(project, &n.file).is_ok_and(|p| pkgs.contains(&p.0))

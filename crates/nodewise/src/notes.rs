@@ -194,7 +194,7 @@ pub fn all_facts(project: &Project, db: &Db) -> BTreeMap<String, Facts> {
         .filter(|c: &Cache| c.nodewise == me)
         .unwrap_or_default();
     let mut by_file: BTreeMap<&str, Vec<&Node>> = BTreeMap::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         by_file.entry(n.file.as_str()).or_default().push(n);
     }
     let mut new = Cache { nodewise: me, files: BTreeMap::new() };
@@ -265,7 +265,7 @@ pub fn written(
         joined(src.get(s..e.min(src.len())).unwrap_or(""), file.ends_with(".js"))
     };
     let mut nodes = vec![];
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         let Some(old) = before.get(&n.file) else { continue };
         // Its text as it was, or the same tokens: a node's tokens taken alone can differ from the
         // file's (a regex, a template), so the text is looked for first.
@@ -402,7 +402,7 @@ fn methods_by_class<'a>(
     facts: &'a BTreeMap<String, Facts>,
 ) -> BTreeMap<&'a str, Vec<(&'a str, u64)>> {
     let mut out: BTreeMap<&str, Vec<(&str, u64)>> = BTreeMap::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if n.kind == Kind::Method
             && let Some((c, m)) = n.id.rsplit_once('.')
             && let Some(f) = facts.get(&n.id)

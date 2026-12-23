@@ -188,6 +188,16 @@ fn closure<'a>(packages: &'a [Package], p: &'a Package) -> Vec<&'a Package> {
     out
 }
 
+/// The project's packages that use one of these crates, through any number of others (themselves left out),
+/// and whether any is a library.
+pub(crate) fn dependents(project: &Project, db: &Db, crates: &BTreeSet<String>) -> (Vec<String>, bool) {
+    let all = packages(project, db);
+    let named = |p: &Package| crates.contains(&p.name.replace('-', "_"));
+    let users: Vec<&Package> =
+        all.iter().filter(|p| !named(p) && closure(&all, p).iter().any(|c| named(c))).collect();
+    (users.iter().map(|p| p.name.clone()).collect(), users.iter().any(|p| p.lib))
+}
+
 /// The project's packages, as `cargo metadata` says.
 fn packages(project: &Project, db: &Db) -> Vec<Package> {
     let mut out: Vec<Package> = vec![];
@@ -333,7 +343,7 @@ fn choose(
     let found = crate::lsp::tests(project, &listed)
         .map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
     let mut by_file: HashMap<&str, Vec<&Node>> = HashMap::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         by_file.entry(n.file.as_str()).or_default().push(n);
     }
     let none = vec![];
@@ -709,7 +719,7 @@ pub(crate) fn since(
     }
     let mut nodes: BTreeSet<String> = up.iter().map(|&i| db.nodes[i].id.clone()).collect();
     if !wide.is_empty() {
-        for n in &db.nodes {
+        for n in db.nodes.iter() {
             let reached = package_of(&packages, &n.file)
                 .is_none_or(|p| closure(&packages, p).iter().any(|c| wide.contains(c.dir.as_str())));
             if reached {
