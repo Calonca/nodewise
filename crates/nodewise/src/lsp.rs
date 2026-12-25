@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -1065,7 +1065,12 @@ impl Texts {
 struct Files {
     hashes: HashMap<String, String>,
     opened: HashMap<String, i32>,
+    /// Its time and size when it was last read, once the time was old enough that a later write shows.
+    stats: HashMap<String, (SystemTime, u64)>,
 }
+
+/// How old a file's time must be for the same time to mean the same text.
+const STAT_AGE: Duration = Duration::from_secs(2);
 
 /// What changed when the server was given the files as they are: each file with its text now (None:
 /// gone).
@@ -1350,7 +1355,15 @@ impl Server {
         for rel in files.iter().cloned() {
             current.insert(rel.clone());
             let abs = project.root.join(&rel);
+            let stat = std::fs::metadata(&abs).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+            if stat.is_some() && fs.stats.get(&rel) == stat.as_ref() && fs.hashes.contains_key(&rel) {
+                continue;
+            }
             let Ok(bytes) = std::fs::read(&abs) else { continue };
+            match stat {
+                Some(s) if s.0.elapsed().is_ok_and(|age| age >= STAT_AGE) => fs.stats.insert(rel.clone(), s),
+                _ => fs.stats.remove(&rel),
+            };
             let h = hash_hex(&bytes);
             if fs.hashes.get(&rel).is_some_and(|old| *old == h) {
                 continue;
@@ -1372,6 +1385,7 @@ impl Server {
             }
             watched_changes.push(json!({ "uri": uri, "type": 3 }));
             fs.hashes.remove(&g);
+            fs.stats.remove(&g);
             synced.push((g, None));
         }
         if !watched_changes.is_empty() {

@@ -1138,3 +1138,77 @@ fn scip_links(db: &Db, index: &scip::types::Index, rel_root: &Path) -> Vec<Link>
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, file: &str, text: &str) {
+        let f = root.join(file);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    }
+
+    /// The index, comparable: its files, nodes, links, roots, re-exports and orphan contracts.
+    fn all(mut db: Db) -> String {
+        db.orphans.sort();
+        serde_json::to_string_pretty(&(db.files, db.nodes, db.links, db.roots, db.reexports, db.orphans))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_refresh_after_an_edit_gives_what_reading_everything_gives() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures/index-refresh");
+        let _ = std::fs::remove_dir_all(&root);
+        write(&root, "nodewise.toml", "");
+        write(&root, "Cargo.toml", "[package]\nname = \"k\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        write(&root, "src/b.rs", "pub fn used() {}\npub fn other() {}\n");
+        let p = Project::open(&root).unwrap();
+        let edits = [
+            // (what it is, whether only the edited file is read again, the text)
+            ("the start", false, "mod b;\nuse b::used;\npub fn f() { used() }\npub struct S;\n"),
+            ("a body", true, "mod b;\nuse b::used;\npub fn f() {\n    b::other()\n}\npub struct S;\n"),
+            (
+                "a body with lines before it",
+                true,
+                "//! Doc.\n\nmod b;\nuse b::used;\npub fn f() { used(); b::other() }\npub struct S;\n",
+            ),
+            (
+                "a contract of nothing",
+                true,
+                "mod b;\nuse b::used;\n// contract gone\n//   example gone() = 1\n\npub fn f() { used() }\npub struct S;\n",
+            ),
+            (
+                "a new item",
+                false,
+                "mod b;\nuse b::used;\npub fn f() { g() }\nfn g() { used() }\npub struct S;\n",
+            ),
+            (
+                "a re-export",
+                false,
+                "mod b;\npub use b::used;\npub fn f() { g() }\nfn g() { used() }\npub struct S;\n",
+            ),
+            (
+                "less visible",
+                false,
+                "mod b;\npub use b::used;\nfn f() { g() }\nfn g() { used() }\npub struct S;\n",
+            ),
+        ];
+        for (i, (what, partly, text)) in edits.into_iter().enumerate() {
+            write(&root, "src/lib.rs", text);
+            if i > 0 {
+                let mut db = Db::load(&db_path(&p)).unwrap().unwrap();
+                let files = source_files(&p).unwrap();
+                assert_eq!(
+                    patch(&p, &mut db, &files, &["src/lib.rs".to_string()]).unwrap(),
+                    partly,
+                    "{what}"
+                );
+            }
+            let refreshed = all(open(&p).unwrap());
+            let whole = all(build_names(&p, &source_files(&p).unwrap()).unwrap());
+            assert_eq!(refreshed, whole, "{what}");
+            assert_eq!(all(open(&p).unwrap()), whole, "{what}, as stored");
+        }
+    }
+}

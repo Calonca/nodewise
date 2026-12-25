@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
@@ -449,11 +450,21 @@ impl<'a> Sources<'a> {
     }
 }
 
+/// How long finding all that a change reaches may take ([`users_up`]).
+const UP_LIMIT: Duration = Duration::from_secs(10);
+
 /// Who uses `start` (node indexes), and who uses those, as far as it goes; through a method, who uses the
 /// method it overrides too (a call through the trait may run it). The nodes reached, `start` included, and
 /// the files with a use outside every node that is no `use` line (in a macro's body): what reaches that is
-/// not known.
-pub fn users_up(project: &Project, db: &Db, start: &[usize]) -> Result<(BTreeSet<usize>, BTreeSet<String>)> {
+/// not known. None when it takes longer than [`UP_LIMIT`]: a change under much of a large project (one that
+/// goes through a trait method everything implements) reaches nearly all of it, one question after another;
+/// the caller then takes every package that uses the changed ones as reached, which holds all it reaches.
+pub fn users_up(
+    project: &Project,
+    db: &Db,
+    start: &[usize],
+) -> Result<Option<(BTreeSet<usize>, BTreeSet<String>)>> {
+    let until = Instant::now() + UP_LIMIT;
     let index: HashMap<&str, usize> = db.nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect();
     let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, n) in db.nodes.iter().enumerate() {
@@ -478,7 +489,22 @@ pub fn users_up(project: &Project, db: &Db, start: &[usize]) -> Result<(BTreeSet
         if now.is_empty() {
             continue;
         }
-        let refs = references_of(project, db, &now, Texts::Disk)?;
+        // A few at a time: one level may hold thousands.
+        let mut refs = vec![];
+        for part in now.chunks(64) {
+            let left = until.saturating_duration_since(Instant::now());
+            let at: Vec<(String, usize, usize)> = part
+                .iter()
+                .map(|&i| (db.nodes[i].file.clone(), db.nodes[i].name_at.0, db.nodes[i].name_at.1))
+                .collect();
+            // Asked first within the time left; the daemon keeps the answers, which `references_of` then takes
+            // (or, when it was refused in time, says why).
+            let answered = crate::lsp::references_within(project, &at, left.max(Duration::from_millis(1)));
+            if answered.is_none() && Instant::now() >= until {
+                return Ok(None);
+            }
+            refs.extend(references_of(project, db, part, Texts::Disk)?);
+        }
         for occs in &refs {
             for (file, at, _) in occs {
                 let inside = by_file.get(file.as_str()).is_some_and(|v| {
@@ -502,7 +528,7 @@ pub fn users_up(project: &Project, db: &Db, start: &[usize]) -> Result<(BTreeSet
             }
         }
     }
-    Ok((seen, loose))
+    Ok(Some((seen, loose)))
 }
 
 /// Who uses each of `target_ids` (by id), from rust-analyzer: for a removal.

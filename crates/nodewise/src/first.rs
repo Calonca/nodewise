@@ -158,9 +158,11 @@ impl First {
         let changed = if self.changed == 1 { "file".to_string() } else { format!("{} files", self.changed) };
         let looked = match self.users {
             Some(0) => format!("the {changed} it changed"),
-            Some(1) => format!("the {changed} it changed and the file that uses that"),
-            Some(n) => format!("the {changed} it changed and the {n} files that use that"),
-            None => format!("the {changed} it changed (what uses that is left to the compiler)"),
+            Some(1) => format!("the {changed} it changed and the file that names what changed"),
+            Some(n) => format!("the {changed} it changed and the {n} files that name what changed"),
+            None => format!(
+                "the {changed} it changed (the files that name what changed are left to the compiler)"
+            ),
         };
         let mut out = format!(
             "first answer (rust-analyzer's, not the verdict; {:.2} s): {} in {looked}; the compiler and the checks come next\n",

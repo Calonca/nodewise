@@ -357,9 +357,10 @@ fn check_inner(
     // again. (Links that are all known, a JavaScript project's, say it themselves.)
     let mut seen = load_seen(project);
     let asks = !db.js && !crate::lsp::disabled();
+    // (No contract anywhere: nothing to choose, so nothing is asked.)
     let keys = if !asks {
         Keys::new(project, db)
-    } else if all {
+    } else if all || !db.nodes.iter().any(|n| n.contract.is_some()) {
         Keys::since(
             project,
             db,
@@ -1101,7 +1102,7 @@ impl T {
         std::fs::write(&path, change(&String::from_utf8_lossy(&was))).unwrap();
         let was = BTreeMap::from([(path.clone(), Some(was))]);
         let db = index(&p);
-        let up = |start: &[usize]| -> anyhow::Result<(BTreeSet<usize>, BTreeSet<String>)> {
+        let up = |start: &[usize]| -> anyhow::Result<Option<(BTreeSet<usize>, BTreeSet<String>)>> {
             let mut seen = BTreeSet::new();
             let mut todo = start.to_vec();
             while let Some(i) = todo.pop() {
@@ -1111,7 +1112,7 @@ impl T {
                     }
                 }
             }
-            Ok((seen, BTreeSet::new()))
+            Ok(Some((seen, BTreeSet::new())))
         };
         let since = crate::own_tests::since(&p, &db, &hashes, &was, &up).unwrap();
         let keys = Keys::since(&p, &db, since);
