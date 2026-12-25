@@ -52,6 +52,7 @@ mod sessions_cmd;
 mod showing;
 mod standin;
 mod uicheck;
+mod unpassed;
 mod view;
 mod web;
 mod work;
@@ -629,8 +630,14 @@ fn verdict(files: &[String]) -> Result<()> {
         let mut r = results;
         // The program's own build covers only its binary: the crate's other targets are still
         // compiled here, so a verdict never passes code the program build skipped.
-        let compiled = timing::part("compile rest", || checking::compile_unbuilt(&p, &db, files, &r));
+        // With what earlier changes left not compiling, in any crate.
+        let (unpassed, was) = unpassed::add(&p, files, &crate::journal::originals())?;
+        let compiled =
+            timing::part("compile rest", || checking::compile_unbuilt(&p, &db, &unpassed, &was, &r));
         r.extend(compiled);
+        if r.iter().all(|c| c.status != check::Status::Failed) {
+            unpassed::clear(&p);
+        }
         let broken = r
             .iter()
             .any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str()));
@@ -1591,7 +1598,7 @@ fn run(cli: Cli) -> Result<()> {
             let mut compiled = if pending.is_empty() {
                 vec![]
             } else {
-                checking::compile_unbuilt(&p, &db, &pending, &results)
+                checking::compile_unbuilt(&p, &db, &pending, &crate::journal::originals(), &results)
             };
             let every = *all || *approve && nodes.is_empty();
             let ask = if *fresh && every {

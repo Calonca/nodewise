@@ -171,11 +171,13 @@ impl CheckLock {
 
 /// Every change is compiled: the crates of the changed files that no check of this run built
 /// (no contract reaches the change) get a `cargo check` of their own, all targets; a changed
-/// workspace manifest, the whole workspace. A compile error fails the verdict like a check.
+/// workspace manifest, the whole workspace. A compile error fails the verdict like a check. `was`: the
+/// files' texts at the last state that compiled.
 pub fn compile_unbuilt(
     project: &Project,
     db: &Db,
     files: &[String],
+    was: &BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
     results: &[CheckResult],
 ) -> Vec<CheckResult> {
     let built: BTreeSet<&str> =
@@ -202,7 +204,7 @@ pub fn compile_unbuilt(
         }
     }
     // What a change shows outside its crate may break the crates that use it: they are compiled too, in one run.
-    let seen = crate::first::crates_seen_outside(project, db, files, &crate::journal::originals());
+    let seen = crate::first::crates_seen_outside(project, db, files, was);
     let (users, with_lib) =
         if seen.is_empty() { (vec![], false) } else { crate::own_tests::dependents(project, db, &seen) };
     let mut out = vec![];

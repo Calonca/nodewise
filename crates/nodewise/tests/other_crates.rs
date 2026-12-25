@@ -73,4 +73,11 @@ fn a_change_that_breaks_another_crate_fails() {
     let first = text.find("first answer").expect(&text);
     assert!(text[first..].contains("b/src/main.rs:2"), "the first answer names it:\n{text}");
     assert!(!o.status.success() && text.contains("the code does not compile"), "the verdict fails:\n{text}");
+    // The other crate is still broken, whatever the next change touches: no verdict passes until it is not.
+    let after = run(r#"nodewise.body_set("a::width", "{ 1 + u64::from(x) }")"#);
+    assert!(!after.status.success() && said(&after).contains("b/src/main.rs:2"), "{}", said(&after));
+    let back = run(
+        r#"nodewise.signature_set("a::width", "pub fn width(x: u32) -> u32"); nodewise.body_set("a::width", "{ x + 1 }")"#,
+    );
+    assert!(back.status.success(), "{}", said(&back));
 }
