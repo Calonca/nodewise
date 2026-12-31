@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,7 @@ pub fn ensure_running(project: &Project) {
         || nodewise_core::db::read_only()
         || crate::index::change_running(project)
         || is_running(project)
+        || crate::memory::resting(project).is_some()
     {
         return;
     }
@@ -168,6 +169,10 @@ pub fn require(project: &Project) -> Result<()> {
         return Ok(());
     }
     startable(project).map_err(|why| refused(&why))?;
+    let resting = || crate::memory::resting(project).filter(|_| !is_running(project));
+    if let Some(why) = resting() {
+        return Err(refused(&why));
+    }
     let until = Instant::now() + ready_limit();
     let starting = project.state_dir().join("ra.starting");
     let started = Instant::now();
@@ -175,6 +180,10 @@ pub fn require(project: &Project) -> Result<()> {
     loop {
         if is_ready(project) {
             return Ok(());
+        }
+        // Stopped for memory while this waited for it.
+        if let Some(why) = resting() {
+            return Err(refused(&why));
         }
         let starts = std::fs::metadata(&starting)
             .and_then(|m| m.modified())
@@ -258,7 +267,7 @@ pub fn residents() -> Vec<Value> {
 }
 
 /// The resident memory of a process and all it started, in kB.
-fn tree_rss_kb(pid: u32) -> u64 {
+pub(crate) fn tree_rss_kb(pid: u32) -> u64 {
     let rss = std::fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
         .and_then(|s| {
@@ -364,6 +373,10 @@ pub(crate) enum Req {
     Tests {
         files: Option<Vec<String>>,
     },
+    /// The errors it finds in these files.
+    Errors {
+        files: Vec<String>,
+    },
     /// `req`, asked with these files' texts in place of those on disk (as they were before a change).
     WithTexts {
         texts: Vec<(String, String)>,
@@ -381,8 +394,13 @@ pub(crate) struct Resp {
 }
 
 fn rpc(project: &Project, req: &Req, timeout_secs: u64) -> Result<Value> {
+    rpc_within(project, req, Duration::from_secs(timeout_secs))
+}
+
+/// [`rpc`] for at most `limit`: the question is dropped after it (the daemon sees its client gone).
+fn rpc_within(project: &Project, req: &Req, limit: Duration) -> Result<Value> {
     let mut stream = connect(project)?;
-    stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
+    stream.set_read_timeout(Some(limit))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
@@ -457,6 +475,20 @@ pub fn references(project: &Project, queries: &[(String, usize, usize)]) -> Resu
     Ok(serde_json::from_value(data)?)
 }
 
+/// [`references`], given up after `limit` (none then): for an answer that is of use only at once.
+pub fn references_within(
+    project: &Project,
+    queries: &[(String, usize, usize)],
+    limit: Duration,
+) -> Option<Vec<Vec<Occurrence>>> {
+    if queries.is_empty() {
+        return Some(vec![]);
+    }
+    let req = Req::References { queries: queries.to_vec() };
+    let data = crate::timing::part("lsp", || rpc_within(project, &req, limit)).ok()?;
+    serde_json::from_value(data).ok()
+}
+
 /// Where the name at one place is used: [`references`] for one name.
 pub fn references_at(project: &Project, file: &str, line: usize, col: usize) -> Result<Vec<Occurrence>> {
     Ok(references(project, &[(file.to_string(), line, col)])?.pop().unwrap_or_default())
@@ -483,6 +515,26 @@ pub fn tests(project: &Project, files: &[String]) -> Result<Vec<FoundTest>> {
     Ok(serde_json::from_value(crate::timing::part("lsp", || {
         rpc(project, &req, question_secs(files.len()))
     })?)?)
+}
+
+/// An error rust-analyzer finds: it does not know all the compiler does.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FoundError {
+    pub file: String,
+    /// From 1.
+    pub line: usize,
+    /// `E0308`.
+    pub code: String,
+    pub message: String,
+}
+
+/// The errors rust-analyzer finds in these files, given up after `limit`.
+pub fn errors(project: &Project, files: &[String], limit: Duration) -> Result<Vec<FoundError>> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    let req = Req::Errors { files: files.to_vec() };
+    Ok(serde_json::from_value(crate::timing::part("lsp", || rpc_within(project, &req, limit))?)?)
 }
 
 /// Where what each place (file, byte) names is defined; a file outside the project is an empty
@@ -1013,7 +1065,12 @@ impl Texts {
 struct Files {
     hashes: HashMap<String, String>,
     opened: HashMap<String, i32>,
+    /// Its time and size when it was last read, once the time was old enough that a later write shows.
+    stats: HashMap<String, (SystemTime, u64)>,
 }
+
+/// How old a file's time must be for the same time to mean the same text.
+const STAT_AGE: Duration = Duration::from_secs(2);
 
 /// What changed when the server was given the files as they are: each file with its text now (None:
 /// gone).
@@ -1151,6 +1208,8 @@ impl Server {
             "capabilities": {
                 "window": { "workDoneProgress": true },
                 "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": false } },
+                // Errors are asked for, not sent after every change.
+                "textDocument": { "diagnostic": {} },
                 "experimental": { "serverStatusNotification": true }
             },
             "initializationOptions": (lang.init_options)()
@@ -1296,7 +1355,15 @@ impl Server {
         for rel in files.iter().cloned() {
             current.insert(rel.clone());
             let abs = project.root.join(&rel);
+            let stat = std::fs::metadata(&abs).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+            if stat.is_some() && fs.stats.get(&rel) == stat.as_ref() && fs.hashes.contains_key(&rel) {
+                continue;
+            }
             let Ok(bytes) = std::fs::read(&abs) else { continue };
+            match stat {
+                Some(s) if s.0.elapsed().is_ok_and(|age| age >= STAT_AGE) => fs.stats.insert(rel.clone(), s),
+                _ => fs.stats.remove(&rel),
+            };
             let h = hash_hex(&bytes);
             if fs.hashes.get(&rel).is_some_and(|old| *old == h) {
                 continue;
@@ -1318,6 +1385,7 @@ impl Server {
             }
             watched_changes.push(json!({ "uri": uri, "type": 3 }));
             fs.hashes.remove(&g);
+            fs.stats.remove(&g);
             synced.push((g, None));
         }
         if !watched_changes.is_empty() {
@@ -1447,6 +1515,18 @@ impl Server {
             }
         }
         Ok(out)
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.lock().map(|c| c.id()).unwrap_or(0)
+    }
+
+    /// Ends it at once, with what it started asked nothing more.
+    pub(crate) fn kill(&self) {
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 
     /// Whether the server is still running.

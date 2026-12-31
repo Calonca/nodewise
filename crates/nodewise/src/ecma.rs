@@ -1125,13 +1125,14 @@ pub fn build(project: &Project) -> Result<Db> {
                     }
                 }
             }
-            db.nodes.push(n);
+            std::sync::Arc::make_mut(&mut db.nodes).push(n);
         }
         db.files.push(FileInfo {
             path: p.f.rel.clone(),
             krate: p.f.krate.clone(),
             module: p.f.module.clone(),
             hash: hash(&p.src),
+            gives: String::new(),
         });
         files.insert(p.f.rel.clone(), fnodes);
     }
@@ -1154,7 +1155,7 @@ pub fn build(project: &Project) -> Result<Db> {
     if !remap.is_empty() {
         let mut keep = vec![];
         let mut places: BTreeMap<String, Vec<(String, Span)>> = BTreeMap::new();
-        for mut n in std::mem::take(&mut db.nodes) {
+        for mut n in std::sync::Arc::unwrap_or_clone(std::mem::take(&mut db.nodes)) {
             let new = shared_id(&remap, &n.id);
             // A shared folder named `shared`: its node's own id is the shared id, still a placement.
             if new == n.id && !primary.contains_key(new.split('.').next().unwrap_or(&new)) {
@@ -1174,7 +1175,7 @@ pub fn build(project: &Project) -> Result<Db> {
             let own = primary.get(&base).cloned().unwrap_or_default();
             v.sort_by_key(|(f, _)| (*f != own, f.clone()));
         }
-        db.nodes = keep;
+        db.nodes = std::sync::Arc::new(keep);
         db.placements = places;
         for fnodes in files.values_mut() {
             for v in fnodes.top.values_mut() {
@@ -1373,7 +1374,7 @@ pub fn build(project: &Project) -> Result<Db> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    db.name_links = links
+    let links: BTreeSet<Link> = links
         .into_iter()
         .map(|mut l: Link| {
             l.from = shared_id(&remap, &l.from);
@@ -1381,9 +1382,8 @@ pub fn build(project: &Project) -> Result<Db> {
             l
         })
         .filter(|l| l.from != l.to)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect();
+    db.name_links = std::sync::Arc::new(links.into_iter().collect());
     db.links = db.name_links.clone();
     Ok(db)
 }
@@ -3273,7 +3273,7 @@ fn remove(
         n.owner.as_ref().filter(|_| n.kind == Kind::Method).map(|o| format!("{}::{}::{o}", n.krate, n.module))
     };
     let with_methods = |ids: &mut BTreeSet<String>| {
-        for n in &db.nodes {
+        for n in db.nodes.iter() {
             if let Some(c) = class_of(n)
                 && ids.contains(&c)
             {

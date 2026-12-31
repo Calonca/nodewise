@@ -196,7 +196,7 @@ pub fn caller_lines_with_code(
 pub fn grep(root: &std::path::Path, db: &Db, text: &str) -> Vec<serde_json::Value> {
     let mut best: std::collections::BTreeMap<(String, usize), (usize, String, String)> = Default::default();
     let mut files: std::collections::BTreeMap<String, String> = Default::default();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         let src = files
             .entry(n.file.clone())
             .or_insert_with(|| std::fs::read_to_string(root.join(&n.file)).unwrap_or_default());
@@ -295,7 +295,7 @@ pub fn find_modules(db: &Db, text: &str) -> Vec<(String, String, usize)> {
         let m = if f.module.is_empty() { f.krate.clone() } else { format!("{}::{}", f.krate, f.module) };
         mods.entry(m).or_insert((f.path.clone(), 0));
     }
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if matches!(n.kind, Kind::Manifest | Kind::BuildScript) {
             continue;
         }
@@ -651,7 +651,7 @@ pub fn context(
     let mut files: std::collections::BTreeMap<String, String> = Default::default();
     // Each node's code, lowercased, once.
     let mut codes: Vec<(&Node, String)> = vec![];
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if matches!(n.kind, Kind::Manifest | Kind::BuildScript | Kind::Test) {
             continue;
         }
@@ -890,7 +890,7 @@ fn excerpt(code: &str, terms: &[String], max: usize, start_line: usize, radius: 
 pub fn map(db: &Db, budget: usize) -> String {
     use nodewise_core::db::Kind;
     let mut callers: std::collections::HashMap<&str, std::collections::BTreeSet<&str>> = Default::default();
-    for l in &db.links {
+    for l in db.links.iter() {
         if l.from != l.to {
             callers.entry(l.to.as_str()).or_default().insert(l.from.as_str());
         }
@@ -974,7 +974,7 @@ pub fn roots(root: &std::path::Path, db: &Db) -> std::collections::BTreeSet<Stri
         })
     };
     out.extend(db.roots.iter().cloned());
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         let short = n.name.rsplit('.').next().unwrap_or(&n.name);
         // Not tests: what only a test uses is dead code (the compiler says so too).
         let entry = matches!(n.kind, Kind::Manifest | Kind::BuildScript)
@@ -998,7 +998,7 @@ pub fn only_used_by(
     let mut set: std::collections::BTreeSet<String> = of.clone();
     loop {
         let mut grew = false;
-        for n in &db.nodes {
+        for n in db.nodes.iter() {
             if set.contains(&n.id) || roots.contains(&n.id) {
                 continue;
             }
@@ -1099,7 +1099,7 @@ pub fn only_markers(
 
     let mut hits_by_marker: std::collections::BTreeMap<String, Vec<(String, String, usize, String)>> =
         Default::default();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if removed.contains(&n.id) || matches!(n.kind, Kind::Manifest | Kind::BuildScript) {
             continue;
         }
@@ -1533,14 +1533,14 @@ pub fn users(
 {
     use nodewise_core::db::Kind;
     let mut out: std::collections::HashMap<String, std::collections::BTreeSet<String>> = Default::default();
-    for l in &db.links {
+    for l in db.links.iter() {
         if l.from != l.to {
             out.entry(l.to.clone()).or_default().insert(l.from.clone());
         }
     }
     let mut files: std::collections::HashMap<&str, String> = Default::default();
     let mut codes: Vec<(&nodewise_core::db::Node, String)> = vec![];
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         let src = files
             .entry(n.file.as_str())
             .or_insert_with(|| std::fs::read_to_string(root.join(&n.file)).unwrap_or_default());

@@ -114,7 +114,7 @@ fn with_check_links<'a>(
     // (Asked about nothing: no link.)
     let around = |ids: &[String], a: Around| -> Result<Db> {
         let mut d = db.clone();
-        d.links.clear();
+        d.links = Default::default();
         crate::index::exact_around(project, &mut d, &ids.iter().cloned().collect(), a)?;
         Ok(d)
     };
@@ -132,8 +132,9 @@ fn with_check_links<'a>(
         .collect();
     let down = around(&ui, Around { up: 0, down: Around::ALL })?;
     let mut d = db.clone();
-    let links: BTreeSet<nodewise_core::db::Link> = up.links.iter().chain(&down.links).cloned().collect();
-    d.links = links.into_iter().collect();
+    let links: BTreeSet<nodewise_core::db::Link> =
+        up.links.iter().chain(down.links.iter()).cloned().collect();
+    d.links = std::sync::Arc::new(links.into_iter().collect());
     Ok(std::borrow::Cow::Owned(d))
 }
 
@@ -170,11 +171,13 @@ impl CheckLock {
 
 /// Every change is compiled: the crates of the changed files that no check of this run built
 /// (no contract reaches the change) get a `cargo check` of their own, all targets; a changed
-/// workspace manifest, the whole workspace. A compile error fails the verdict like a check.
+/// workspace manifest, the whole workspace. A compile error fails the verdict like a check. `was`: the
+/// files' texts at the last state that compiled.
 pub fn compile_unbuilt(
     project: &Project,
     db: &Db,
     files: &[String],
+    was: &BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
     results: &[CheckResult],
 ) -> Vec<CheckResult> {
     let built: BTreeSet<&str> =
@@ -200,8 +203,18 @@ pub fn compile_unbuilt(
             }
         }
     }
+    // What a change shows outside its crate may break the crates that use it: they are compiled too, in one run.
+    let seen = crate::first::crates_seen_outside(project, db, files, was);
+    let (users, with_lib) =
+        if seen.is_empty() { (vec![], false) } else { crate::own_tests::dependents(project, db, &seen) };
     let mut out = vec![];
-    for k in crates {
+    let steps = crates.into_iter().map(Some).chain((!users.is_empty()).then_some(None));
+    for step in steps {
+        // (Their errors would be the changed crate's own again.)
+        if step.is_none() && results.iter().chain(&out).any(|c| c.status == Status::Failed) {
+            break;
+        }
+        let k = step.clone().unwrap_or_default();
         let manifest = db
             .nodes
             .iter()
@@ -213,6 +226,11 @@ pub fn compile_unbuilt(
         let mut args: Vec<String> =
             vec!["check".into(), "--message-format=json".into(), "--keep-going".into()];
         match (&known, &manifest, k.is_empty()) {
+            _ if step.is_none() => {
+                args.extend(users.iter().flat_map(|u| ["-p".to_string(), u.clone()]));
+                args.extend(["--bins", "--tests"].map(String::from));
+                args.extend(with_lib.then(|| "--lib".to_string()));
+            }
             (_, _, true) => {
                 args.push("--workspace".into());
                 args.push("--tests".into());
@@ -238,7 +256,12 @@ pub fn compile_unbuilt(
         if let Some(prof) = &project.rules.build.profile {
             args.extend(["--profile".to_string(), prof.clone()]);
         }
-        let name = if k.is_empty() { "the workspace".to_string() } else { k.clone() };
+        let name = match &step {
+            None if users.len() == 1 => users[0].clone(),
+            None => format!("one of the {} crates that use what changed", users.len()),
+            Some(k) if k.is_empty() => "the workspace".to_string(),
+            Some(k) => k.clone(),
+        };
         let started = std::time::Instant::now();
         nodewise_core::builddir::before(project, "check");
         let env = project.build_env_for("check");
@@ -305,7 +328,10 @@ pub fn compile_unbuilt(
         out.push(CheckResult {
             node: manifest.unwrap_or_else(|| "Cargo.toml".into()),
             check: "compile".into(),
-            text: format!("cargo check {name} (no check of this change built it)"),
+            text: match &step {
+                None => format!("cargo check of the crates that use what changed ({})", users.join(", ")),
+                Some(_) => format!("cargo check {name} (no check of this change built it)"),
+            },
             status,
             ms: started.elapsed().as_secs_f64() * 1000.0,
             message,
@@ -333,9 +359,10 @@ fn check_inner(
     // again. (Links that are all known, a JavaScript project's, say it themselves.)
     let mut seen = load_seen(project);
     let asks = !db.js && !crate::lsp::disabled();
+    // (No contract anywhere: nothing to choose, so nothing is asked.)
     let keys = if !asks {
         Keys::new(project, db)
-    } else if all {
+    } else if all || !db.nodes.iter().any(|n| n.contract.is_some()) {
         Keys::since(
             project,
             db,
@@ -375,7 +402,7 @@ fn check_inner(
     let reuse: BTreeMap<String, String> = scope.nodes.iter().map(|id| (id.clone(), keys.reuse(id))).collect();
     let mut results: Vec<CheckResult> = vec![];
     let mut to_run: Vec<String> = vec![];
-    for id in &scope.nodes {
+    for id in scope.nodes.iter() {
         match records.get(id) {
             Some(r) if !approve && !fresh && reusable(r, &reuse[id]) => {
                 // A build's timing checks (`rebuild <crate>`, `harness start`) are kept with the node
@@ -614,7 +641,7 @@ impl<'a> Keys<'a> {
         if let Some(c) = self.db.node(id).and_then(|n| n.contract.as_ref()) {
             let names = self.names.get_or_init(|| {
                 let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
-                for n in &self.db.nodes {
+                for n in self.db.nodes.iter() {
                     let last = n.name.rsplit(['.', ':']).next().unwrap_or(&n.name).to_string();
                     m.entry(last).or_default().push(n.id.clone());
                 }
@@ -1077,7 +1104,7 @@ impl T {
         std::fs::write(&path, change(&String::from_utf8_lossy(&was))).unwrap();
         let was = BTreeMap::from([(path.clone(), Some(was))]);
         let db = index(&p);
-        let up = |start: &[usize]| -> anyhow::Result<(BTreeSet<usize>, BTreeSet<String>)> {
+        let up = |start: &[usize]| -> anyhow::Result<Option<(BTreeSet<usize>, BTreeSet<String>)>> {
             let mut seen = BTreeSet::new();
             let mut todo = start.to_vec();
             while let Some(i) = todo.pop() {
@@ -1087,7 +1114,7 @@ impl T {
                     }
                 }
             }
-            Ok((seen, BTreeSet::new()))
+            Ok(Some((seen, BTreeSet::new())))
         };
         let since = crate::own_tests::since(&p, &db, &hashes, &was, &up).unwrap();
         let keys = Keys::since(&p, &db, since);

@@ -309,7 +309,7 @@ pub fn attach(project: &Project, db: &mut Db) {
             }
         }
     }
-    for n in db.nodes.iter_mut() {
+    for n in std::sync::Arc::make_mut(&mut db.nodes).iter_mut() {
         let Some(e) = s.entries.get_mut(&n.id) else { continue };
         // A block written in the file itself is the node's: it wins.
         if n.contract.is_some() {
@@ -350,7 +350,7 @@ pub fn to_sidecar(project: &Project) -> Result<String> {
     let mut s = Store::default();
     let mut cuts: BTreeMap<String, Vec<(usize, usize, String, usize)>> = BTreeMap::new();
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         let Some(c) = &n.contract else { continue };
         let src = texts
             .entry(n.file.clone())

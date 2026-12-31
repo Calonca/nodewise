@@ -1,13 +1,14 @@
-//! The database: nodes and links, held in memory, saved to `.nodewise/db.json`, and always rebuildable
+//! The database: nodes and links, held in memory, saved to `.nodewise/db.bin`, and always rebuildable
 //! from the committed files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-pub const DB_VERSION: u32 = 4;
+pub const DB_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +136,10 @@ pub struct FileInfo {
     pub krate: String,
     pub module: String,
     pub hash: String,
+    /// Hash of what the file gives the rest of the project besides its nodes: its modules, its re-exports,
+    /// the nodes the compiler uses.
+    #[serde(default)]
+    pub gives: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -144,13 +149,14 @@ pub struct Db {
     #[serde(skip)]
     pub root: String,
     pub files: Vec<FileInfo>,
-    pub nodes: Vec<Node>,
+    /// (Shared: a copy of the database costs nothing until its nodes or links change.)
+    pub nodes: Arc<Vec<Node>>,
     /// The links in use: from SCIP where it has run on the current files, else from names.
-    pub links: Vec<Link>,
+    pub links: Arc<Vec<Link>>,
     /// Links as SCIP found them, at its last run.
-    pub scip_links: Vec<Link>,
+    pub scip_links: Arc<Vec<Link>>,
     /// Links as the name resolver finds them.
-    pub name_links: Vec<Link>,
+    pub name_links: Arc<Vec<Link>>,
     /// Files changed since SCIP last ran: their nodes' links come from names until `nodewise index`.
     pub scip_stale: BTreeSet<String>,
     pub scip_ran: bool,
@@ -224,11 +230,12 @@ impl Db {
         if !path.is_file() {
             return Ok(None);
         }
-        let db: Db = match serde_json::from_slice(&std::fs::read(path)?) {
-            Ok(db) => db,
-            Err(_) => return Ok(None),
-        };
-        Ok((db.version == DB_VERSION).then_some(db))
+        let bytes = std::fs::read(path)?;
+        // The version comes first: another version's file is not read further.
+        if postcard::take_from_bytes::<u32>(&bytes).map(|(v, _)| v) != Ok(DB_VERSION) {
+            return Ok(None);
+        }
+        Ok(postcard::from_bytes(&bytes).ok())
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -238,8 +245,8 @@ impl Db {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, postcard::to_stdvec(self)?)?;
         std::fs::rename(tmp, path)?;
         Ok(())
     }
@@ -340,28 +347,28 @@ impl Db {
 
     /// Recomputes `links` from the two sources.
     pub fn merge_links(&mut self) {
+        if !self.scip_ran {
+            self.links = self.name_links.clone();
+            return;
+        }
         let ids: BTreeSet<&str> = self.nodes.iter().map(|n| n.id.as_str()).collect();
         let stale_nodes: BTreeSet<&str> =
             self.nodes.iter().filter(|n| self.scip_stale.contains(&n.file)).map(|n| n.id.as_str()).collect();
         let mut out: BTreeSet<Link> = BTreeSet::new();
-        if self.scip_ran {
-            for l in &self.scip_links {
-                if ids.contains(l.from.as_str())
-                    && ids.contains(l.to.as_str())
-                    && !stale_nodes.contains(l.from.as_str())
-                {
-                    out.insert(l.clone());
-                }
+        for l in self.scip_links.iter() {
+            if ids.contains(l.from.as_str())
+                && ids.contains(l.to.as_str())
+                && !stale_nodes.contains(l.from.as_str())
+            {
+                out.insert(l.clone());
             }
-            for l in &self.name_links {
-                if stale_nodes.contains(l.from.as_str()) {
-                    out.insert(l.clone());
-                }
-            }
-        } else {
-            out.extend(self.name_links.iter().cloned());
         }
-        self.links = out.into_iter().collect();
+        for l in self.name_links.iter() {
+            if stale_nodes.contains(l.from.as_str()) {
+                out.insert(l.clone());
+            }
+        }
+        self.links = Arc::new(out.into_iter().collect());
     }
 
     /// How the two sources of links differ (on files where SCIP is current).
@@ -381,7 +388,7 @@ impl Db {
 
     pub fn counts(&self) -> BTreeMap<&'static str, (usize, usize)> {
         let mut m: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
-        for n in &self.nodes {
+        for n in self.nodes.iter() {
             let e = m.entry(n.kind.as_str()).or_default();
             e.0 += 1;
             if n.contract.is_some() {

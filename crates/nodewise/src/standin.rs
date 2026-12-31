@@ -55,7 +55,7 @@ pub fn impl_type(project: &Project, ret: &str) -> Option<String> {
 /// The nodes without a body, by id.
 pub fn missing(project: &Project, db: &Db) -> Vec<String> {
     let mut out = vec![];
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if let Ok(src) = std::fs::read_to_string(project.root.join(&n.file))
             && has_no_body(&src, n)
         {

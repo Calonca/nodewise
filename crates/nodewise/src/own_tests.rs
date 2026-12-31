@@ -188,6 +188,16 @@ fn closure<'a>(packages: &'a [Package], p: &'a Package) -> Vec<&'a Package> {
     out
 }
 
+/// The project's packages that use one of these crates, through any number of others (themselves left out),
+/// and whether any is a library.
+pub(crate) fn dependents(project: &Project, db: &Db, crates: &BTreeSet<String>) -> (Vec<String>, bool) {
+    let all = packages(project, db);
+    let named = |p: &Package| crates.contains(&p.name.replace('-', "_"));
+    let users: Vec<&Package> =
+        all.iter().filter(|p| !named(p) && closure(&all, p).iter().any(|c| named(c))).collect();
+    (users.iter().map(|p| p.name.clone()).collect(), users.iter().any(|p| p.lib))
+}
+
 /// The project's packages, as `cargo metadata` says.
 fn packages(project: &Project, db: &Db) -> Vec<Package> {
     let mut out: Vec<Package> = vec![];
@@ -292,12 +302,17 @@ fn choose(
             wide.insert(dir.clone());
         }
     }
-    let wide: BTreeSet<&str> = wide.iter().map(String::as_str).collect();
     // Who uses what changed, and who uses those, as far as it goes: rust-analyzer's answer.
     let start: Vec<usize> =
         (0..db.nodes.len()).filter(|&i| changed.units.contains(&db.nodes[i].id)).collect();
-    let (up, loose) = crate::links::users_up(project, db, &start)
+    let found = crate::links::users_up(project, db, &start)
         .map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
+    let (up, loose) = found.unwrap_or_else(|| {
+        // Too much to follow: each package that uses a changed one is reached whole.
+        wide.extend(since.iter().filter_map(|f| package_of(packages, f)).map(|p| p.dir.clone()));
+        (start.iter().copied().collect(), BTreeSet::new())
+    });
+    let wide: BTreeSet<&str> = wide.iter().map(String::as_str).collect();
     let up_ids: BTreeSet<&str> = up.iter().map(|&i| db.nodes[i].id.as_str()).collect();
     // Packages where what reaches the change is not all known: a use rust-analyzer cannot place (a
     // macro's body), a change in a procedural macro's package.
@@ -333,7 +348,7 @@ fn choose(
     let found = crate::lsp::tests(project, &listed)
         .map_err(|e| format!("{:#}", crate::lsp::refused(&format!("{e:#}"))))?;
     let mut by_file: HashMap<&str, Vec<&Node>> = HashMap::new();
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         by_file.entry(n.file.as_str()).or_default().push(n);
     }
     let none = vec![];
@@ -663,7 +678,8 @@ pub(crate) struct Since {
 
 /// Who uses some nodes (by index), as far as it goes, and the files with a use that cannot be placed:
 /// [`crate::links::users_up`] in use.
-pub(crate) type UsersUp<'a> = &'a dyn Fn(&[usize]) -> anyhow::Result<(BTreeSet<usize>, BTreeSet<String>)>;
+pub(crate) type UsersUp<'a> =
+    &'a dyn Fn(&[usize]) -> anyhow::Result<Option<(BTreeSet<usize>, BTreeSet<String>)>>;
 
 /// What the changes since a run may reach. `before`: each Rust file's hash at that run (empty: not
 /// known, so all); `was`: what the last change wrote over ([`crate::journal::originals`]). Every node of a package a change reaches as a whole (an item gone, an `impl`, a
@@ -697,8 +713,12 @@ pub(crate) fn since(
         .iter()
         .map(|&i| db.nodes[i].name.rsplit(['.', ':']).next().unwrap_or(&db.nodes[i].name).to_string())
         .collect();
-    let (up, loose) = users_up(&start)?;
     let mut wide: BTreeSet<&str> = changed.packages.iter().map(String::as_str).collect();
+    let (up, loose) = users_up(&start)?.unwrap_or_else(|| {
+        // Too much to follow: each package that uses a changed one is reached whole.
+        wide.extend(files.iter().filter_map(|f| package_of(&packages, f)).map(|p| p.dir.as_str()));
+        (start.iter().copied().collect(), BTreeSet::new())
+    });
     for f in loose.iter().chain(&files) {
         match package_of(&packages, f) {
             Some(p) if loose.contains(f) || p.proc_macro => {
@@ -709,7 +729,7 @@ pub(crate) fn since(
     }
     let mut nodes: BTreeSet<String> = up.iter().map(|&i| db.nodes[i].id.clone()).collect();
     if !wide.is_empty() {
-        for n in &db.nodes {
+        for n in db.nodes.iter() {
             let reached = package_of(&packages, &n.file)
                 .is_none_or(|p| closure(&packages, p).iter().any(|c| wide.contains(c.dir.as_str())));
             if reached {

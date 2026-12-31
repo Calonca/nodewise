@@ -2631,7 +2631,7 @@ pub fn contract_trim(project: &Project, db: &Db, only: &[String]) -> Result<(Cha
     let mut by_file: std::collections::BTreeMap<String, Vec<(usize, usize, String)>> = Default::default();
     let (mut before, mut after) = (0, 0);
     let mut touched = vec![];
-    for n in &db.nodes {
+    for n in db.nodes.iter() {
         if !only.is_empty() && !only.iter().any(|o| db.resolve(o).is_ok_and(|x| x.id == n.id)) {
             continue;
         }

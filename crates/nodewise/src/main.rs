@@ -32,6 +32,7 @@ mod cratecmd;
 mod edit;
 mod exceptions;
 mod exports;
+mod first;
 mod format;
 mod hook;
 use nodewise_core::db;
@@ -40,6 +41,7 @@ mod js;
 use nodewise_core::log;
 mod links;
 mod lsp;
+mod memory;
 mod middleware;
 mod query;
 mod record;
@@ -50,6 +52,7 @@ mod sessions_cmd;
 mod showing;
 mod standin;
 mod uicheck;
+mod unpassed;
 mod view;
 mod web;
 mod work;
@@ -605,6 +608,13 @@ fn verdict(files: &[String]) -> Result<()> {
     // The links as they are: where a file changed since the precise ones, the check takes the whole
     // crate it is in (more checks to run, the same build), never a language-server wait here.
     let db = index::open(&p)?;
+    // What rust-analyzer says at once, before the compiler: said to be that, and no part of the verdict.
+    match timing::part("first answer", || first::answer(&p, &db, files)) {
+        Some(Ok(f)) => print!("{}", f.text()),
+        Some(Err(e)) => println!("first answer: none, {e:#}"),
+        None => {}
+    }
+    let _ = std::io::Write::flush(&mut std::io::stdout());
     let run_all = RUN_ALL.load(std::sync::atomic::Ordering::Relaxed);
     let (scope, results) = if run_all {
         checking::check_scoped_with(&p, &db, &[], true, false, false)?
@@ -620,8 +630,14 @@ fn verdict(files: &[String]) -> Result<()> {
         let mut r = results;
         // The program's own build covers only its binary: the crate's other targets are still
         // compiled here, so a verdict never passes code the program build skipped.
-        let compiled = timing::part("compile rest", || checking::compile_unbuilt(&p, &db, files, &r));
+        // With what earlier changes left not compiling, in any crate.
+        let (unpassed, was) = unpassed::add(&p, files, &crate::journal::originals())?;
+        let compiled =
+            timing::part("compile rest", || checking::compile_unbuilt(&p, &db, &unpassed, &was, &r));
         r.extend(compiled);
+        if r.iter().all(|c| c.status != check::Status::Failed) {
+            unpassed::clear(&p);
+        }
         let broken = r
             .iter()
             .any(|c| c.status == check::Status::Failed && ["build", "compile"].contains(&c.check.as_str()));
@@ -650,7 +666,7 @@ fn verdict(files: &[String]) -> Result<()> {
         results.retain(|r| r.check != "body");
         let fresh = index::open(&p)?;
         let mut bare = vec![];
-        for n in &fresh.nodes {
+        for n in fresh.nodes.iter() {
             if let Some(e) = n.contract.as_ref().and_then(|c| c.error.as_ref()) {
                 spec_bad += 1;
                 println!("contract of {} does not parse: {e}", n.name);
@@ -1582,7 +1598,7 @@ fn run(cli: Cli) -> Result<()> {
             let mut compiled = if pending.is_empty() {
                 vec![]
             } else {
-                checking::compile_unbuilt(&p, &db, &pending, &results)
+                checking::compile_unbuilt(&p, &db, &pending, &crate::journal::originals(), &results)
             };
             let every = *all || *approve && nodes.is_empty();
             let ask = if *fresh && every {
@@ -1765,6 +1781,7 @@ fn run(cli: Cli) -> Result<()> {
             let p = project(&cli)?;
             // Asked: also for a project in a temporary folder.
             unsafe { std::env::set_var("NODEWISE_DAEMON", "1") };
+            memory::forget(&p);
             lsp::ensure_running(&p);
             println!("{}", lsp::status(&p));
         }

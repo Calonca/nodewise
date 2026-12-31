@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use nodewise_core::config::Project;
 
-use crate::lsp::{FoundTest, Req, Resp, Server, Synced};
+use crate::lsp::{FoundError, FoundTest, Req, Resp, Server, Synced};
 
 /// What the daemon shares between its clients.
 struct Shared {
@@ -206,6 +206,29 @@ pub fn serve(project: &Project) -> Result<()> {
         std::env::var("NODEWISE_DAEMON_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
 
     std::thread::scope(|s| {
+        // Looked at beside the clients: one that fills the memory does so while it answers.
+        s.spawn(|| {
+            while !sh.stop.load(Ordering::Relaxed) && ra.alive() {
+                if let Some(why) = crate::memory::must_stop(crate::lsp::tree_rss_kb(ra.pid()) / 1024) {
+                    crate::memory::stopped(project, &why);
+                    ra.kill();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        // The names its first question needs take the longest (a minute on a large workspace): read ahead for
+        // the file last edited, the likeliest to be asked about.
+        s.spawn(|| {
+            let stop = || sh.stop.load(Ordering::Relaxed);
+            if ra.wait_ready(crate::lsp::ready_limit(), &stop).is_ok()
+                && let Some(f) = last_edited(project)
+            {
+                sh.busy.fetch_add(1, Ordering::Relaxed);
+                let _ = errors(&ra, &[f], &stop);
+                sh.busy.fetch_sub(1, Ordering::Relaxed);
+            }
+        });
         while !sh.stop.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
@@ -232,6 +255,15 @@ pub fn serve(project: &Project) -> Result<()> {
     });
     let _ = std::fs::remove_file(crate::lsp::pid_path(project));
     Ok(())
+}
+
+/// The project's Rust file written last.
+fn last_edited(project: &Project) -> Option<String> {
+    crate::lsp::rust_files(project)
+        .into_iter()
+        .filter_map(|f| Some((std::fs::metadata(project.root.join(&f)).ok()?.modified().ok()?, f)))
+        .max()
+        .map(|(_, f)| f)
 }
 
 fn handle(project: &Project, ra: &Server, sh: &Shared, mut stream: UnixStream) {
@@ -274,7 +306,15 @@ fn handle(project: &Project, ra: &Server, sh: &Shared, mut stream: UnixStream) {
             }
             match r {
                 Ok(v) => Resp { ok: true, error: None, data: v },
-                Err(e) => Resp { ok: false, error: Some(format!("{e:#}")), data: Value::Null },
+                Err(e) => {
+                    // Stopped for memory while it answered: that is why.
+                    let why = crate::memory::resting(project).filter(|_| !ra.alive());
+                    Resp {
+                        ok: false,
+                        error: Some(why.unwrap_or_else(|| format!("{e:#}"))),
+                        data: Value::Null,
+                    }
+                }
             }
         }
     };
@@ -315,6 +355,7 @@ fn answer(
         Req::References { queries } => Ok(json!(references(ra, sh, &queries, keep, cancel)?)),
         Req::Definitions { queries } => Ok(json!(definitions(ra, sh, &queries, keep, cancel)?)),
         Req::Tests { files } => Ok(json!(tests(project, ra, sh, files, cancel)?)),
+        Req::Errors { files } => Ok(json!(errors(ra, &files, cancel)?)),
         _ => Err(anyhow!("not a question for rust-analyzer")),
     }
 }
@@ -447,6 +488,30 @@ fn definitions(
         }
     }
     got.into_iter().map(|g| Ok(serde_json::from_value(g.unwrap_or(Value::Null))?)).collect()
+}
+
+/// The errors rust-analyzer finds in these files (its warnings and hints left out).
+fn errors(ra: &Server, files: &[String], cancel: &dyn Fn() -> bool) -> Result<Vec<FoundError>> {
+    let reqs: Vec<(&str, Value)> = files
+        .iter()
+        .map(|f| {
+            let uri = crate::lsp::file_uri(&ra.root.join(f));
+            ("textDocument/diagnostic", json!({"textDocument": {"uri": uri}}))
+        })
+        .collect();
+    let answers = ra.ask(&reqs, cancel)?;
+    let mut out = vec![];
+    for (file, a) in files.iter().zip(&answers) {
+        for d in a["items"].as_array().into_iter().flatten().filter(|d| d["severity"] == 1) {
+            out.push(FoundError {
+                file: file.clone(),
+                line: d["range"]["start"]["line"].as_u64().unwrap_or(0) as usize + 1,
+                code: d["code"].as_str().unwrap_or("").to_string(),
+                message: d["message"].as_str().unwrap_or("").to_string(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The tests rust-analyzer finds in these files (every file of the project: None).

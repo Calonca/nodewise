@@ -59,7 +59,7 @@ pub fn graph(project: &Project, db: &Db, krate: &str) -> Result<Graph> {
     // What each node of the crate uses, from rust-analyzer: the split needs all of the crate's links.
     let ids: Vec<String> = g.top_of.keys().cloned().collect();
     let db = crate::index::around(project, db, &ids, crate::index::Around { up: 0, down: 1 })?;
-    for l in &db.links {
+    for l in db.links.iter() {
         let (Some(a), Some(b)) = (g.top_of.get(&l.from), g.top_of.get(&l.to)) else { continue };
         if a != b {
             g.uses.entry((a.clone(), b.clone())).or_default().push((l.from.clone(), l.to.clone()));

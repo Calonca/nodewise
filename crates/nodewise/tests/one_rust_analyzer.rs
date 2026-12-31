@@ -50,6 +50,24 @@ impl Fixture {
         out
     }
 
+    /// A change, given again while it is refused because the dependencies still build (nothing is done then).
+    fn change(&self, script: &str) -> Output {
+        for _ in 0..50 {
+            let out = self.try_nodewise(&["run", "-e", script]);
+            if out.status.success() || !String::from_utf8_lossy(&out.stderr).contains("still building") {
+                assert!(
+                    out.status.success(),
+                    "{script} failed:\n{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                return out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        panic!("the dependencies never ended building");
+    }
+
     fn try_nodewise(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nodewise"))
             .arg("--project")
@@ -96,7 +114,7 @@ fn a_change_and_its_check_use_only_the_resident_rust_analyzer() {
         )],
     );
     f.nodewise(&["index", "--wait"]);
-    f.nodewise(&["run", "-e", r#"nodewise.body_replace("one_ra::add", "a + b", "b + a")"#]);
+    f.change(r#"nodewise.body_replace("one_ra::add", "a + b", "b + a")"#);
     // A run started in the background after the verdict starts within a moment.
     std::thread::sleep(std::time::Duration::from_secs(3));
     // The resident one runs with no arguments; nothing else was started.
@@ -151,11 +169,9 @@ fn the_resident_rust_analyzer_gives_the_links_its_index_gives() {
     f.nodewise(&["index", "--wait"]);
     check("first links");
     // Only the users' file changes: its links are asked again.
-    f.nodewise(&[
-        "run",
-        "-e",
+    f.change(
         r#"nodewise.body_replace("one_ra::users::through_reexport", "format_number(1)", "format_number(3)")"#,
-    ]);
+    );
     check("after a change");
 }
 
@@ -247,7 +263,7 @@ fn a_change_runs_the_tests_that_reach_it_and_asks_only_about_it() {
     }
     assert!(done, "the first check never ran");
     let before = asked(&f);
-    let out = f.nodewise(&["run", "-e", r#"nodewise.body_replace("one_ra::a", "1", "0 + 1")"#]);
+    let out = f.change(r#"nodewise.body_replace("one_ra::a", "1", "0 + 1")"#);
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("tests: 1 run"), "the test of b reaches a:\n{text}");
     assert!(
